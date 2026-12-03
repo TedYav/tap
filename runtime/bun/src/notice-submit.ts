@@ -34,7 +34,9 @@ export function submitNotice(input: NoticeSubmitInput, submit: typeof submitVeri
       envelopeField(raw, "kind") !== kind || envelopeField(raw, "to") !== bound.handle) {
     return { status: "unverified", detail: "canonical is not the bound sender's courier notice" };
   }
-  const sentinel = renderSentinel({ id, from: envelopeField(raw, "from")!, to: bound.handle,
+  const fromTeam = envelopeField(raw, "from_team"), toTeam = envelopeField(raw, "to_team");
+  const sentinel = renderSentinel({ id, from: fromTeam ? `${fromTeam}/courier` : "courier",
+    to: toTeam ? `${toTeam}/${bound.handle}` : bound.handle,
     kind, reply: "settle-only", path: bus.payloadPath(id) });
   const base = { v: 1 as const, payload_id: id, attempt_id: randomUUID(), seq: 1, rung: 1,
     op: "deliver" as const, driver: "tmux" as const, class: "sender-notice", native_ref: "",

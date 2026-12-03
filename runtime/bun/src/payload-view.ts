@@ -1,3 +1,5 @@
+import { busHomeForRegistry } from "./index-home";
+import { mailRecipientTeam } from "./forwarding-teams";
 // Shared read/show address resolution. One resolver, every door, on purpose: an
 // id that pastes into `tap show` must paste into `tap read`,
 // `tap provenance` and native reply, and two copies of this logic would drift the
@@ -497,7 +499,7 @@ export function resolvePayloadAddress(arg: string, localBus: string, indexPath: 
 /** The parked-recipient predicate the read door and the resolver share: a valid
  *  envelope naming its file, queue metadata aimed at the envelope's addressee,
  *  a team-local destination, and the caller-context addressee grant. */
-export interface GrantContext { registryPath: string; marker: "absent" | "live"; team: string; historyDir: string }
+export interface GrantContext { busHome?: string; registryPath: string; marker: "absent" | "live"; team: string; historyDir: string }
 export function spoolAuthorized(payload: string, actor: string, grant: GrantContext): boolean {
   const id = basename(payload).slice(0, -3);
   let raw: string;
@@ -509,10 +511,10 @@ export function spoolAuthorized(payload: string, actor: string, grant: GrantCont
   let target = "";
   try { target = (JSON.parse(readFileSync(payload.slice(0, -3) + ".meta.json", "utf8")) as { target?: unknown }).target as string ?? ""; } catch { target = ""; }
   if (target !== to) return false;
-  const toTeam = field("to_team");
-  if (toTeam && toTeam !== grant.team) return false;
+  const home = dirname(dirname(payload));
+  const addressedTeam = mailRecipientTeam(raw, home, grant.team, grant.busHome ?? busHomeForRegistry(grant.registryPath));
   return addresseeGrant({
-    registryPath: grant.registryPath, adoptionRegistryPath: grant.registryPath, marker: grant.marker, team: grant.team, historyDir: grant.historyDir,
+    addressedTeam, registryPath: grant.registryPath, adoptionRegistryPath: grant.registryPath, marker: grant.marker, team: grant.team, historyDir: grant.historyDir,
     id, from: field("from"), actor, to, adoptedFrom: field("to_adopted_from"), recipientInstance: field("recipient_instance"),
     includeRemedy: false,
   }).ok;
@@ -558,7 +560,7 @@ export function lowerRankedCopies(view: PayloadView): LowerRankedCopies[] {
 
 export function resolveView(ctx: Context & Pick<GrantContext, "marker">, arg: string, verb: "read" | "show", actor = "", explicit = ""): PayloadView {
   const index = markerSelectedIndex(process.env.TAP_INDEX_HOME);
-  const grant: GrantContext = { registryPath: ctx.registryPath, marker: ctx.marker, team: ctx.team, historyDir: historyDirForBus(ctx.bus.home) };
+  const grant: GrantContext = { busHome: ctx.bus.home, registryPath: ctx.registryPath, marker: ctx.marker, team: ctx.team, historyDir: historyDirForBus(ctx.bus.home) };
   return resolvePayloadView(ctx.bus.home, index.marker === "live" ? index.path : "", arg, verb, actor, explicit, grant);
 }
 

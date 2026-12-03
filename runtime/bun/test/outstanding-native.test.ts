@@ -406,6 +406,10 @@ test("explicit TAP_HOME wins over --team", () => {
   f2.payload("cccccccccccc", "reply: expected\n");
   const index = join(f1.env.TAP_INDEX_HOME!, "global-registry.json");
   const doc = JSON.parse(readFileSync(index, "utf8"));
+  const alternate = join(f2.bus, "registry.json");
+  const alternateDoc = JSON.parse(readFileSync(alternate, "utf8"));
+  alternateDoc.team.name = "alt";
+  writeFileSync(alternate, JSON.stringify(alternateDoc));
   doc.teams.alt = { root: f2.base, registry_location: join(f2.bus, "registry.json"), state: "registered" };
   writeFileSync(index, JSON.stringify(doc));
   const r = f1.run(["--team", "alt", "--json"]);

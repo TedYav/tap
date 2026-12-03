@@ -1,4 +1,5 @@
 import { test, expect, afterEach, spyOn } from "bun:test";
+import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
@@ -240,18 +241,24 @@ test("a spawn error on the original seat's terminal send is recorded, and fallba
   writeFileSync(f.state, JSON.stringify(rows));
   writeFileSync(join(f.root, "watch/arm.json"), JSON.stringify({ armed_at: 100 }));
   const scripts = join(f.root, "scripts"); mkdirSync(scripts);
-  // A stdout flood past spawnSync's maxBuffer makes spawnSync itself return `error` (ENOBUFS) with a
-  // null status: the per-target spawn error, with no exit code, that exit 3 above cannot reach.
-  standInCourier(scripts, 'printf "%s\\n" "$1" >> "$(dirname "$0")/targets"\nif [ "$1" = owner ]; then head -c 2000000 /dev/zero; exit 0; fi\ncat "$2" > "$(dirname "$0")/fallback"\nprintf "{}"\n');
-  // A throw mutant escapes fire(); swallow it so the targets assertion below, not the exception, discriminates.
-  try { fire(f.state, scripts, "100", 101); } catch { /* the assertions below own the verdict */ }
-  // The targets list is what discriminates a `break` or a throw on the error path; status alone cannot.
-  expect(readFileSync(join(scripts, "targets"), "utf8")).toBe("owner\nleader\n");
-  expect(readFileSync(join(scripts, "fallback"), "utf8")).toContain("Command done");
-  const deliveries = f.row().job.terminal_deliveries as { to: string; exit_code: number; result: string }[];
-  expect(deliveries.map(d => [d.to, d.exit_code])).toEqual([["owner", 1], ["leader", 0]]);
-  expect(deliveries[0]!.result).toContain("ENOBUFS");
-  expect(f.row().status).toBe("unresolved");
-  fire(f.state, scripts, "100", 102);
-  expect(readFileSync(join(scripts, "targets"), "utf8")).toBe("owner\nleader\n");
+  const courier = standInCourier(scripts, 'cat "$2" > "$(dirname "$0")/fallback"\nprintf "{}"\n');
+  const nativeSpawn = childProcess.spawnSync;
+  // Redirect only the owner's spawn to a missing executable so Bun returns ENOENT with a null status.
+  const spawn = spyOn(childProcess, "spawnSync").mockImplementation((
+    (command: string, args: readonly string[], options: childProcess.SpawnSyncOptions) => {
+      const executable = args[0] === courier && args[1] === "owner" ? join(scripts, "missing-courier") : command;
+      return nativeSpawn(executable, args, options);
+    }
+  ) as typeof childProcess.spawnSync);
+  try {
+    fire(f.state, scripts, "100", 101);
+    const deliveries = f.row().job.terminal_deliveries as { to: string; exit_code: number; result: string }[];
+    expect(deliveries.map(d => [d.to, d.exit_code])).toEqual([["owner", 1], ["leader", 0]]);
+    expect(deliveries[0]!.result).toContain("ENOENT");
+    expect(f.row().status).toBe("unresolved");
+    expect(readFileSync(join(scripts, "fallback"), "utf8")).toContain("Command done");
+    fire(f.state, scripts, "100", 102);
+    const courierCalls = spawn.mock.calls.filter(([, args]) => args?.[0] === courier);
+    expect(courierCalls.map(([, args]) => args?.[1])).toEqual(["owner", "leader"]);
+  } finally { spawn.mockRestore(); }
 });

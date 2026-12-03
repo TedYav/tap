@@ -275,8 +275,8 @@ const OLD_STORE_REASONS: Record<OldStoreEvidence["kind"], string> = {
 };
 
 // New registries and the machine index retain schema 0.20. Accept the next team
-// format before any writer starts recording a team-qualified forwarding edge.
-const FORWARDING_TEAM_SCHEMA = "0.21";
+// format when a source team records a team-qualified forwarding edge.
+export const FORWARDING_TEAM_SCHEMA = "0.21";
 const READABLE_TEAM_STORES = `team registries with a seats object and schema 0.20 or ${FORWARDING_TEAM_SCHEMA}`;
 const TEAM_REGISTRY_SHAPE = '{"schema":"0.20","team":{...},"seats":{...}}';
 

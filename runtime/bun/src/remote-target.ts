@@ -20,7 +20,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { busForRegistry } from "./clear-fence";
 import { STALE_ENROLLMENT_NEXT, TapError, teamRootFromBus } from "./context";
-import { loadGlobalRegistry, resolveTeamFromDoc, type TeamResolution } from "./index-home";
+import { loadGlobalRegistry, resolveTeamFromDoc, type GlobalRegistrySnapshot, type TeamResolution } from "./index-home";
 import { validToken } from "./ids";
 import { loadRegistry, seatMap, type RegistryDoc } from "./registry";
 import { teamRegistryFileRefusal } from "./register-authority";
@@ -164,8 +164,8 @@ export function spoolRecipientBusHome(home: string, registryPath: string, team: 
  * non-dict `teams` is `invalid` — never `ok` for a team that happens to be
  * listed in it — and an absent marker is nobody's enrollment.
  */
-function resolveThroughMarker(team: string, indexHome: string | undefined): TeamResolution & { rawLocationIsString?: boolean; rootIsUsable?: boolean } {
-  const index = loadGlobalRegistry(indexHome);
+function resolveThroughMarker(team: string, indexHome: string | undefined, snapshot?: GlobalRegistrySnapshot): TeamResolution & { rawLocationIsString?: boolean; rootIsUsable?: boolean } {
+  const index = snapshot ?? loadGlobalRegistry(indexHome);
   if (index.marker === "invalid") return { status: "invalid", root: "", registryLocation: "" };
   if (index.marker !== "live" || !index.doc) return { status: "missing", root: "", registryLocation: "" };
   const teams = (index.doc as Record<string, unknown>).teams as Record<string, unknown> | undefined;
@@ -192,8 +192,8 @@ function staleEnrollment(team: string, location: string): TapError {
     `team '${team}' is enrolled but its acting registry file is gone (${location}); the worktree was likely removed before de-enrollment`);
 }
 
-export function bindRemoteTeam(team: string, handle: string, indexHome: string | undefined): RemoteTeam {
-  const r = resolveThroughMarker(team, indexHome);
+function remoteRegistryLocation(team: string, handle: string, indexHome: string | undefined, snapshot?: GlobalRegistrySnapshot) {
+  const r = resolveThroughMarker(team, indexHome, snapshot);
   // registry_v20.resolve_team_from_global answers `missing` for an enrolled team
   // with no stored registry_location; the native resolver folds that into
   // `unreachable`. The incumbent's verdict is the one both doors emit.
@@ -221,9 +221,37 @@ export function bindRemoteTeam(team: string, handle: string, indexHome: string |
     throw new TapError(1, "unreachable_team", "tap doctor",
       `team '${team}' registry_location is unreachable (stored registry_location missing or unreadable for '${team}')`);
   }
-  refuseOldRemoteRegistry(r.registryLocation);
+  return r;
+}
+
+function enrolledRoot(team: string, r: ReturnType<typeof remoteRegistryLocation>): string {
   if (!r.rootIsUsable) throw new TapError(1, "resolution_error", "tap doctor", `cannot resolve enrolled root for team '${team}'`);
-  const rootReal = realpathOrSelf(r.root);
+  return realpathOrSelf(r.root);
+}
+
+/** Discovery reads the checked registry once. Only seats with incoming
+ * handoffs need to resolve the enrolled sender buses. */
+export function readDiscoveryRegistry(team: string, index: GlobalRegistrySnapshot) {
+  let r;
+  try { r = remoteRegistryLocation(team, "successor", undefined, index); }
+  catch (error) {
+    if (error instanceof TapError && ["historical_team", "stale_enrollment"].includes(error.errorClass)) return undefined;
+    throw error;
+  }
+  const rootReal = enrolledRoot(team, r);
+  try {
+    const doc = assertActingRegistryMatches({ team, registryLocation: r.registryLocation, rootReal });
+    return { doc, rootReal };
+  } catch (error) {
+    if (dataGone(r.registryLocation, r.rawLocationIsString)) return undefined;
+    throw error;
+  }
+}
+
+export function bindRemoteTeam(team: string, handle: string, indexHome: string | undefined): RemoteTeam {
+  const r = remoteRegistryLocation(team, handle, indexHome);
+  refuseOldRemoteRegistry(r.registryLocation);
+  const rootReal = enrolledRoot(team, r);
   loadRemoteRegistry(r.registryLocation, `${team}/${handle}`);
   try { assertActingRegistryMatches({ team, registryLocation: r.registryLocation, rootReal }); }
   catch (error) {

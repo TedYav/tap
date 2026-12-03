@@ -63,7 +63,15 @@ have other work in the meantime.
 
 The **first non-empty line of your body is the question** — that single line is
 what is sent to the notifier, so make it answerable at a glance. Everything after
-it stays local as depth for when they attach.
+it stays local as depth for when they attach, unless you pass `--full`.
+
+**A decision goes whole with `--full`.** The user often answers from a phone and
+cannot attach, so a one-line fork costs a second round trip. For a real decision,
+pass `--full` and write the rest as the message they answer from: the
+recommendation, the alternatives and what each costs, what you are doing
+meanwhile, and the default you will take if no answer comes. Keep it under 4000
+bytes; a longer body is refused, not cut. Leave out anything that should not
+leave the machine: with `--full`, everything after the first line does.
 
 For a question with commands or backticks, write it to a file first — backticks
 stay literal by construction. The quoted heredoc is the alternative:

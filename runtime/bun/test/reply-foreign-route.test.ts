@@ -469,3 +469,39 @@ exec "$FAKE_TMUX_REAL" "$@"
     expect(run(payload, ["reply", INBOUND_ID, "-m", "payload", "--by", "ua", "--payload", join(payload.alpha.bus, "payloads", `${INBOUND_ID}.md`)]).route).toBe("native reply");
   }, 120_000);
 });
+
+for (const redirect of [false, true]) test(`foreign ${redirect ? "reply_to" : "stamped sender"} forwards back to the replier's team`, () => {
+  const fx = fixture({
+    betaSeats: {},
+    betaExtra: { schema: "0.21", seat_forwardings: [{ source: "rb", source_instance: "rb|B",
+      destination: "alpha/ua2", destination_instance: "ua2|A", address_active: true, at: "now" }] },
+    inbound: redirect ? { from: "another", reply_to: "beta/rb" } : {},
+  });
+  const result = run(fx, ["reply", INBOUND_ID, "--by", "ua", "-m", "answer"]);
+  expect(result.code, result.stderr).toBe(0);
+  const out = outbounds(fx.alpha.bus);
+  expect(out).toHaveLength(1);
+  const fields = frontmatter(join(fx.alpha.bus, "payloads", out[0]!));
+  expect(fields).toMatchObject({ to: "ua2", recipient_instance: "ua2|A", to_adopted_from: "beta/rb", original_recipient_instance: "rb|B" });
+  expect(fields.to_team).toBeUndefined();
+}, 30_000);
+
+test("enrollment drift after routing refuses the forwarded send before placement", () => {
+  const fx = fixture();
+  const doc = JSON.parse(readFileSync(fx.alpha.registry, "utf8"));
+  doc.schema = "0.21";
+  doc.seat_forwardings = [{ source: "retired", source_instance: "retired|A", destination: "beta/rb",
+    destination_instance: "rb|B", address_active: true, at: "now" }];
+  writeFileSync(fx.alpha.registry, JSON.stringify(doc));
+  const marker = join(fx.index, "global-registry.json"), changed = join(fx.index, "changed");
+  const index = JSON.parse(readFileSync(marker, "utf8"));
+  delete index.teams.beta;
+  writeFileSync(changed, JSON.stringify(index));
+  const hook = join(fx.root, "change-enrollment");
+  writeFileSync(hook, '#!/bin/sh\nmv "$CHANGED_INDEX" "$INDEX_FILE"\n', { mode: 0o755 });
+  Object.assign(fx.env, { TAP_SEND_AFTER_ROUTE_HOOK: hook, CHANGED_INDEX: changed, INDEX_FILE: marker });
+  const result = run(fx, ["send", "retired", "--from", "ua", "--ask", "-m", "pending"]);
+  expect(result.code).not.toBe(0);
+  expect(outbounds(fx.alpha.bus)).toEqual([]);
+  expect(injected(fx)).toEqual([]);
+}, 30_000);

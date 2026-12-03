@@ -289,7 +289,8 @@ export function assertSelectionCurrent(
   assertActingRegistryMatches(selection);
 }
 
-export function assertActingRegistryMatches(selection: Pick<Selection, "registryLocation" | "team" | "rootReal">): void {
+/** Return the checked document for read-only callers. Registry writers use their lossless codec. */
+export function assertActingRegistryMatches(selection: Pick<Selection, "registryLocation" | "team" | "rootReal">): Record<string, unknown> {
   let raw: unknown;
   try {
     raw = JSON.parse(pyReadUtf8(selection.registryLocation));
@@ -307,7 +308,7 @@ export function assertActingRegistryMatches(selection: Pick<Selection, "registry
   const refusal = teamRegistryRefusal(selection.registryLocation, doc);
   if (refusal) throw new SelectorError(1, refusal.errorClass, refusal.action, refusal.detail);
   // The predicate refused a present non-object team, so a present team is an object here.
-  if (!("team" in doc) || doc.team === undefined) return;
+  if (!("team" in doc) || doc.team === undefined) return doc;
   const t = doc.team as Record<string, unknown>;
   if ("name" in t && t.name !== undefined) {
     if (typeof t.name !== "string") {
@@ -329,6 +330,7 @@ export function assertActingRegistryMatches(selection: Pick<Selection, "registry
         `acting registry worktree_root '${t.worktree_root}' is not selection root '${selection.rootReal}'`);
     }
   }
+  return doc;
 }
 
 /** Parent of a detached child compares the receipt against the pin it dispatched. */

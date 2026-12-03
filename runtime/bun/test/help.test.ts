@@ -589,7 +589,8 @@ describe("76m7 composite routing", () => {
 
   test("the escalate page names every refusal that sends nothing, with its remedy", () => {
     const page = lookupHelp(["escalate"]).stdout;
-    for (const refusal of ["unregistered", "unregistered_from", "reserved_from", "generation_unverifiable"]) expect(page).toContain(refusal);
+    for (const refusal of ["unregistered", "unregistered_from", "reserved_from", "generation_unverifiable", "body_too_long"]) expect(page).toContain(refusal);
+    expect(page).toContain("[--full]");
     expect(page).toContain("wait for tmux to answer and retry, or pass --from <seat>");
   });
 

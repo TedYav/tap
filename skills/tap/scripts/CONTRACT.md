@@ -4,7 +4,7 @@ Same-human/machine bus; best-effort tmux; no security boundary. Placement is not
 
 [Reliability](../protocol/delivery/reliability.md): at-least-once; persist or refuse; pollable mail, visible failures. Target: 99.9% recipient-observed. Refusals may stall.
 
-Transport: effects. Workflows: convergence/review/merge. Sender buses own payloads/receipts. One authority/store; history never current.
+Transport effects. Workflow convergence/review/merge. Sender bus owns mail/receipts. Source team owns edges. One owner/store. History never current.
 
 Never read/migrate old stores (`old_store`). `.tap/bus` roots via `init`, first launch (non-Git consent), or `register|in` (seats only); `tmp/tap` registries refuse. Custom `TAP_HOME`/enrolled registries, historical identity evidence stay valid. [Reset](../protocol/identity/registry-unit-1-part-02.md): mail/registry SH; cuts/fences EX. Register never drains; dead panes retain mail/identity; crews survive parents.
 

@@ -22,9 +22,7 @@ import { TapError, observeCallerIdentity, refuseUnanchoredPane, requireActingReg
 import { envelopeField, validateEnvelope } from "../envelope";
 import { ageNowEpoch, idAgeSeconds } from "../ids";
 import { quarantinePayload } from "../quarantine";
-import { loadRegistry } from "../registry";
-import { ambiguousForwarding, forwardings } from "../forwarding";
-import { enrolledTeams, busHomeForRegistry } from "../index-home";
+import { incomingForwarding } from "../forwarding-teams";
 import { Bus } from "../bus";
 import { queueExplanation } from "../queue-explanation";
 import { applyTeamOverride } from "../team-override";
@@ -101,34 +99,32 @@ export function cmdPoll(argv: string[]): number {
     const nowEpoch = ageNowEpoch();
     const facts: InboxFacts[] = [];
     let found = false;
-    const registry = loadRegistry(ctx.registryPath);
-    const grantContext = { registryPath: ctx.registryPath, marker: ctx.marker, team: ctx.team,
+    const grantContext = { busHome: ctx.bus.home, registryPath: ctx.registryPath, marker: ctx.marker, team: ctx.team,
       historyDir: historyDirForBus(ctx.bus.home) };
     const canonical = ctx.bus.canonicalIds();
     const spool = join(ctx.bus.home, "spool");
     let parked: string[] = [];
     try { parked = readdirSync(spool).filter(n => !n.startsWith("_") && n.endsWith(".md")).map(n => n.slice(0, -3)).sort(); } catch { /* no spool */ }
-    const sources = [...canonical.map(id => ({ id, parked: false, bus: ctx.bus, foreign: false })),
-      ...parked.filter(id => !existsSync(ctx.bus.payloadPath(id))).map(id => ({ id, parked: true, bus: ctx.bus, foreign: false }))];
+    const sources = [...canonical.map(id => ({ id, parked: false, bus: ctx.bus, team: ctx.team, foreign: false })),
+      ...parked.filter(id => !existsSync(ctx.bus.payloadPath(id))).map(id => ({ id, parked: true, bus: ctx.bus, team: ctx.team, foreign: false }))];
     // Foreign residency is discovery for explicit forwarding custody only, so
     // enumerate enrolled sender buses when some edge (any state) delivers to
     // this actor. The per-payload grant below still decides; a team-global
     // check made every seat read every enrolled bus for one teammate's edge.
-    const forwardedTo = forwardings(registry).some(edge => edge.destination === me);
-    if (forwardedTo) for (const team of enrolledTeams()) {
-      if (team.team === ctx.team) continue;
-      const home = busHomeForRegistry(team.registryLocation);
-      if (!home || home === ctx.bus.home) continue;
+    const discovery = incomingForwarding(ctx.team, ctx.registryPath, me);
+    const forwardedTo = discovery.addressedSuccessor;
+    if (forwardedTo) for (const [team, home] of discovery.buses) {
+      if (home === ctx.bus.home) continue;
       const bus = new Bus(home);
       try {
         const ids = bus.canonicalIds();
-        for (const id of ids) sources.push({ id, parked: false, bus, foreign: true });
-        for (const name of readdirSync(join(home, "spool"))) {
+        for (const id of ids) sources.push({ id, parked: false, bus, team, foreign: true });
+        for (const name of existsSync(join(home, "spool")) ? readdirSync(join(home, "spool")) : []) {
           if (!name.endsWith(".md") || name.startsWith("_")) continue;
           const id = name.slice(0, -3);
-          if (!existsSync(bus.payloadPath(id))) sources.push({ id, parked: true, bus, foreign: true });
+          if (!existsSync(bus.payloadPath(id))) sources.push({ id, parked: true, bus, team, foreign: true });
         }
-      } catch { /* absent foreign directories */ }
+      } catch (error) { discovery.incomplete.push(`${team}: ${error}`); }
     }
     for (const source of sources) {
       const { id } = source;
@@ -157,18 +153,18 @@ export function cmdPoll(argv: string[]): number {
       const target = envelopeField(raw, "to") || "";
       const bound = envelopeField(raw, "recipient_instance") || "";
       const toTeam = envelopeField(raw, "to_team");
-      if (toTeam && toTeam !== ctx.team) continue;
-      // Shared grants permit unqualified local mail; foreign residency still
-      // requires an explicit destination team before any matching-handle grant.
-      if (source.foreign && toTeam !== ctx.team) continue;
+      const addressedTeam = toTeam || source.team;
+      const predecessor = discovery.predecessors.has(addressedTeam + "/" + target);
+      if (addressedTeam !== ctx.team && !predecessor) continue;
+      if (source.foreign && !toTeam && !predecessor) continue;
       // Custody follows the selected recipient team, including when these
       // bytes remain on an enrolled sender bus. Use read's existing grant;
       // poll keeps only ok/grant, so skip the team-history remedy scan.
-      const grant = addresseeGrant({ ...grantContext, id, from: envelopeField(raw, "from") || "",
+      const grant = addresseeGrant({ ...grantContext, addressedTeam, id, from: envelopeField(raw, "from") || "",
         actor: me, to: target, adoptedFrom: envelopeField(raw, "to_adopted_from") || "", recipientInstance: bound,
         includeRemedy: false });
       if (!grant.ok) {
-        if (!bound && ambiguousForwarding(registry, me, target)) process.stderr.write(`tap poll: ambiguous unstamped predecessor mail ${id} to ${target}; inspect tap show ${path}. No read/reply authority transferred.\n`);
+        if (!bound && predecessor) process.stderr.write(`tap poll: ambiguous unstamped predecessor mail ${id} to ${target}; inspect tap show ${path}. No read/reply authority transferred.\n`);
         continue;
       }
       const adopted = grant.grant;
@@ -201,12 +197,13 @@ export function cmdPoll(argv: string[]): number {
       (quiet || json ? process.stderr : process.stdout).write(notice);
     }
     if (degraded) process.stderr.write(`tap poll: WARNING: ${degraded} malformed payload(s) could not be fully quarantined (moved without a generation mark, or not moved at all) — inspect ${ctx.bus.payloadsDir}/.quarantine and run tap doctor\n`);
+    if (discovery.incomplete.length) process.stderr.write(`tap poll: incomplete forwarding discovery: ${discovery.incomplete.join("; ")}\n`);
     if (json) {
-      process.stdout.write(`${ensureAscii(JSON.stringify({ ok: true, agent: me, pending: rows.map(row => row.item), ...(ctx.team ? { team: ctx.team } : {}) }))}\n`);
-      return 0;
+      process.stdout.write(`${ensureAscii(JSON.stringify({ ok: !discovery.incomplete.length, ...(discovery.incomplete.length ? { incomplete: discovery.incomplete } : {}), agent: me, pending: rows.map(row => row.item), ...(ctx.team ? { team: ctx.team } : {}) }))}\n`);
+      return discovery.incomplete.length ? 1 : 0;
     }
-    if (!quiet && !found) process.stdout.write("tap poll: empty\n");
-    return 0;
+    if (!quiet && !found && !discovery.incomplete.length) process.stdout.write("tap poll: empty\n");
+    return discovery.incomplete.length ? 1 : 0;
   } catch (error) {
     if (!json || !(error instanceof TapError)) throw error;
     process.stdout.write(`${ensureAscii(JSON.stringify({ ok: false, error_class: error.errorClass,

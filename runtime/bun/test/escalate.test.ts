@@ -3,6 +3,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { FULL_BODY_MAX_BYTES } from "../src/verbs/escalate";
 import { join, resolve } from "node:path";
 import { ESCALATE_COMMAND } from "../src/context";
 import { removeScratchTree } from "./support/scratch";
@@ -259,4 +260,134 @@ test("the escalate command that pane-identity refusals advise parses once its pl
   expect(r.status, r.stdout + r.stderr).toBe(0);
   expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, from: "armer", team: "team" });
   expect(f.args().at(-1)).toBe("Which seat owns pane %1? — team/armer");
+});
+
+test("--full sends the whole body after the unchanged first line; without it only that line leaves", () => {
+  const f = fixture(), body = join(f.dir, "decision.md");
+  writeFileSync(body, "\r\nShip tonight or hold?\r\n\r\nRecommend: ship.\r\nAlternative: hold for review.\nDefault if no answer: ship at 22:00.\n\n\n");
+  const plain = f.run(["-f", body, "--from", "armer", "--json"]);
+  expect(plain.status, plain.stderr).toBe(0);
+  expect(f.args()).toEqual(["--template", "question", "--", "Ship tonight or hold? — team/armer"]);
+  const r = f.run(["-f", body, "--from", "armer", "--full", "--json"]);
+  expect(r.status, r.stderr).toBe(0);
+  // --json is unchanged: label stays the first line only.
+  expect(JSON.parse(r.stdout)).toEqual(JSON.parse(plain.stdout));
+  expect(f.args().at(-1)).toBe("Ship tonight or hold? — team/armer\n\nRecommend: ship.\nAlternative: hold for review.\nDefault if no answer: ship at 22:00.");
+  const human = f.run(["-f", body, "--from", "armer", "--full"]);
+  expect(human.stdout).toMatch(/team\/armer \(\+\d+ bytes\)\n$/);
+  const piped = spawnSync(process.execPath, [leaf, "-f", "-", "--from", "armer", "--full"], { cwd: f.dir, env: f.env, input: readFileSync(body), encoding: "utf8" });
+  expect(piped.status, piped.stderr).toBe(0);
+  expect(f.args().at(-1)).toEndWith("Default if no answer: ship at 22:00.");
+  expect(f.run(["-m", "q\nmore", "--from", "armer", "--full"]).status).toBe(0);
+  expect(f.args().at(-1)).toBe("q — team/armer\n\nmore");
+  // A body with nothing after the question sends exactly the default line.
+  expect(f.run(["-m", "q", "--from", "armer", "--full"]).status).toBe(0);
+  expect(f.args().at(-1)).toBe("q — team/armer");
+});
+
+test("--full counts the bound on the bytes the notifier receives, NUL included", () => {
+  const f = fixture(), body = join(f.dir, "bound.md");
+  expect(FULL_BODY_MAX_BYTES).toBe(4000);
+  writeFileSync(body, "q\n" + "é".repeat(2000));                       // exactly 4000 bytes
+  expect(f.run(["-f", body, "--from", "armer", "--full"]).status).toBe(0);
+  expect(Buffer.byteLength(f.args().at(-1)!.split("\n\n").slice(1).join("\n\n"))).toBe(4000);
+  // 3998 + one NUL, which reaches the notifier as the two bytes \0: exactly 4000.
+  writeFileSync(body, "q\n" + "x".repeat(3998) + "\0");
+  expect(f.run(["-f", body, "--from", "armer", "--full"]).status).toBe(0);
+  const sent = f.args().at(-1)!.slice("q — team/armer\n\n".length);
+  expect(sent).toEndWith("x\\0"); expect(Buffer.byteLength(sent)).toBe(4000);
+  // 3999 + one NUL is 4001 in transit: refused, nothing attempted.
+  for (const tail of ["x".repeat(3999) + "\0", "é".repeat(2000) + "x"]) {
+    writeFileSync(f.log, "");
+    writeFileSync(body, "q\n" + tail);
+    const over = f.run(["-f", body, "--from", "armer", "--full", "--json"]);
+    expect(over.status).toBe(1); expect(JSON.parse(over.stdout).error_class).toBe("body_too_long");
+    expect(readFileSync(f.log, "utf8")).toBe("");
+  }
+  // Without --full a long body is fine: only the first line leaves.
+  writeFileSync(body, "q\n" + "x".repeat(10000));
+  expect(f.run(["-f", body, "--from", "armer"]).status).toBe(0);
+});
+
+test("--full refuses a large input early, and trailing whitespace of any size is trimmed, not counted", () => {
+  const f = fixture(), body = join(f.dir, "huge.md");
+  writeFileSync(body, "q\n" + "x".repeat(8 << 20));
+  const start = Date.now();
+  const r = f.run(["-f", body, "--from", "armer", "--full", "--json"]);
+  expect(r.status).toBe(1); expect(JSON.parse(r.stdout).error_class).toBe("body_too_long");
+  expect(Date.now() - start).toBeLessThan(5000);
+  expect(existsSync(f.log)).toBe(false);
+  // No raw-input cap: over 1 MiB of trailing whitespace still sends "yes".
+  writeFileSync(body, "q\nyes" + " ".repeat(3 << 19) + "\n \t\n".repeat(1000));
+  expect(f.run(["-f", body, "--from", "armer", "--full"]).status).toBe(0);
+  expect(f.args().at(-1)).toBe("q — team/armer\n\nyes");
+  // Whitespace past the bound followed by text is refused, since it would be sent.
+  writeFileSync(body, "q\na" + " ".repeat(4000) + "b");
+  expect(JSON.parse(f.run(["-f", body, "--from", "armer", "--full", "--json"]).stdout).error_class).toBe("body_too_long");
+  writeFileSync(body, "q\na" + " ".repeat(3998) + "b");                 // exactly 4000
+  expect(f.run(["-f", body, "--from", "armer", "--full"]).status).toBe(0);
+});
+
+test("--full keeps a code point split across reads whole, so an exact-bound tail is accepted", () => {
+  const f = fixture(), body = join(f.dir, "split.md");
+  // 4193 bytes through the question's newline, then 3998 ASCII + é (2 bytes):
+  // the second byte of é lands in the next 4096-byte read. The tail is 4000.
+  const question = "q".repeat(4192) + "\n";
+  writeFileSync(body, question + "x".repeat(3998) + "é");
+  for (const offset of [0, 1, 2, 3]) {
+    writeFileSync(body, "z".repeat(offset) + question + "x".repeat(3998) + "é");
+    const r = f.run(["-f", body, "--from", "armer", "--full", "--json"]);
+    expect(r.status, `offset ${offset}: ${r.stdout}`).toBe(0);
+    expect(f.args().at(-1)).toEndWith("xé");
+  }
+});
+
+test("--full refuses an over-bound stdin tail while the writer is still open", async () => {
+  const f = fixture();
+  const child = spawn(process.execPath, [leaf, "-f", "-", "--from", "armer", "--full", "--json"], { cwd: f.dir, env: f.env, stdio: ["pipe", "pipe", "pipe"] });
+  let out = ""; child.stdout.on("data", b => { out += b; });
+  const timer = setTimeout(() => child.kill("SIGKILL"), 4000);
+  try {
+    const done = new Promise<number | null>(r => child.on("close", r));
+    child.stdin.write("q\n" + "y".repeat(5000));                      // writer stays open
+    expect(await done).toBe(1);
+    expect(JSON.parse(out).error_class).toBe("body_too_long");
+    expect(existsSync(f.log)).toBe(false);
+  } finally { clearTimeout(timer); child.stdin.destroy(); }
+});
+
+test("a configured command receives the --full text as one {body} argument", () => {
+  const f = fixture(), config = join(f.env.XDG_CONFIG_HOME, "tap");
+  mkdirSync(config, { recursive: true });
+  writeFileSync(join(config, "config.toml"), '[notifications]\nnotifier="command"\ncommand=' + JSON.stringify([f.env.TAP_NOTIFY_USER_BIN, "{title}", "--", "{body}"]) + '\n');
+  const r = f.run(["-m", "Pick one?\nRecommend A.\nB costs a day.", "--from", "armer", "--full"], { TAP_NOTIFY_USER_BIN: "" });
+  expect(r.status, r.stderr).toBe(0);
+  expect(f.args()).toEqual(["TAP escalation", "--", "Pick one? — team/armer\n\nRecommend A.\nB costs a day."]);
+});
+
+test("--full selects the same first line as the default and -m, BOM included", () => {
+  const f = fixture(), body = join(f.dir, "bom.md");
+  writeFileSync(body, "\ufeff\nsecond line\nthird");
+  const labels = [["-f", body], ["-f", body, "--full"], ["-m", "\ufeff\nsecond line\nthird", "--full"], ["-m", "\ufeff\nsecond line\nthird"]].map(argv => {
+    const r = f.run([...argv, "--from", "armer", "--json"]);
+    expect(r.status, r.stdout).toBe(0);
+    return JSON.parse(r.stdout).label;
+  });
+  expect(labels).toEqual(Array(4).fill("\ufeff — team/armer"));
+  expect(f.run(["-f", body, "--full", "--from", "armer"]).status).toBe(0);
+  expect(f.args().at(-1)).toBe("\ufeff — team/armer\n\nsecond line\nthird");
+});
+
+test("--full bounds leading indentation: a long blank line then an answer sends it; the same indent before text refuses", () => {
+  const f = fixture(), body = join(f.dir, "indent.md");
+  writeFileSync(body, "q\n" + " \t".repeat(1 << 20) + "\nyes");
+  expect(f.run(["-f", body, "--from", "armer", "--full"]).status).toBe(0);
+  expect(f.args().at(-1)).toBe("q — team/armer\n\nyes");
+  writeFileSync(f.log, "");
+  writeFileSync(body, "q\n" + " ".repeat(5000) + "yes");
+  const r = f.run(["-f", body, "--from", "armer", "--full", "--json"]);
+  expect(r.status).toBe(1); expect(JSON.parse(r.stdout).error_class).toBe("body_too_long");
+  expect(readFileSync(f.log, "utf8")).toBe("");
+  writeFileSync(body, "q\n" + " ".repeat(3997) + "yes");               // exactly 4000
+  expect(f.run(["-f", body, "--from", "armer", "--full"]).status).toBe(0);
 });

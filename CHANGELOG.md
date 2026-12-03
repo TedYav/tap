@@ -3,6 +3,55 @@
 Release notes are curated when a release is prepared. A protocol bump adds the
 next `0.<protocol>.0` release heading in the same change.
 
+## 0.23.8 — 2026-12-03
+
+### Added
+
+- `tap out [source] --forward-to team/handle` hands a retiring seat's mail to
+  a seat on another team. It is for a side project that started on one team
+  and became its own. In the same pane: `tap register <old> --offline` on the
+  first team, `tap in <new>` from the new project, then
+  `tap out A/<old> --forward-to B/<new>`.
+  - Both teams must be enrolled on this machine, and the successor must be an
+    active, pane-backed seat. A bare successor still means the source's own
+    team.
+  - New mail to the old address goes to the successor until someone registers
+    the old handle again.
+  - The forwarding record lives in the source team's registry, and writing the
+    first one raises that registry to schema `0.21`. Following the record to
+    another team needs TAP 0.23.8. TAP 0.23.6 and 0.23.7 read the registry but
+    refuse to follow the record, and hold the mail; an older TAP refuses the
+    registry. None of them misroutes mail, so update every TAP that uses these
+    teams before forwarding across them.
+  - Mail and receipts stay on the sender's bus. The successor sees the
+    predecessor's pending mail in `tap poll` and its open sends in
+    `tap outstanding`; only the sender can cancel.
+- `tap escalate --full` sends the whole decision, not only the question. An
+  escalation still carries just the first non-empty line of its body by
+  default. With `--full` the rest follows after a blank line, so the person can
+  read the recommendation, the alternatives and the default without attaching
+  to the seat.
+  - TAP limits the text it sends after the question to 4000 UTF-8 bytes. If
+    that text exceeds the limit, TAP returns `body_too_long` without calling
+    the notifier.
+  - A command notifier receives the whole text as `{body}`. A system
+    notification shows what its banner fits, so the first line should still
+    carry the question.
+
+### Changed
+
+- `tap poll` and `tap outstanding` look for forwarding records on every
+  enrolled team. If forwarding discovery is incomplete, they print the rows
+  they found, report the problem on stderr and exit 1. JSON reports
+  `ok: false` and an `incomplete` list. If another team's registry file is
+  gone, discovery skips that team. A complete listing still exits 0, empty or
+  not.
+
+### Fixed
+
+- For contributors: a reminder test that could fail on timing alone now fails
+  only for a real defect.
+
 ## 0.23.7 — 2026-12-02
 
 ### Added

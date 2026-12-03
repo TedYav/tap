@@ -22,10 +22,10 @@ import { atomicWrite, jsonObj } from "../fsatomic";
 import { utcStamp, validId, validToken } from "../ids";
 import { resolvePayloadById, isRegularFile } from "../index-home";
 import { Bus } from "../bus";
-import { forwardingGrant } from "../forwarding";
+import { mailRecipientTeam, mailForwardingGrant, lockForwardingRegistries, type ForwardingTeams } from "../forwarding-teams";
 import { historyDirForBus, instanceClearingRemedy } from "../addressee-grant";
-import { loadRegistry, adoptedInto, adoptedInstance, adoptionGrant, type RegistryDoc } from "../registry";
-import { acquireObligationLock, acquireRegistryLock } from "../panelock";
+import { adoptedInto, adoptedInstance, adoptionGrant } from "../registry";
+import { acquireObligationLock } from "../panelock";
 import { retainedStagedIdleCopy } from "../delivery-custody";
 import { type ClaimToken, claimAcquire, claimRelease, retireRetainedStagedCopyUnderClaim } from "../spool-sidecar";
 import { assertResetUnfenced, markResetGenerationReused } from "../reset";
@@ -97,15 +97,11 @@ export function settleLocked(
   if (envelopeField(raw, "id") !== id) {
     throw new TapError(1, "usage_error", "tap help done", `payload '${id}' envelope id does not match filename`);
   }
-  const recipient = envelopeField(raw, "to") || "";
-  let forwarded = Boolean(envelopeField(raw, "original_recipient_instance"));
-  if (!forwarded && recipient !== actor) {
-    try { forwarded = Boolean(forwardingGrant(loadRegistry(ctx.registryPath), actor, recipient, envelopeField(raw, "recipient_instance") || "")); }
-    catch { /* The ordinary authority check below owns unreadable-registry refusals. */ }
-  }
+  const initialGrant = settlementGrant(ctx, raw, actor);
+  const forwarded = initialGrant || envelopeField(raw, "original_recipient_instance");
   const spoolDir = join(ctx.bus.home, "spool");
   let stagedClaim: ClaimToken | null = null;
-  let registryLock: ReturnType<typeof acquireRegistryLock> = null;
+  let registryLock: ReturnType<typeof lockForwardingRegistries> | undefined;
   try {
     // Take the spool claim before the registry lock. A direct rc-5 canonical
     // can still have an Enter-only spool copy; settlement must retire it
@@ -115,9 +111,8 @@ export function settleLocked(
       if (claim.status === "held") throw new TapError(1, "spool_busy", `retry tap done ${id}`, `staged-idle copy '${id}' is claimed; settlement remains open`);
       stagedClaim = claim.token;
     }
-    registryLock = forwarded ? acquireRegistryLock(ctx.registryPath) : null;
-    if (forwarded && !registryLock) throw new TapError(1, "registry_lock_busy", "retry settlement", "recipient registry changed or is busy; no settlement written");
-    const grantFrom = assertRecipientAuthority(ctx, id, raw, actor, "done", opts);
+    if (forwarded) registryLock = lockForwardingRegistries(initialGrant?.teams.paths ?? [ctx.registryPath]);
+    const grantFrom = assertRecipientAuthority(ctx, id, raw, actor, "done", { ...opts, expectedForwarding: initialGrant?.teams ?? null });
 
     if (stagedClaim !== null) {
       try {
@@ -144,6 +139,16 @@ export function settleLocked(
   }
 }
 
+export function addressedMailTeam(ctx: Context, raw: string): string {
+  return mailRecipientTeam(raw, ctx.bus.home, ctx.team, ctx.selection?.busHome ?? ctx.bus.home);
+}
+
+export function settlementGrant(ctx: Context, raw: string, actor: string, previous?: ForwardingTeams) {
+  const team = addressedMailTeam(ctx, raw);
+  return mailForwardingGrant(ctx.team, ctx.registryPath, actor, team, envelopeField(raw, "to") || "",
+    envelopeField(raw, "recipient_instance") || "", previous);
+}
+
 /** Recipient/team/instance authorization, reusable before and after reply effects. */
 export function assertRecipientAuthority(
   ctx: Context & { marker?: "absent" | "live" },
@@ -151,12 +156,16 @@ export function assertRecipientAuthority(
   raw: string,
   actor: string,
   caller: "done" | "reply" = "done",
-  opts?: { allowAdoptionGrant?: boolean; registry?: RegistryDoc },
+  opts?: { allowAdoptionGrant?: boolean; expectedForwarding?: ForwardingTeams | null },
 ): string {
   const to = envelopeField(raw, "to");
   if (!to) throw new TapError(1, "usage_error", "tap help done", `payload '${id}' has no 'to' field`);
-  const toTeam = envelopeField(raw, "to_team");
-  if (toTeam && toTeam !== ctx.team) {
+  const toTeam = addressedMailTeam(ctx, raw);
+  const grant = settlementGrant(ctx, raw, actor, opts?.expectedForwarding ?? undefined);
+  if (opts?.expectedForwarding === null && grant) {
+    throw new TapError(1, "not_addressee", "inspect tap team", "forwarding authorization changed before publication");
+  }
+  if (toTeam !== ctx.team && !grant) {
     const action = caller === "reply"
       ? `tap reply ${id} --by ${to}`
       : `tap done ${id} --by ${to} --payload ${ctx.bus.payloadPath(id)}`;
@@ -164,11 +173,7 @@ export function assertRecipientAuthority(
       `'${id}' is addressed to '${toTeam}/${to}', not '${ctx.team}/${actor}'`);
   }
   const boundInstance = envelopeField(raw, "recipient_instance");
-  let grantFrom = "";
-  if (to !== actor) {
-    try { grantFrom = forwardingGrant(opts?.registry ?? loadRegistry(ctx.registryPath), actor, to, boundInstance || ""); }
-    catch { /* Unreadable registry supplies no grant; retain the existing refusal below. */ }
-  }
+  let grantFrom = grant?.adoptedFrom ?? "";
   // A reply the seat settles under its own handle still honors an adoption
   // grant: mail bound to the adopted predecessor's instance is the seat's to
   // settle when the grant names that fork (mirrors addresseeGrant's local
@@ -243,6 +248,7 @@ export function assertRecipientAuthority(
       throw new TapError(1, "not_addressee", action, detail);
     }
   }
+  if (opts?.expectedForwarding && !grant) throw new TapError(1, "not_addressee", "inspect tap team", "forwarding authorization changed before publication");
   return grantFrom;
 }
 

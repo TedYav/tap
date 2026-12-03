@@ -43,6 +43,7 @@ import { stagedIdleWindowSeconds } from "../spool-publication";
 import { noticeExpiredAtSendDoor } from "../clear-fence";
 import { TapError, callingPane, observeCallerIdentity, refuseUnanchoredPane, resolveContext, resolveSelf, teamRootFromBus, type ResolvedContext } from "../context";
 import { COURIER_IDENTITY, HELP_HANDLE, USER_IDENTITY, WATCH_IDENTITY, utcStamp, validToken } from "../ids";
+import { ForwardingTeams, routeAddress } from "../forwarding-teams";
 import { forwardingRoute, unsupportedForwardingDestination } from "../forwarding";
 import { listHandleHistory } from "./register";
 import { writeCancelledReceipt } from "../cancelled-receipt";
@@ -86,7 +87,7 @@ export class SendAuthorizationPending extends Error {
 interface SendOptions {
   inReplyTo?: string; noAutoReplyTo?: boolean; quiet?: boolean;
   recipientInstance?: string; historicalRecipient?: boolean; adoptedFrom?: string;
-  expectedSenderInstance?: string; reauthorize?: (registry: RegistryDoc) => void; explicitTeam?: string;
+  expectedSenderInstance?: string; authorizationPaths?: string[]; reauthorize?: (registry: RegistryDoc) => void; explicitTeam?: string;
   /** The sender bus already selected by the caller (tap nudge, tap-gridx); used as is, so a TAP_HOME
    * pin it honoured is never re-resolved from the cwd. */
   senderContext?: ResolvedContext;
@@ -408,7 +409,9 @@ function cmdSendOutcomeBody(
   try {
       const registry = loadRegistry(ctx.registryPath);
       const seats = seatMap(registry);
-      const recipientDoc = remote ? loadRemoteRegistry(remote.registryPath, target.original) : registry;
+      const origin = remote ?? { team: ctx.team, rootReal: ctx.root, registryPath: ctx.registryPath, busHome: ctx.bus.home };
+      const recipientDoc = remote ? loadRemoteRegistry(origin.registryPath, target.original) : registry;
+      const routeTeams = new ForwardingTeams(origin.team, origin, recipientDoc);
       const fromSeat = ownSeat(seats, from);
       // The reserved watcher identity is not a seat (lib.sh:9913 keeps it a
       // constant; tap-register refuses it), so the active-row precondition
@@ -529,7 +532,7 @@ function cmdSendOutcomeBody(
         }
       }
 
-      let forwarded = { target: to, instance: "", adopted_from: "", source_instance: "" };
+      let forwarded = { team: origin.team, target: to, instance: "", adopted_from: "", source_instance: "" };
       let toSeat: Record<string, unknown> | null = null;
       // The departed-sender record (tap-4lrwv): only reply's option reaches
       // this branch, and only down the addressed-route arm — a manual relay
@@ -622,13 +625,19 @@ function cmdSendOutcomeBody(
         }
       } else {
         routeSource = to;
-        forwarded = forwardingRoute(recipientDoc, to, recipientInstance, historicalRecipient);
+        forwarded = routeTeams.route(origin.team, to, recipientInstance, historicalRecipient);
+        routeTeams.assertEnrolled();
+        const endpoint = routeTeams.get(forwarded.team);
+        if (forwarded.team !== origin.team) {
+          remote = forwarded.team === ctx.team ? null : { ...endpoint.binding, team: forwarded.team, handle: forwarded.target };
+          assertResetUnfenced(endpoint.binding.busHome, "tap send (recipient bus)");
+        }
         to = forwarded.target;
         // The remote row's verdicts (missing, pending, launching, suspended, poll,
         // no pane, unbound or malformed pane_id) are the incumbent's remote
         // refusals, raised here in its order; a row it answers FOUND continues
         // into the same checks a local row does.
-        toSeat = remote ? remoteRecipientRow(recipientDoc, remote.team, to, ctx.team).seat : ownSeat(seats, to);
+        toSeat = remote ? remoteRecipientRow(endpoint.doc, remote.team, to, ctx.team).seat : ownSeat(seatMap(endpoint.doc), to);
         // A concurrent writer may replace this atomic snapshot. The pre-effect
         // recheck refuses a changed route rather than silently retargeting it.
         const hook = process.env.TAP_SEND_AFTER_ROUTE_HOOK;
@@ -743,13 +752,15 @@ function cmdSendOutcomeBody(
         let now: typeof forwarded;
         let row: Record<string, unknown> | null;
         try {
-          const doc = remote ? loadRegistry(remote.registryPath) : loadRegistry(ctx.registryPath);
-          now = forwardingRoute(doc, routeSource, recipientInstance, historicalRecipient);
+          const current = new ForwardingTeams(origin.team, origin, loadRegistry(origin.registryPath));
+          now = current.route(origin.team, routeSource, recipientInstance, historicalRecipient);
+          current.assertSameStores(routeTeams);
+          const doc = current.get(now.team).doc;
           row = remote ? remoteRecipientRow(doc, remote.team, now.target, ctx.team).seat : ownSeat(seatMap(doc), now.target);
         } catch {
           throw changed("forwarding route changed before placement; retry");
         }
-        if ((["target", "instance", "adopted_from", "source_instance"] as const).some(k => now[k] !== forwarded[k])) {
+        if ((["team", "target", "instance", "adopted_from", "source_instance"] as const).some(k => now[k] !== forwarded[k])) {
           throw changed("forwarding route changed before placement; retry");
         }
         const seat = toSeat as Record<string, unknown>;
@@ -1013,7 +1024,7 @@ function cmdSendOutcomeBody(
       // writers must see this payload before retiring either stamped instance.
       const publicationLocks: PaneLock[] = [];
       try {
-        const paths = [...new Set([ctx.registryPath, ...(!manualRelay && remote ? [remote.registryPath] : [])])].sort();
+        const paths = [...new Set([ctx.registryPath, ...(!manualRelay ? routeTeams.paths : []), ...(opts?.authorizationPaths ?? [])])].sort();
         for (const path of paths) {
           const lock = acquirePathLock(`${path}.lock`, RESET_HELD_LOCK_WAIT_MS, process.env, "shared");
           if (!lock) throw new TapError(1, "registry_lock_busy", "retry the send",
@@ -1815,7 +1826,7 @@ function autoReplyTo(
     notDeliverableReplyToWarning(stored);
     return undefined;
   }
-  if (deliverableLocal(seats, stored)) return `${team}/${stored}`;
+  if (seatDeliverable(stored, ctx).deliverable) return `${team}/${stored}`;
   notDeliverableReplyToWarning(stored);
   return undefined;
 }
@@ -1884,8 +1895,8 @@ function deliverableRow(registryPath: string, team: string, handle: string, qual
     const doc = loadRegistry(registryPath);
     // The forwarding route applies under the v20 marker (lib.sh:7345); a
     // refusal reads as not-deliverable, which the stamp sites map from here.
-    const target = forwardingRoute(doc, handle).target;
-    return { deliverable: deliverableLocal(seatMap(doc), target), team, handle, scope: "ok", detail: "", qualified, local };
+    const { route, seats } = routeAddress(team, registryPath, doc, handle);
+    return { deliverable: deliverableLocal(seats, route.target), team, handle, scope: "ok", detail: "", qualified, local };
   } catch (error) {
     if (unsupportedForwardingDestination(error)) throw error;
     return { deliverable: false, team, handle, scope: "other", detail: `no registry at team '${team}' root`, qualified, local };

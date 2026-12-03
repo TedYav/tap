@@ -26,6 +26,7 @@ if (mutation && registryPath && markerPath) {
         seat_forwardings: Array<Record<string, unknown>>;
       };
       if (mutation === "replace") doc.seats.b!.instance = "b|replacement";
+      else if (mutation === "revoke") doc.seat_forwardings[0]!.custody_revoked = true;
       else {
         doc.seats.a = { instance: "a|one", status: "active", delivery: "poll" };
         doc.seat_forwardings[0]!.custody_revoked = true;

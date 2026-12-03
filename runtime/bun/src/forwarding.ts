@@ -2,6 +2,7 @@
 // Both endpoints are instance pinned; retiring a name never authorizes its reuse.
 import { parsePreservingBigint, pyJson, seatMap, supersedeForwardingAliases, type RegistryDoc, loadCurrentRegistry } from "./registry";
 import { TapError } from "./context";
+import { FORWARDING_TEAM_SCHEMA } from "./register-authority";
 import { validToken } from "./ids";
 
 export interface Forwarding {
@@ -14,6 +15,7 @@ export interface Forwarding {
   custody_revoked?: boolean;
 }
 export interface ForwardRoute {
+  team?: string;
   target: string;
   instance: string;
   adopted_from: string;
@@ -30,12 +32,17 @@ export function unsupportedForwardingDestination(error: unknown): boolean {
   return error instanceof TapError && error.errorClass === "forwarding_destination_unsupported";
 }
 
-function localDestination(edge: Forwarding): string {
-  if (!validToken(edge.destination)) {
-    throw new TapError(1, "forwarding_destination_unsupported", "inspect the forwarding record and TAP version",
-      "forwarding destination is not a local seat handle");
-  }
-  return edge.destination;
+export interface ForwardingScope {
+  team: string;
+  registry(team: string): RegistryDoc;
+}
+
+export function forwardingAddress(value: string, localTeam: string): { team: string; handle: string } {
+  if (validToken(value)) return { team: localTeam, handle: value };
+  const parts = value.split("/");
+  if (parts.length === 2 && parts.every(validToken) && localTeam) return { team: parts[0]!, handle: parts[1]! };
+  throw new TapError(1, "forwarding_destination_unsupported", "inspect the forwarding record and TAP version",
+    "forwarding destination is not a local seat handle or supported team/handle address");
 }
 
 export function forwardings(doc: RegistryDoc): Forwarding[] {
@@ -53,8 +60,9 @@ export function forwardings(doc: RegistryDoc): Forwarding[] {
  * A replacement source owns new address traffic, while a pinned historical route
  * follows its original edge even when that name has since been re-registered.
  */
-export function forwardingRoute(doc: RegistryDoc, handle: string, instance = "", historical = false): ForwardRoute {
-  const edges = forwardings(doc), seats = seatMap(doc);
+export function forwardingRoute(doc: RegistryDoc, handle: string, instance = "", historical = false, scope?: ForwardingScope): ForwardRoute {
+  let edges = forwardings(doc), seats = seatMap(doc);
+  let team = scope?.team ?? "";
   const current = seats[handle];
   // Forwarding changes return custody only for principals with an explicit
   // handoff history. Preserve the existing address-based reply outside it.
@@ -71,10 +79,10 @@ export function forwardingRoute(doc: RegistryDoc, handle: string, instance = "",
     instance = aliases[0]!.source_instance;
   }
   const sourceInstance = instance;
-  let target = handle, bound = instance, adopted = false;
+  let target = handle, bound = instance, adopted = false, crossed = false;
   const visited = new Set<string>();
-  for (let n = 0; n <= edges.length; n++) {
-    const key = JSON.stringify([target, bound]);
+  while (true) {
+    const key = JSON.stringify([team, target, bound]);
     if (visited.has(key)) refuse(`forwarding cycle at '${target}' instance '${bound}'`);
     visited.add(key);
     const row = seats[target];
@@ -83,13 +91,22 @@ export function forwardingRoute(doc: RegistryDoc, handle: string, instance = "",
     // A source row and edge for one incarnation cannot coexist after publication.
     if (object(row) && row.instance === bound) {
       if (matches.length) refuse(`'${target}' instance '${bound}' is both registered and retired`);
-      return { target, instance: bound, adopted_from: adopted ? handle : "", source_instance: adopted ? sourceInstance : "" };
+      return { ...(scope ? { team } : {}), target, instance: bound, adopted_from: adopted ? (crossed && scope ? `${scope.team}/${handle}` : handle) : "", source_instance: adopted ? sourceInstance : "" };
     }
     if (!matches.length) refuse(`recipient '${target}' instance '${bound}' has no current seat or explicit successor`);
     const edge = matches[0]!;
-    target = localDestination(edge); bound = edge.destination_instance; adopted = true;
+    const next = forwardingAddress(edge.destination, team);
+    if (next.team !== team) {
+      crossed = true;
+      team = next.team;
+      const nextDoc = team === scope!.team ? doc : scope!.registry(team);
+      seats = seatMap(nextDoc);
+      edges = forwardings(nextDoc);
+    }
+    target = next.handle;
+    bound = edge.destination_instance;
+    adopted = true;
   }
-  return refuse(`forwarding chain for '${handle}' exceeds its registry bound`);
 }
 
 export function forwardingGrant(doc: RegistryDoc, actor: string, source: string, instance: string): string {
@@ -108,9 +125,14 @@ export function ambiguousForwarding(doc: RegistryDoc, actor: string, source: str
 /** Build the new document without mutating the caller's snapshot. The caller
  * holds the authoritative registry lock through the single saveRegistry rename.
  */
-export function prepareForwarding(doc: RegistryDoc, source: string, destination: string, at: string): { doc: RegistryDoc; record: Forwarding } {
+export function prepareForwarding(doc: RegistryDoc, source: string, destination: string, at: string, scope?: ForwardingScope): { doc: RegistryDoc; record: Forwarding } {
+  const localTeam = scope?.team ?? "";
+  const address = forwardingAddress(destination, localTeam);
+  const remote = address.team !== localTeam;
+  const destinationDoc = remote ? scope!.registry(address.team) : doc;
+  if (!remote) destination = address.handle;
   if (source === destination) refuse("cannot forward a seat to itself");
-  const seats = seatMap(doc), from = seats[source], to = seats[destination];
+  const seats = seatMap(doc), from = seats[source], to = seatMap(destinationDoc)[address.handle];
   if (!object(from) || !text(from.instance) || !["active", "suspended"].includes(text(from.status) || "active")) refuse(`source '${source}' has no current instance to retire`);
   if (!object(to) || !text(to.instance) || (to.status ?? "active") !== "active") refuse(`destination '${destination}' must be an active instance`);
   if (from.status_reason === "launching" || to.status_reason === "launching") refuse("cannot hand off a launching seat");
@@ -120,22 +142,25 @@ export function prepareForwarding(doc: RegistryDoc, source: string, destination:
   if (Array.isArray(from.adopted_handles) && from.adopted_handles.length) refuse(`'${source}' holds reclaim-adopted custody; transfer it explicitly before retiring`);
   // Refuse a name cycle even if one of the names was re-registered in between.
   const seen = new Set<string>();
-  const pending = [destination];
+  const pending = [address];
   while (pending.length) {
-    const name = pending.pop()!;
-    if (name === source) refuse(`forwarding '${source}' to '${destination}' would create a cycle`);
+    const node = pending.pop()!;
+    const name = node.team + "/" + node.handle;
+    if (node.team === localTeam && node.handle === source) refuse(`forwarding '${source}' to '${destination}' would create a cycle`);
     if (seen.has(name)) continue;
     seen.add(name);
-    for (const edge of edges) if (edge.source === name) pending.push(localDestination(edge));
+    const history = node.team === localTeam ? edges : forwardings(scope!.registry(node.team));
+    for (const edge of history) if (edge.source === node.handle) pending.push(forwardingAddress(edge.destination, node.team));
   }
   const record: Forwarding = { source, source_instance: text(from.instance), destination,
     destination_instance: text(to.instance), at, address_active: true };
   const next = structuredClone(doc);
+  if (remote) next.schema = FORWARDING_TEAM_SCHEMA;
   delete seatMap(next)[source];
   next.seat_forwardings = [...edges, record];
   // Every valid incoming route previously ended at this exact source row and
   // now follows its one new edge. Unrelated expired grants cannot block it.
-  forwardingRoute(next, source, record.source_instance, true);
+  forwardingRoute(next, source, record.source_instance, true, scope);
   return { doc: next, record };
 }
 

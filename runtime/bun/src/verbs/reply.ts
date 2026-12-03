@@ -17,11 +17,12 @@ import { TapError, resolveContext, type Context } from "../context";
 import { envelopeBodyBytes, envelopeField, validateEnvelope } from "../envelope";
 import { mintId, validId } from "../ids";
 import { attemptObligationLock, type PaneLock } from "../panelock";
-import { forwardingRoute, unsupportedForwardingDestination } from "../forwarding";
+import { routeAddress } from "../forwarding-teams";
+import { unsupportedForwardingDestination } from "../forwarding";
 import { loadRegistry, seatMap, type RegistryDoc } from "../registry";
 import { bindRemoteTeam } from "../remote-target";
 import { cmdSendOutcome, type SendDisposition } from "./send";
-import { assertRecipientAuthority, assertUnsettled, resolveActor, settleLocked } from "./done";
+import { addressedMailTeam, settlementGrant, assertRecipientAuthority, assertUnsettled, resolveActor, settleLocked } from "./done";
 import { acquireResetMutationLock, assertResetUnfenced, interactiveResetCustodyWaiting, markResetGenerationReused, POST_PLACEMENT_CUSTODY_WAIT_MS } from "../reset";
 import { resolveReplyReference } from "../payload-view";
 import { loadGlobalRegistry, markerSelectedIndex, resolveTeamFromDoc } from "../index-home";
@@ -269,8 +270,14 @@ function replyLocked(ref: string, message: string | null, bodyFile: string, acto
   // Only the addressed TEAM's seat replies (tap-reply.sh:130-134): a foreign
   // inbound addressed to another team is refused with the canonical path in
   // hand. An empty to_team is local (tap_target_team_is_local).
-  const inboundToTeam = envelopeField(inbound, "to_team") || "";
-  if (inboundToTeam && inboundToTeam !== ctx.team) {
+  const inboundToTeam = addressedMailTeam(inboundCtx, inbound);
+  let delegation: ReturnType<typeof settlementGrant>;
+  try { delegation = settlementGrant(inboundCtx, inbound, me); }
+  catch (error) {
+    if (inboundToTeam === ctx.team) throw error;
+    // An unobservable grant leaves the original addressed-team refusal below.
+  }
+  if (inboundToTeam && inboundToTeam !== ctx.team && !delegation) {
     throw new TapError(1, "not_addressee", `tap reply ${mode.inboundPath} -f <file>`,
       `'${ref}' is addressed to '${inboundToTeam}/${envelopeField(inbound, "to") || ""}', not '${ctx.team}/${me}' — reply from the addressed team's seat using the canonical payload path`);
   }
@@ -310,9 +317,10 @@ function replyLocked(ref: string, message: string | null, bodyFile: string, acto
   // the shared addressee-grant module, which grants a live successor its
   // retired fork's mail): a reply as the successor settles with
   // `adopted_from` = the fork, on the local and the foreign route alike (D4d).
-  const adoptedFrom = assertRecipientAuthority(inboundCtx, ref, inbound, me, "reply", { registry, allowAdoptionGrant: true }) || envelopeField(inbound, "to_adopted_from") || "";
+  const adoptedFrom = assertRecipientAuthority(inboundCtx, ref, inbound, me, "reply", { allowAdoptionGrant: true }) || envelopeField(inbound, "to_adopted_from") || "";
   const seats = seatMap(registry);
-  const routed = resolveReplyRoute(inbound, registry, ctx.team);
+  const senderTeam = envelopeField(inbound, "from_team") || (delegation && mode.foreign ? inboundToTeam : "");
+  const routed = resolveReplyRoute(inbound, registry, ctx.team, ctx.registryPath, senderTeam);
   const target = routed.target;
   if (!target) {
     throw new TapError(1, "usage_error", "tap help reply", `payload '${ref}' has no 'from' to reply to`);
@@ -324,7 +332,7 @@ function replyLocked(ref: string, message: string | null, bodyFile: string, acto
   // share the foreign handle says nothing about the seat this reply reaches.
   if (
     !routed.viaReplyTo
-    && !envelopeField(inbound, "from_team")
+    && !senderTeam
     && inboundReply !== "settle-only"
     && !mode.allowUnattended
     && fromHandle
@@ -388,14 +396,15 @@ function replyLocked(ref: string, message: string | null, bodyFile: string, acto
       // Point of effect: the same authority predicate again, under send's held
       // registry lock, before placement — a revoked adoption (or forwarding)
       // between the read above and the effect refuses with nothing placed.
-      reauthorize: (locked) => { assertRecipientAuthority(inboundCtx, ref, inbound, me, "reply", { registry: locked, allowAdoptionGrant: true }); },
+      authorizationPaths: delegation?.teams.paths,
+      reauthorize: () => { assertRecipientAuthority(inboundCtx, ref, inbound, me, "reply", { allowAdoptionGrant: true, expectedForwarding: delegation?.teams ?? null }); },
       // Departed-sender record (tap-4lrwv): a sender who has left the team —
       // no registry row, no forwarding successor — gets the answer as a
       // durable, terminal record instead of a refusal, and the ask settles.
       // Same-team only (a foreign sender's registry is another team's to
       // read), and never for --progress, which settles nothing and so would
       // strand a cancelled record beside an open ask.
-      departedSender: !mode.progress && !envelopeField(inbound, "from_team"),
+      departedSender: !mode.progress && !senderTeam,
     });
   } catch (error) {
     // A refused outbound (exit 1 / 3) is the incumbent's two stderr lines and
@@ -646,10 +655,8 @@ export function resolveDepartedEvidence(ctx: Context, id: string, inboundId: str
   return raw;
 }
 
-function resolveReplyRoute(inbound: string, registry: RegistryDoc, localTeam: string): { target: string; viaReplyTo: boolean; instance?: string } {
-  const seats = seatMap(registry);
+function resolveReplyRoute(inbound: string, registry: RegistryDoc, localTeam: string, registryPath: string, fromTeam: string): { target: string; viaReplyTo: boolean; instance?: string } {
   const from = envelopeField(inbound, "from") || "";
-  const fromTeam = envelopeField(inbound, "from_team") || "";
   const fromAddr = fromTeam ? `${fromTeam}/${from}` : from;
   const replyTo = envelopeField(inbound, "reply_to") || "";
   const original = () => {
@@ -659,7 +666,7 @@ function resolveReplyRoute(inbound: string, registry: RegistryDoc, localTeam: st
     // foreign sender's route lives on ITS team's registry, which send binds
     // through the index (D2): the local registry's rows for a same-named
     // handle are another seat's history and say nothing about this route.
-    if (!fromTeam) forwardingRoute(registry, from, instance, true);
+    // The composed send validates the stamped original before placement.
     return { target: fromAddr, instance, viaReplyTo: false };
   };
   if (!replyTo) return original();
@@ -671,14 +678,19 @@ function resolveReplyRoute(inbound: string, registry: RegistryDoc, localTeam: st
     // reply_to bar always did. Anything else falls back to the original
     // sender with the same warning.
     if (qualifiedReplyToDeliverable(replyTo)) return { target: replyTo, viaReplyTo: true };
+  } else if (fromTeam && fromTeam !== localTeam && !envelopeField(inbound, "from_team")) {
+    // Locally sent before a handoff: a bare redirect still refers to a seat
+    // on the bus that owned the ask when it was sent.
+    const qualified = fromTeam + "/" + replyTo;
+    if (qualifiedReplyToDeliverable(qualified)) return { target: qualified, viaReplyTo: true };
   } else if (!fromTeam || fromTeam === localTeam) {
     // A bare reply_to names a seat on the SENDER's team. On a foreign inbound the
     // local registry's same-named row is another seat, so the bare arm is skipped
     // and the ordinary warning plus original-sender fallback below applies (tap-bgxp).
     // New sends stamp a team-qualified reply_to; only pre-upgrade payloads are bare.
     try {
-      const route = forwardingRoute(registry, replyTo);
-      if (deliverableLocal(seats, route.target)) return { target: replyTo, viaReplyTo: true };
+      const endpoint = routeAddress(localTeam, registryPath, registry, replyTo);
+      if (deliverableLocal(endpoint.seats, endpoint.route.target)) return { target: replyTo, viaReplyTo: true };
     } catch (error) {
       if (unsupportedForwardingDestination(error)) throw error;
       // Other undeliverable redirects retain the original-sender fallback.
@@ -718,7 +730,8 @@ function qualifiedReplyToDeliverable(replyTo: string): boolean {
     // the row check (lib.sh:7345), as native send's deliverableRow already
     // does: a qualified address naming a retired source routes to the edge's
     // destination instead of falsely falling back to the original sender.
-    return deliverableLocal(seatMap(doc), forwardingRoute(doc, handle).target);
+    const endpoint = routeAddress(team, registryPath, doc, handle);
+    return deliverableLocal(endpoint.seats, endpoint.route.target);
   } catch (error) {
     if (unsupportedForwardingDestination(error)) throw error;
     return false;

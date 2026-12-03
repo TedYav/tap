@@ -50,14 +50,16 @@ function seed(suffix: string, fields: Partial<Routing> = {}) {
   }));
   return { id, path, bytes: readFileSync(path) };
 }
-function startPane(...args: string[]) {
+function startPane(...args: string[]) { return startPaneAt(wt, false, ...args); }
+function startPaneAt(cwd: string, publicDoor: boolean, ...args: string[]) {
   const prefix = join(root, `job-${++jobs}`), trace = prefix + ".trace";
   const script = prefix + ".sh", result = prefix + ".result", out = prefix + ".out", err = prefix + ".err";
-  const vars = Object.entries(env()).filter(([name, value]) => value !== undefined && name.startsWith("TAP_"))
+  const vars = Object.entries(env()).filter(([name, value]) => value !== undefined && name.startsWith("TAP_") && (!publicDoor || name !== "TAP_HOME"))
     .map(([name, value]) => `${name}=${quote(value!)}`);
   // Publish the status only after its bytes exist: Number("") is success.
-  writeFileSync(script, `env -u TAP_SELF -u TAP_EPOCH ${vars.join(" ")} TAP_BUN_ROUTE_TRACE=${quote(trace)} ` +
-    `bun ${quote(MAIN)} ${args.map(quote).join(" ")} >${quote(out)} 2>${quote(err)}\n` +
+  const cli = publicDoor ? quote(join(import.meta.dir, "../../../bin/tap")) : "bun " + quote(MAIN);
+  writeFileSync(script, `cd ${quote(cwd)}\nenv -u TAP_SELF -u TAP_EPOCH -u TAP_HOME ${vars.join(" ")} TAP_BUN_ROUTE_TRACE=${quote(trace)} ` +
+    `${cli} ${args.map(quote).join(" ")} >${quote(out)} 2>${quote(err)}\n` +
     `printf '%s' "$?" >${quote(result + ".tmp")}\n` +
     `mv ${quote(result + ".tmp")} ${quote(result)}\n`);
   const sent = tmux("send-keys", "-t", "worker:0.0", "-l", script);
@@ -208,3 +210,70 @@ test("native historical reply preserves legacy address routing without a source 
   expect(envelopeField(outbound, "recipient_instance")).toBe(instance("peer"));
   expect(envelopeField(outbound, "to_adopted_from")).toBeUndefined();
 });
+
+test("one pane moves a side workstream to its own team and retains its stamped asks", async () => {
+  const next = "side", third = "other";
+  const cli = join(import.meta.dir, "../../../bin/tap");
+  function command(cwd: string, ...args: string[]) {
+    const r = Bun.spawnSync([cli, ...args], { cwd, env: { ...env(), TAP_HOME: undefined }, stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+    expect(r.exitCode, args.join(" ") + "\n" + r.stderr.toString() + r.stdout.toString()).toBe(0);
+    return r.stdout.toString();
+  }
+  for (const team of [next, third]) {
+    const cwd = join(root, team);
+    mkdirSync(cwd);
+    expect(Bun.spawnSync(["git", "init", "-q", cwd]).exitCode).toBe(0);
+    command(cwd, "init", "--yes", "--no-instructions", "--no-trust-folders", "--team", team);
+    command(cwd, "register", "peer", "--delivery", "poll", "--team", team);
+  }
+  const peerRoot = join(root, third), sideRoot = join(root, next);
+  const thirdBus = join(peerRoot, ".tap/bus"), sideBus = join(sideRoot, ".tap/bus");
+  command(wt, "send", "worker", "--from", "peer", "--ask", "--id", "original-ask", "-m", "Original work");
+  command(peerRoot, "send", TEAM + "/worker", "--from", "peer", "--ask", "--id", "third-ask",
+    "--reply-to", next + "/peer", "-m", "Third-team work");
+  async function inPane(cwd: string, ...args: string[]) {
+    const r = await startPaneAt(cwd, true, ...args).finish();
+    expect(r.code, args.join(" ") + "\n" + r.stderr + r.stdout).toBe(0);
+    return r.stdout;
+  }
+  await inPane(wt, "send", "peer", "--ask", "--id", "old-outbound", "-m", "Prior outbound work");
+  function mailBytes(home: string, id: string) {
+    const canonical = join(home, "payloads", id + ".md");
+    return readFileSync(existsSync(canonical) ? canonical : join(home, "spool", id + ".md"));
+  }
+  const original = mailBytes(bus, "original-ask");
+  expect(envelopeField(original.toString(), "recipient_instance")).toBe(instance("worker"));
+  await inPane(wt, "register", "worker", "--offline");
+  expect(json(registryPath).seats.worker).toMatchObject({ status: "suspended", instance: instance("worker") });
+  await inPane(sideRoot, "in", "successor");
+  const sideRegistry = join(sideRoot, ".tap/team-registry.json"), successor = json(sideRegistry).seats.successor;
+  await inPane(sideRoot, "out", TEAM + "/worker", "--forward-to", next + "/successor");
+  const retired = json(registryPath);
+  expect(retired.schema).toBe("0.21");
+  expect(retired.seats.worker).toBeUndefined();
+  expect(retired.seat_forwardings).toContainEqual(expect.objectContaining({
+    source: "worker", source_instance: instance("worker"), destination: "side/successor", destination_instance: successor.instance,
+  }));
+  expect(json(sideRegistry).schema).toBe("0.20");
+  expect(json(join(index, "global-registry.json")).schema).toBe("0.20");
+  const polled = JSON.parse(await inPane(sideRoot, "poll", "--json"));
+  for (const id of ["original-ask", "third-ask"]) {
+    expect(polled.pending).toContainEqual(expect.objectContaining({ id, adopted_from: TEAM + "/worker" }));
+  }
+  expect(await inPane(sideRoot, "read", TEAM + "/original-ask")).toContain("Original work");
+  expect(JSON.parse(await inPane(sideRoot, "outstanding", "--json")).outstanding)
+    .toContainEqual(expect.objectContaining({ id: "old-outbound", adopted_from: TEAM + "/worker" }));
+  await inPane(sideRoot, "read", third + "/third-ask");
+  await inPane(sideRoot, "reply", third + "/third-ask", "-m", "Third-team answer");
+  const receipt = json(join(thirdBus, "receipts/third-ask.done"));
+  expect(receipt).toMatchObject({ by: "successor", adopted_from: TEAM + "/worker" });
+  const answer = readFileSync(join(sideBus, "payloads", receipt.reply_id + ".md"), "utf8");
+  expect(envelopeField(answer, "adopted_from")).toBe(TEAM + "/worker");
+  expect(envelopeField(answer, "to")).toBe("peer");
+  expect(readFileSync(join(bus, "payloads/original-ask.md"))).toEqual(original);
+  command(peerRoot, "send", TEAM + "/worker", "--from", "peer", "--ask", "--id", "new-forward", "-m", "Forwarded work");
+  const fresh = mailBytes(thirdBus, "new-forward").toString();
+  expect(envelopeField(fresh, "to_team")).toBe(next);
+  expect(envelopeField(fresh, "recipient_instance")).toBe(successor.instance);
+  expect(envelopeField(fresh, "to_adopted_from")).toBe(TEAM + "/worker");
+}, 120_000);

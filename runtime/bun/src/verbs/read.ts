@@ -1,3 +1,4 @@
+import { mailRecipientTeam } from "../forwarding-teams";
 import { inheritedActor } from "../context";
 import {completeHarnessQueued, firstObservationNonAuthoritative, recordAuthorizedRead, terminalCancelMarker} from "../harness-queue";
 import { interruptNotice } from "../submit-phase";
@@ -14,7 +15,7 @@ import { jsonObj } from "../fsatomic";
 import { ageNowEpoch, idAgeSeconds, utcStamp, validToken } from "../ids";
 import { humanAction, humanLine } from "../native-error";
 import { acquireObligationLock } from "../panelock";
-import { forwardingReceipt } from "../forwarding-receipt";
+import { forwardingReceipt, withForwardedMailAuthority } from "../forwarding-receipt";
 import { currentInstance } from "../registry";
 import { assertResetUnfenced, markResetGenerationReused } from "../reset";
 import { appendRegistryEventOrWarn, registryEventsPath } from "../events";
@@ -32,8 +33,8 @@ import { StdoutClosed, writeStdout } from "../stdout-sync";
 // rewrites the native done gate does not. The acting registry is the
 // context's for both of the incumbent's registry lookups (it resolved
 // `tap_acting_registry "$LOCAL_TEAM"` and `tap_acting_registry` on one bus).
-function readGrant(ctx: ResolvedContext, actor: string, to: string, adopted: string, instance: string, id: string, from: string): GrantResult {
-  return addresseeGrant({
+function readGrant(ctx: ResolvedContext, actor: string, to: string, adopted: string, instance: string, id: string, from: string, addressedTeam: string): GrantResult {
+  return addresseeGrant({ addressedTeam,
     registryPath: ctx.registryPath, adoptionRegistryPath: ctx.registryPath, marker: ctx.marker, team: ctx.team,
     historyDir: historyDirForBus(ctx.bus.home), id, from, actor, to, adoptedFrom: adopted, recipientInstance: instance,
   });
@@ -199,8 +200,14 @@ function readVerb(argv: string[]): number {
       if(field("id") !== id) throw new TapError(1,"usage_error",`tap show ${id}`,`payload '${id}' carries envelope id '${field("id")}' — the envelope does not name the file it lives in; inspect it with tap show`);
       const to=field("to"), from=field("from"), fromTeam=field("from_team"), toTeam=field("to_team"), adopted=field("to_adopted_from"), instance=field("recipient_instance"), reply=field("reply") || "expected";
       if(!["expected","settle-only"].includes(reply)) throw new TapError(1,"unsanctioned_reply",`tap show ${id}`,`payload '${id}' declares an unsanctioned reply expectation '${reply}' (expected|settle-only) — inspect it with tap show; read will not guess an obligation`);
-      if(toTeam && toTeam !== ctx.team) throw new TapError(1,"not_addressee",`tap show ${id}   OR   read it from the addressed team's seat`,`'${id}' is addressed to '${toTeam}/${to}', not to a seat on '${ctx.team}' — --force reads on a teammate's behalf, it does not move mail between teams. Inspect it without acking: tap show ${id}.`);
-      return {field,to,from,fromTeam,toTeam,adopted,instance,reply};
+      const addressedTeam = mailRecipientTeam(raw, busHome, ctx.team, ctx.bus.home);
+      if (addressedTeam !== ctx.team) {
+        let authorized = false;
+        try { authorized = readGrant(ctx,actor,to,adopted,instance,id,from,addressedTeam).ok; }
+        catch { /* A missing grant cannot move a read across teams, including under --force. */ }
+        if (!authorized) throw new TapError(1,"not_addressee",`tap show ${id}   OR   read it from the addressed team's seat`,`'${id}' is addressed to '${addressedTeam}/${to}', not to a seat on '${ctx.team}' — --force reads on a teammate's behalf, it does not move mail between teams. Inspect it without acking: tap show ${id}.`);
+      }
+      return {field,to,from,fromTeam,toTeam,addressedTeam,adopted,instance,reply};
     };
     let gates=mailGates(path);
     // A digest may promote while read waits for either its obligation lock or
@@ -212,11 +219,11 @@ function readVerb(argv: string[]): number {
       gates=mailGates(path);
       return true;
     };
-    if(gates.to !== actor && !force) { const pg=readGrant(ctx,actor,gates.to,gates.adopted,gates.instance,id,gates.from); if(!pg.ok) failGrant(pg,id); }
+    if(gates.to !== actor && !force) { const pg=readGrant(ctx,actor,gates.to,gates.adopted,gates.instance,id,gates.from,gates.addressedTeam); if(!pg.ok) failGrant(pg,id); }
     if(residency === "spool") {
       // Queue custody has one owner; the parked grant check runs even under
       // --force — no override takes another recipient's queued mail.
-      const g=readGrant(ctx,actor,gates.to,gates.adopted,gates.instance,id,gates.from);
+      const g=readGrant(ctx,actor,gates.to,gates.adopted,gates.instance,id,gates.from,gates.addressedTeam);
       if(!g.ok) throw new TapError(1,g.errorClass,g.next+`; inspect: tap show ${id}`,g.detail);
     }
     readTestBarrier("gates",id);
@@ -244,8 +251,9 @@ function readVerb(argv: string[]): number {
       // Re-read the binding at the lock, matching local seat-adoption rewrites.
       const bound=envelopeField(readFileSync(path,"utf8"),"recipient_instance") ?? "";
       const current=currentInstance(ctx.registryPath,actor);
-      const retired=ctx.marker === "live" && residency !== "spool" && gates.to === actor && gates.reply === "settle-only" && !gates.adopted && bound.startsWith(`${actor}|`) && bound.length > actor.length+1 && Boolean(current) && current !== bound;
-      const g=readGrant(ctx,actor,gates.to,gates.adopted,bound,id,gates.from);
+      const retired=gates.addressedTeam === ctx.team && ctx.marker === "live" && residency !== "spool" && gates.to === actor && gates.reply === "settle-only" && !gates.adopted && bound.startsWith(`${actor}|`) && bound.length > actor.length+1 && Boolean(current) && current !== bound;
+      const g=readGrant(ctx,actor,gates.to,gates.adopted,bound,id,gates.from,gates.addressedTeam);
+      if(!g.ok && gates.addressedTeam !== ctx.team) failGrant(g,id);
       if(!g.ok && !(retired && g.instanceMismatch && g.errorClass === "not_addressee") && (!force || g.errorClass !== "not_addressee" || residency === "spool")) failGrant(g,id);
       if(residency === "spool") {
         const claim=claimAcquire(spoolDir,id,true);
@@ -380,15 +388,24 @@ export function adoptParkedForRead(busHome: string, spoolDir: string, id: string
   assertResetUnfenced(busHome,"tap read (parked mail)");
   const payload=join(spoolDir,`${id}.md`), canon=join(busHome,"payloads",`${id}.md`);
   if(!existsSync(payload)) throw new TapError(1,"not_found",`retry tap read ${id}`,`parked payload '${id}' moved while acquiring its claim`);
-  if(!spoolAuthorized(payload,actor,{registryPath:ctx.registryPath,marker:ctx.marker,team:ctx.team,historyDir:historyDirForBus(busHome)})) throw new TapError(1,"not_recipient",`tap show ${id}`,`parked payload '${id}' is not queued for '${actor}' or an explicitly delegated predecessor`);
+  if(!spoolAuthorized(payload,actor,{registryPath:ctx.registryPath,marker:ctx.marker,team:ctx.team,busHome:ctx.bus.home,historyDir:historyDirForBus(busHome)})) throw new TapError(1,"not_recipient",`tap show ${id}`,`parked payload '${id}' is not queued for '${actor}' or an explicitly delegated predecessor`);
   const raw=readFileSync(payload,"utf8");
   if(!validateEnvelope(raw).ok || envelopeField(raw,"id") !== id) throw new TapError(1,"usage_error",`tap show ${id}`,`invalid parked envelope for '${id}'`);
   const field=(key:string)=>envelopeField(raw,key) ?? "";
-  if(field("to_team") && field("to_team") !== ctx.team) throw new TapError(1,"not_addressee",`tap show ${id}`,`parked payload '${id}' belongs to another team`);
-  const g=readGrant(ctx,actor,field("to"),field("to_adopted_from"),field("recipient_instance"),id,field("from"));
+  const addressedTeam = mailRecipientTeam(raw, busHome, ctx.team, ctx.bus.home);
+  const g=readGrant(ctx,actor,field("to"),field("to_adopted_from"),field("recipient_instance"),id,field("from"),addressedTeam);
   if(!g.ok) throw new TapError(1,g.errorClass,g.next,g.detail);
   const reply=field("reply");
   if(reply && !["expected","settle-only"].includes(reply)) throw new TapError(1,"unsanctioned_reply",`tap show ${id}`,`invalid reply expectation for '${id}'`);
+  if (g.actorInstance && (g.grant || field("original_recipient_instance"))) {
+    withForwardedMailAuthority(payload, actor, g.actorInstance, ctx.team, (current, adoptedFrom) => {
+      if (current !== raw || adoptedFrom !== g.grant) throw new TapError(1, "not_addressee", `tap show ${id}`, "parked forwarding custody changed");
+      promoteParked(busHome, spoolDir, id, payload, canon);
+    });
+  } else promoteParked(busHome, spoolDir, id, payload, canon);
+}
+
+function promoteParked(busHome: string, spoolDir: string, id: string, payload: string, canon: string) {
   try { mkdirSync(join(busHome,"payloads"),{recursive:true}); } catch { /* the link below reports an unusable payloads dir */ }
   try { linkSync(payload,canon); }
   catch {

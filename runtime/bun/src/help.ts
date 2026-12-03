@@ -803,7 +803,7 @@ DESCRIPTION
     "",
     "DESCRIPTION",
     "  <me> defaults to TAP_SELF, then the caller's verified registered identity. If the caller cannot be observed, pass the positional handle: tap outstanding <handle>.",
-    "  List your unsettled, uncancelled outbound messages, including parked sends. A row is an open send, not always a duty. Attend to delivery that did not complete (tap nudge, tap resend): a CONDITION line, a spooled row, a row showing a delivery ladder, `Delivery unverified`, or `injected; Enter unconfirmed`. A row is only waiting on its recipient when it says `queued in harness` or `read`, or shows none of those markers and was submitted (the `turn unconfirmed` footer means only that TAP cannot see the recipient start work): then you may yield when nothing else is useful, because the answer wakes your pane. Exit 0 whether or not sends are open (open sends are state, not an error; branch on `--json` `outstanding` and `spool_conditions` (parked sends can collapse into a backlog condition); no send is open only when both are empty); non-zero only for a usage error or a bus that cannot be read. --stale <secs> lists only sends older than the threshold (age from the id timestamp, never reset by bus activity). --team anchors the bus for pane-less callers.",
+    "  List your unsettled, uncancelled outbound messages, including parked sends. A row is an open send, not always a duty. Attend to delivery that did not complete (tap nudge, tap resend): a CONDITION line, a spooled row, a row showing a delivery ladder, `Delivery unverified`, or `injected; Enter unconfirmed`. A row is only waiting on its recipient when it says `queued in harness` or `read`, or shows none of those markers and was submitted (the `turn unconfirmed` footer means only that TAP cannot see the recipient start work): then you may yield when nothing else is useful, because the answer wakes your pane. A complete listing exits 0. Check both `outstanding` and `spool_conditions` for open sends. Incomplete forwarding discovery exits 1 with the available rows. JSON includes `ok: false` and an `incomplete` list of diagnostics. --stale <secs> lists only sends older than the threshold (age from the id timestamp, never reset by bus activity). --team anchors the bus for pane-less callers.",
   ),
   "overview": "TAP Agent Protocol — agents working together in your terminal.\n\nStart here\n  tap launch claude                 launch and visit Claude in this project\n  tap launch codex reviewer         add a named Codex seat\n  tap attach <seat|team/seat>        visit a seat; --next hops to the next one\n  tap team                          show this project's agents\n  tap help launch                   launch options and examples\n\nCommunicate\n  tap send <peer> -f <file>          send a note; add --ask to ask a teammate (reply owed)\n  tap assign <peer> -f <file>        assign work with a reply obligation\n  tap read <id>                     read incoming mail; settles notes\n  tap reply <id> -f <file>           answer and settle an ask\n  tap ask <harness> -f <file>        not a teammate: one fresh headless run\n  tap escalate -f <file>            ask the human\n\nManage\n  tap init · setup · config         start a project, set up the machine, edit config\n  tap presets                       saved launch recipes\n  tap down · up · shutdown <seat>    stop, resume, or retire one seat\n  tap team down · up · shutdown      whole-team lifecycle\n  tap session · crew                durable sessions and temporary helpers\n  tap whoami · in · out · role       identity, membership and roles\n  tap teams · admin · doctor         fleet and diagnostics\n  tap unwedge · operate            explicit recovery and opted-in menu navigation\n  tap --version                     installed release and development commit\n  tap poll · outstanding · peek      inspect mail and teammates\n  tap nudge · cancel · resend · withdraw · show  unstick, retract, or inspect a message\n  tap pick · keybinding · tmux-defaults  teammate popup and managed tmux defaults\n  tap compact · clear · refresh      conversation controls\n  tap watch · remind · goalie        supervision and scheduled work\n  tap bus · spool · worktree         storage and checkout operations\n  tap completion zsh · uninstall     shell integration and removal\n\nRenamed: tap roster → tap team; tap done → tap read or tap reply.\nDeprecated: tap models → tap presets or tap launch; tap command compact|clear → tap compact|clear.\nDetails: tap help <verb>; full reference: skills/tap/QUICK-REFERENCE.md\nGolden rule: after sending or replying, continue independent work; never poll-sleep.\nSettlement never cancels assigned work.\n",
   "peek": "NAME\n  tap peek — read a teammate's pane without touching it\n\nUSAGE\n  tap peek <handle> [--pane <tmux-target>] [--json]\n\nDESCRIPTION\n  Supervision read. Prints the seat's input_state and a transcript tail with the\n  ACTIVE INPUT REGION STRIPPED, so a draft your teammate has not submitted is never\n  quoted back at them. It sends nothing, submits nothing, and wakes nobody.\n\n  <handle> names a seat on your team. `help` can never be a registered handle, so\n  the bare `tap peek help` is unambiguous and prints this page.\n\nOPTIONS\n  --pane   read an explicit tmux target instead of the handle's registered pane\n  --json   emit {handle, pane, harness, input_state, transcript}\n\nEXIT CODES\n  0  read\n  1  usage error, or the handle is not registered\n  3  the seat's pane is gone — re-register it against a live target\n\nSEE ALSO\n  tap team (who exists) · tap health (liveness) · tap nudge (recover a stuck sentinel)\n",
@@ -816,7 +816,7 @@ DESCRIPTION
     "",
     "DESCRIPTION",
     "  <me> defaults to TAP_SELF, then the caller's verified registered identity. If the caller cannot be observed, pass the positional handle: tap poll <handle>.",
-    "  List unprocessed payloads addressed to <me> (each with its reply obligation + next-step hint). Exit 0 whether or not mail is pending (branch on --json `pending`); non-zero only for a usage error or an inbox that cannot be read. --quiet omits the 'empty' line. --team anchors the bus for pane-less callers.",
+    "  List unprocessed payloads addressed to <me> (each with its reply obligation + next-step hint). A complete listing exits 0, including an empty inbox. Incomplete forwarding discovery exits 1 with the available rows. JSON keeps `pending` and includes `ok: false` and `incomplete`. --quiet omits the 'empty' line. --team anchors the bus for pane-less callers.",
   ),
   "presets": lines(
     "NAME",
@@ -1634,7 +1634,7 @@ PAGES["escalate"] = lines(
   "  tap escalate — notify the human directly through one configured transport",
   "",
   "USAGE",
-  "  tap escalate (-f <path> | -f - | -m \"<question>\") [--from <me>] [--team <name>] [--urgent] [--json]",
+  "  tap escalate (-f <path> | -f - | -m \"<question>\") [--full] [--from <me>] [--team <name>] [--urgent] [--json]",
   "",
   "DESCRIPTION",
   "  Notify the human directly using one configured transport. Write the question to a file, then pass -f <path>. Alternate inputs: -f - <<'EOF' (quoted heredoc); -m reads a short shell-safe question.",
@@ -1643,7 +1643,9 @@ PAGES["escalate"] = lines(
   "    Run it from a registered seat's pane, or pass --from <seat> naming a registered seat. Otherwise it exits 1 (unregistered, unregistered_from, or reserved_from for a launching seat) and nothing is sent. It also exits 1 with nothing sent as generation_unverifiable when tmux cannot confirm which seat this pane is: wait for tmux to answer and retry, or pass --from <seat>. tap whoami shows your handle.",
   "",
   "  WHAT LEAVES TAP",
-  "    Only the first nonempty body line, followed by the registered team/seat and any differing tmux session. No payload or reply obligation is created. --urgent means drop-everything: a hard blocker, a consequential decision on doubt, or harm from waiting. The caller chooses.",
+  "    Only the first nonempty body line, followed by the registered team/seat and any differing tmux session, unless you pass --full.",
+  "    --full also sends the rest of the body, after a blank line, for a decision that needs its recommendation, alternatives and default. The rest is bounded at 4000 UTF-8 bytes as the notifier receives them; a longer body refuses body_too_long and nothing is sent. A command notifier receives the whole text as {body}; a system notification shows only what its banner fits, so the first line still carries the question.",
+  "    No payload or reply obligation is created. --urgent means drop-everything: a hard blocker, a consequential decision on doubt, or harm from waiting. The caller chooses.",
   "",
   "  TRANSPORT",
   "    Default: system notification (macOS osascript; Linux notify-send with a desktop notification service). macOS needs the terminal app's notification permission. Missing tools or unsupported platforms refuse; use a command for remote/phone alerts. Settings live in the machine config printed by tap config path:",
@@ -1660,6 +1662,7 @@ PAGES["escalate"] = lines(
   "EXAMPLES",
   "  tap escalate -f question.md",
   "  tap escalate --urgent -f blocker.md",
+  "  tap escalate --full -f decision.md         question, recommendation, alternatives, default",
 );
 
 PAGES["pick"] = `NAME
@@ -2393,7 +2396,7 @@ export const UNREGISTER_HELP = `NAME
 USAGE
   tap out [<name|team/name>] [--team <team>] [--pane <t>] [--json]                 remove the registry row, free the handle
   tap out [<name|team/name>] [--team <team>] [--pane <t>] --kill|--hard [--json]   also stop the tmux session
-  tap out [<source>] --forward-to <successor> [--json]                             hand the seat's mail to a teammate, then leave
+  tap out [<source>] --forward-to <handle|team/handle> [--json]                    hand mail to a successor on this or another team
   tap out --last [--team <team>] [--json]                                         remove the most recently exited seat; - is an alias
   tap unregister …                                                                 same verb; out is the usual spelling
 
@@ -2415,8 +2418,10 @@ DESCRIPTION
                         tmux session keeps running, now unregistered.
     leave and stop      --kill (--hard shares the same hard removal). The session also stops.
     leave, keep mail    --forward-to <successor>. One atomic step retires the source
-                        and delegates its mail to an instance-pinned teammate. Source and
-                        successor must be bare handles on the same team. If the
+                        and delegates its mail to that successor instance. Use team/handle
+                        for a pane-backed successor on another enrolled team. A bare
+                        successor belongs to the source team. Select the source with
+                        team/handle or --team. If the
                         follow-up notice fails, the committed transfer stands. Existing mail is never replayed or settled by the transfer;
                         read parked asks before replying. --kill and the dash selector
                         cannot be combined with it. Lane and watch roles need an
@@ -2456,6 +2461,12 @@ EXAMPLES
   tap out --last
   tap out fable --kill
   tap out fable --forward-to luna
+
+  Move one pane from team A to the side project now enrolled as team B:
+    tap register old --offline       # from team A
+    cd /path/to/team-B
+    tap in new
+    tap out A/old --forward-to B/new
 
 SEE ALSO
   tap help register · tap crew · tap team out · tap down

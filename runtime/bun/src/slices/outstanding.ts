@@ -12,7 +12,7 @@ import type { Context } from "../context";
 import { Bus } from "../bus";
 import { envelopeField, validateEnvelope } from "../envelope";
 import { ageNowEpoch, idAgeSeconds, parseIdStampEpoch } from "../ids";
-import { forwardingGrant, ambiguousForwarding } from "../forwarding";
+import { incomingForwarding, mailForwardingGrant } from "../forwarding-teams";
 import { loadRegistry, seatMap, type RegistryDoc } from "../registry";
 import { quarantinePayload } from "../quarantine";
 
@@ -85,6 +85,37 @@ export function spoolEntries(busHome: string): { id: string; path: string }[] {
  * Quarantine and selected-row diagnostics retain their existing effect owners. */
 export function outstanding(ctx: Pick<Context, "bus" | "team" | "registryPath">,
   me: string, machine: boolean, stale: string, filterInstances = true): { stdout: string; stderr: string; code: number } {
+  const discovery = incomingForwarding(ctx.team, ctx.registryPath, me);
+  const own = scanOutstanding(ctx, me, machine, stale, filterInstances, ctx.team, discovery);
+  const scans = [own];
+  for (const sourceTeam of discovery.sourceTeams) {
+    if (sourceTeam === ctx.team) continue;
+    const home = discovery.buses.get(sourceTeam);
+    if (!home) continue;
+    try { scans.push(scanOutstanding({ ...ctx, bus: new Bus(home) }, me, machine, stale, filterInstances, sourceTeam, discovery)); }
+    catch (error) { discovery.incomplete.push(`${sourceTeam}: ${error}`); }
+  }
+  const rows = scans.flatMap(scan => scan.visible);
+  const conditions = scans.flatMap(scan => scan.conditions);
+  let stdout = scans.map(scan => scan.stdout).join("");
+  let stderr = scans.map(scan => scan.stderr).join("");
+  const incomplete = discovery.incomplete;
+  if (incomplete.length) stderr += `tap outstanding: incomplete forwarding discovery: ${incomplete.join("; ")}\n`;
+  if (machine) {
+    stdout += ensureAscii(JSON.stringify({ ok: !incomplete.length, agent: me, outstanding: rows.map(r => r.item),
+      ...(incomplete.length ? { incomplete } : {}), ...(conditions.length ? { spool_conditions: conditions } : {}) })) + "\n";
+  } else if (rows.length || conditions.length) {
+    stdout += `tap outstanding: ${rows.length + conditions.length} outstanding send(s) for ${me}\n`;
+    for (const c of conditions) stdout += `CONDITION: ${c.line}; next: ${c.remedy}\n`;
+    for (const row of rows) stdout += row.human + "\n";
+    stdout += scans.map(scan => scan.footer).join("");
+  } else if (!incomplete.length) stdout += `tap outstanding: no outstanding sends for ${me}\n`;
+  return { stdout, stderr, code: incomplete.length ? 1 : 0 };
+}
+
+function scanOutstanding(ctx: Pick<Context, "bus" | "team" | "registryPath">, me: string, machine: boolean, stale: string,
+  filterInstances: boolean, busTeam: string, discovery: ReturnType<typeof incomingForwarding>) {
+  const foreign = busTeam !== ctx.team;
   let stdout = "", stderr = "";
   const writeOut = (value: string) => { stdout += value; };
   const writeErr = (value: string) => { stderr += value; };
@@ -142,9 +173,12 @@ export function outstanding(ctx: Pick<Context, "bus" | "team" | "registryPath">,
     const observed = raw.startsWith("---\n") && !raw.split("\n").slice(1).includes("---")
       ? `${raw}\n---\n` : raw;
     const field = (k: string) => envelopeField(observed, k) ?? "";
-    const adopted = forwardingGrant(registry, me, field("from"), field("sender_instance"));
-    if (field("from") !== me && !adopted) {
-      if (!field("sender_instance") && ambiguousForwarding(registry, me, field("from"))) writeErr(`tap outstanding: ambiguous unstamped predecessor mail ${id} from ${field("from")}; inspect tap show ${path}. No sender authority transferred.\n`);
+    const source = field("from");
+    const candidate = discovery.predecessors.has(busTeam + "/" + source);
+    if (foreign && (!candidate || !validateEnvelope(raw).ok || field("id") !== id || (field("from_team") && field("from_team") !== busTeam))) return;
+    const adopted = candidate && mailForwardingGrant(ctx.team, ctx.registryPath, me, busTeam, source, field("sender_instance"))?.adoptedFrom;
+    if ((foreign || field("from") !== me) && !adopted) {
+      if (!field("sender_instance") && candidate) writeErr(`tap outstanding: ambiguous unstamped predecessor mail ${id} from ${field("from")}; inspect tap show ${path}. No sender authority transferred.\n`);
       return;
     }
     if (!adopted && filterInstances && field("sender_instance") && field("sender_instance") !== instance) return;
@@ -180,7 +214,7 @@ export function outstanding(ctx: Pick<Context, "bus" | "team" | "registryPath">,
       held = meta.policy === "autosettle";
       const reason = meta.reason || (held ? "auto-settle" : "unknown");
       item.status = held ? "spooled-for-digest" : "spooled"; item.reason = reason;
-      targets.add(to);
+      if (!foreign) targets.add(to);
       if (!machine) suffix = `  ${held ? "spooled for digest (auto-settle: no wake; the courier settles it when the doorbell lands)" : `spooled (reason: ${reason})`}. ${ladder(id)} [${displayState(ctx.bus.home, id)}]`;
     } else {
       openIds.push(id);
@@ -264,20 +298,10 @@ export function outstanding(ctx: Pick<Context, "bus" | "team" | "registryPath">,
       remedy: kind === "redelivery_stopped" ? `tap poll on their side, or tap nudge ${peer}` : `tap nudge ${peer}` });
   }
   const visible = rows.filter(r => !(r.spool && !r.held && collapse.has(r.item.to)));
-  if (machine) {
-    const out: Record<string, any> = { ok: true, agent: me, outstanding: visible.map(r => r.item) };
-    if (conditions.length) out.spool_conditions = conditions;
-    writeOut(`${ensureAscii(JSON.stringify(out))}\n`);
-  } else if (!rows.length) writeOut(`tap outstanding: no outstanding sends for ${me}\n`);
-  else {
-    writeOut(`tap outstanding: ${visible.length + conditions.length} outstanding send(s) for ${me}\n`);
-    for (const c of conditions) writeOut(`CONDITION: ${c.line}; next: ${c.remedy}\n`);
-    for (const r of visible) writeOut(`${r.human}\n`);
-    if (openIds.some(id => receipts.has(`${id}.sent`) && json(ctx.bus.sentPath(id)).delivery !== "poll")) writeOut("tap outstanding: turn unconfirmed on injected sends — submitted to pane; recipient seat-side processing unverified. The courier verified the sentinel left the input band, not that a turn began.\n");
-    if (stale || ages.some(age => age >= 3600)) writeOut("tap outstanding: a send whose addressee can never settle it (seat gone, or its team retired) is cleared from HERE: tap cancel <id>\n");
-  }
-  // Open sends are ordinary state, not an error: exit 0 either way (CLI-STANDARDS exit rule).
-  return { stdout, stderr, code: 0 };
+  let footer = "";
+  if (openIds.some(id => receipts.has(`${id}.sent`) && json(ctx.bus.sentPath(id)).delivery !== "poll")) footer += "tap outstanding: turn unconfirmed on injected sends — submitted to pane; recipient seat-side processing unverified. The courier verified the sentinel left the input band, not that a turn began.\n";
+  if (!foreign && (stale || ages.some(age => age >= 3600))) footer += "tap outstanding: a send whose addressee can never settle it (seat gone, or its team retired) is cleared from HERE: tap cancel <id>\n";
+  return { visible, conditions, stdout, stderr, footer };
 }
 
 if (import.meta.main) {

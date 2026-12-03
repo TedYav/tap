@@ -35,7 +35,7 @@ import { actingRegistryForTeamOverride, enrolledNameForRootFromDoc, flipMarkerSt
 import { shellQuote } from "../shell-quote";
 import { rootIndexable, enrollPreflight, teamNameForRoot, bornLiveBootstrap, bootstrapPostflipEnroll, enrollTeam, oldStoreEvidence, oldStoreRefusalText, legacyAgentsAxisStore, oldStoreAction, teamRegistryPath, teamRegistryFileRefusal, teamRegistryRefusal, isOldStoreRefusal, unenrolledSeatsRefusal, type EnrollOutcome, type EnrollRefusalKind } from "../register-authority";
 import { humanLine } from "../native-error";
-import { ensureSeatInstance, currentInstance, resolveHandleByPane, supersedeForwardingAliases, type RegistryDoc } from "../registry";
+import { pyJson, ensureSeatInstance, currentInstance, resolveHandleByPane, supersedeForwardingAliases, type RegistryDoc } from "../registry";
 import { acquireRegistryLock, lockRoot } from "../panelock";
 import { agentFamilies, harnessFallbackHandle, noAgentRecovery, readProcessTableMemoized, shellSeatEvidence } from "../observe";
 import { pidHasAncestor } from "../process-ancestry";
@@ -48,7 +48,7 @@ import { isMap, loads, pyStr, pyTruthy, dumps, type JsonMap, type JsonValue } fr
 import { windowSeconds, driverConfigPath, updateConfig } from "../digest-window";
 import { verbose } from "../verbose";
 import { derive as sessionDerive , type Attribution } from "../session-store";
-import { forwardingRoute } from "../forwarding";
+import { routeAddress } from "../forwarding-teams";
 import { validateLockedRegistryAuthority as sharedValidateAuthority } from "../slices/registry-authority";
 import { startupTrace, withStartupTrace } from "../startup-trace";
 import { USER_IDENTITY } from "../ids";
@@ -672,12 +672,12 @@ function seatDeliverable(target: string, ourTeam: string, ourHandle: string, our
   if (flipLive(indexHome) && doc) {
     try {
       const plainDoc = JSON.parse(dumps(doc, true)) as RegistryDoc;
-      const route = forwardingRoute(plainDoc, handle, "");
-      const routed = route.target;
-      if (routed && routed !== handle) {
-        const r2 = seats && isMap(seats.get(routed)) ? seats.get(routed) as JsonMap : null;
-        if (!r2) return { ok: false, code: 1, errorClass: "not_found", action: "tap help send", detail: `reply target '${target}' forwards to '${routed}', which has no registration to deliver to` };
-        return checkEntry(r2, `${team ? `${team}/` : ""}${routed}`);
+      const { route, seats: destinations } = routeAddress(team || ourTeam, registry, plainDoc, handle, indexHome);
+      if (route.adopted_from) {
+        const label = route.team === ourTeam ? route.target : route.team + "/" + route.target;
+        const destination = loads(pyJson(destinations[route.target], 0));
+        if (!isMap(destination)) return { ok: false, code: 1, errorClass: "not_found", action: "tap help send", detail: `reply target '${target}' forwards to '${label}', which has no registration to deliver to` };
+        return checkEntry(destination, label);
       }
     } catch { /* an unusable route answers not-found below via the direct entry */ }
   }

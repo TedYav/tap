@@ -27,7 +27,7 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { forwardingGrant } from "./forwarding";
+import { mailForwardingGrant } from "./forwarding-teams";
 import { recipientInstance, unresolvedRecipient } from "./recipient-instance";
 import { adoptedInstance, adoptionGrant, currentInstance, loadRegistry, seatMap } from "./registry";
 import { teamRegistryFileRefusal } from "./register-authority";
@@ -40,6 +40,7 @@ export interface GrantInput {
   registryPath: string;
   /** `tap_acting_registry` (no team) — "" when unreachable. Defaults to `registryPath`. */
   adoptionRegistryPath?: string;
+  addressedTeam?: string;
   /** The v0.20 flip marker as the caller read it; `absent` disables instance binding. */
   marker: "live" | "absent";
   /** LOCAL_TEAM, for the unresolved-instance refusal text ("unknown" when empty). */
@@ -246,6 +247,12 @@ export function addresseeGrant(input: GrantInput): GrantResult {
   } else {
     rinst = "";
   }
+  const addressedTeam = input.addressedTeam ?? input.team;
+  if (addressedTeam !== input.team || (to !== actor && reg && rinst)) {
+    const grant = mailForwardingGrant(input.team, reg, actor, addressedTeam, to, rinst);
+    if (grant) return { ...r, ok: true, grant: grant.adoptedFrom, actorInstance: grant.actorInstance };
+    if (addressedTeam !== input.team) return { ...r, detail: `'${id}' is addressed to '${addressedTeam}/${to}', not '${input.team}/${actor}'` };
+  }
   let fork: string;
   if (to === actor) {
     if (!rinst || binding === "match") return { ...r, ok: true, actorInstance: current };
@@ -255,13 +262,6 @@ export function addresseeGrant(input: GrantInput): GrantResult {
   }
   if (fork && adoptionGrant(adoptReg, actor, fork, rinst) === actor) {
     return { ...r, ok: true, grant: fork };
-  }
-  // Explicit forwarding leaves old payloads addressed to the predecessor. A new
-  // forwarded envelope already addressed to this actor must bind its instance;
-  // its to_adopted_from history is not authority to substitute an older stamp.
-  if (to !== actor && fork && reg && rinst) {
-    const forwarded = forwardedGrant(reg, actor, fork, rinst);
-    if (forwarded) return { ...r, ok: true, grant: fork, actorInstance: forwarded };
   }
   if (rinst) {
     if (binding === "unresolved") {
@@ -281,22 +281,6 @@ export function addresseeGrant(input: GrantInput): GrantResult {
     }
   }
   return r;
-}
-
-/**
- * The incumbent read forwarding.ts's `grant --json` and accepted it only when
- * `adopted_from` named the fork and `actor_instance` was a non-empty string
- * free of CR, LF and US; anything else (a registry that does not load, a
- * missing actor row) fell through to the refusal. Returns the actor instance.
- */
-function forwardedGrant(registryPath: string, actor: string, fork: string, rinst: string): string {
-  let doc;
-  try { doc = loadRegistry(registryPath); } catch { return ""; }
-  const grant = forwardingGrant(doc, actor, fork, rinst);
-  if (grant !== fork) return "";
-  const inst = seatMap(doc)[actor]?.instance;
-  if (typeof inst !== "string" || !inst || /[\r\n\x1f]/.test(inst)) return "";
-  return inst;
 }
 
 function grantPairs(g: GrantResult): ResultPairs {

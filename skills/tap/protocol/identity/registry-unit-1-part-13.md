@@ -4,16 +4,18 @@
 
 <!-- tap-source id=source-0039 start=250204 end=258801 sha256=dc71e82d44f8907c4d643a883f226d257c7a3e53ac739620994f51b97c4029f2 fragment=13/14 transform=wrapper_prefix -->
 <!-- TAP_SOURCE_BYTES_BEGIN -->
-**Explicit mail handoff (`tap out [source] --forward-to successor`).** Both seats
-belong to the acting team. The native transaction holds the reset and acting
-registry locks, revalidates registry selection, and publishes source removal plus
-one `seat_forwardings` edge in the same atomic registry replacement. Each edge
-pins `source`, `source_instance`, `destination`, `destination_instance`, `at`, and
+**Explicit mail handoff (`tap out [source] --forward-to successor`).** A bare
+successor belongs to the source team. A remote `team/handle` must be an active,
+pane-backed seat in its live enrollment. The source alone stores the edge.
+After taking reset custody, out locks the discovered registry paths in sorted
+order, exclusive on the source and shared elsewhere. It rechecks enrollment,
+both instances and the qualified-name cycle walk through historical edges.
+One atomic replacement removes the source and publishes `source`,
+`source_instance`, `destination`, `destination_instance`, `at` and
 `address_active`. Normal `team-history` tombstones preserve `--list-history` and
 `--restore`. Restoring a source instance revokes that edge
 (`custody_revoked: true`) in the same registry save, returning recipient and
-sender authority to the restored row; the edge remains history. Grant publication cannot succeed without retirement, or vice
-versa. Plain unregister retains its existing meaning.
+sender authority to the restored row; the edge remains history.
 
 A current source registration owns new address traffic. Registration permanently
 clears prior edges' `address_active`, so later plain removal cannot revive an older
@@ -42,7 +44,7 @@ mail records `to_adopted_from` and `original_recipient_instance` while binding i
 actual destination through `recipient_instance`.
 
 Ordinary send resolves the forwarding route and places the canonical under one
-held acting-registry lock (both registries on a team-qualified route), so a
+set of shared registry locks covering sender, route and reply grants, so a
 lock-honoring handoff lands wholly before or after it. Before its first registry
 or pane effect, send re-reads the registry and recomputes the same route. A
 changed target, instance, `adopted_from` or `original_recipient_instance`, or a
@@ -52,12 +54,14 @@ and no pane touched. Send does not re-resolve to the new successor:
 that row has not passed the recipient verdicts, and new custody is the sender's
 to address. The manual relay reads no registry and is not rechecked.
 
-New team registries use schema `0.20`. Readers also accept team schema `0.21`;
-the machine index remains `0.20`. A reader that cannot resolve a forwarding
-destination as a local handle refuses to follow that edge or use it as a reply
-redirect. An unresolved forwarding route preserves stamped parked mail after
-source reuse. A non-revoked edge also protects canonical mail from dead-letter
-withdrawal. Existing IDs, bodies, headers, recipient history and receipts remain unchanged.
+The first remote retirement upgrades the source registry from `0.20` to `0.21` in the same write.
+New team stores and the machine index use `0.20`. Readers limited to `0.20`
+refuse the upgraded registry. Local-only `0.21` readers refuse qualified edges. Both
+sweepers retain delegated mail even if its route is unresolved. Payloads and
+receipts stay on their original buses. A team stamp selects the grant's source.
+Without one, local mail uses the acting team unless its bus owner holds an
+unrevoked handoff for its recipient handle and instance. Cross-team chains
+qualify the predecessor even on return to the source. Unresolved routes grant no custody.
 Handoff never settles, cancels or replays work, including sent, harness-queued or
 possibly attempted mail. Parked custody remains discoverable for explicit read;
 a live delegation excludes obsolete-instance withdrawal. Unstamped predecessor
@@ -82,7 +86,7 @@ Combining a qualified target with `--team` refuses as `selector_conflict`, even
 when they name the same team. An unresolved explicit team or absent handle in
 that team refuses without mutation; it cannot report success with nothing
 removed. Bare absent handles retain their idempotent no-op behavior. The same
-selection applies to `--kill`; forwarding remains a separate same-team form.
+selection applies to `--kill` and to the source of `--forward-to`.
 
 
 
