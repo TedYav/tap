@@ -1,3 +1,4 @@
+import { CODEX_SIDEBAR_HOLD, codexMainPane } from "./codex-sidebar";
 import { OPENCODE_SHELL_MODE_REASON } from "./opencode-composer";
 import { parseStuckSentinel } from "./stuck-sentinel";
 import { corroborateExistingSentinel } from "./existing-sentinel";
@@ -1089,6 +1090,7 @@ function stagedSubmitLoop(ctx: StagedContext, verifiedId: string, expected: stri
       // Default-deny (tap-rlebf.1): an approval prompt or trust dialog refuses
       // Enter under every authority, the queue-prefix bypass included; Enter
       // would answer it with its highlighted choice.
+      if (frame.held === "sidebar") return { status: "unverified", detail: CODEX_SIDEBAR_HOLD };
       if (frame.held === "approval") return { status: "unverified", detail: `${APPROVAL_PROMPT_REASON}; Enter withheld after sentinel injection` };
       // An earlier Enter can take effect after its own post-Enter read still saw
       // the wire staged; this attempt's frame then shows it gone. That is
@@ -1550,7 +1552,7 @@ function submitVerifyLockedBody(
       ...authority?.deliveryFacts, harness: bound?.harness ?? command, urgent, band: cause }),
   });
   if (band.state === "unobservable" && (band.cause === "shell-mode" || band.cause === "feedback-draft")) return surfaceHold(band.cause);
-  if (band.state === "unobservable" && band.reason === CODEX_HOOK_TRUST_REASON) {
+  if (band.state === "unobservable" && (band.reason === CODEX_HOOK_TRUST_REASON || band.reason === CODEX_SIDEBAR_HOLD)) {
     return { status: "band_busy", bandState: "unobservable", detail: band.reason };
   }
   // The recovery-interrupt's whole premise is a seat that is NOT idle: the
@@ -1917,6 +1919,9 @@ function submitVerifyLockedBody(
         const r = modalCapture(true);
         if (r.rateLimited) return { status: "rate_limited", detail: "tmux client budget exhausted before urgent interrupt" };
         if (r.code !== 0) return { status: "band_busy", bandState: "unobservable", detail: "no visible input prompt" };
+        if (fam === "codex" && codexMainPane(r.stdout) === null) {
+          return { status: "band_busy", bandState: "unobservable", detail: CODEX_SIDEBAR_HOLD };
+        }
         if (approvalPrompt(command, r.stdout)) {
           return { status: "band_busy", bandState: "unobservable", detail: codexHookTrust(command, r.stdout) ? CODEX_HOOK_TRUST_REASON : "approval prompt blocks urgent delivery; nothing submitted or cleared" };
         }
@@ -2187,6 +2192,9 @@ function submitVerifyLockedBody(
     // Default-deny (tap-rlebf.1): the last read before paste may find the band
     // unreadable on a screen no rule classifies, even after an earlier read
     // passed. Delivery holds there under every authority: no wire, no Enter.
+    if (finalBand.state === "unobservable" && finalBand.reason === CODEX_SIDEBAR_HOLD) {
+      return { status: "band_busy", bandState: "unobservable", detail: CODEX_SIDEBAR_HOLD };
+    }
     if (finalBand.state === "unobservable" && !screenClassified()) {
       const detail = "no rule classifies the frame before paste; delivery holds";
       return attemptAdmitted ? { status: "unverified", detail } : { status: "band_busy", bandState: "unobservable", detail };

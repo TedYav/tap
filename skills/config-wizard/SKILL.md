@@ -245,7 +245,7 @@ refuse before effects.
 
 Claude and Codex load all public TAP skills from the native plugin, as `tap:lead`,
 `tap:drive`, and `tap:tap`. Flat hosts start with `tap`, `tap-in`, `tap-send`,
-`tap-escalate`, `tap-config-wizard`, `tap-help` and `tap-extend`; the full-kit choice adds their
+`tap-escalate`, `tap-config-wizard`, `tap-help`, `tap-extend` and `tap-walkthrough`; the full-kit choice adds their
 remaining prefixed skills. `tap help skill tap-config` still locates this skill.
 The full-kit question defaults to No and gates optional third-party plugin questions.
 Direct `plugins` answers remain independent. Candidate and dry-run choices never

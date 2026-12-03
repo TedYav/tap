@@ -1,11 +1,12 @@
-import { keybindingInstalled, uninstallKeybinding } from "./keybinding";
+import { keybindingInstalled, uninstallKeybinding, userConfPath } from "./keybinding";
 import { defaultsInstalled, uninstallDefaults } from "./tmux-defaults";
 import { permissionRequestDir, removePermissionRequestDir } from "../permission-request";
-import { closeSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, readdirSync, rmdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline/promises";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { lookupHelp } from "../help";
 import { TapError } from "../context";
 import { tapErrorJson, tapErrorLine } from "../error-line";
 import { humanLine } from "../native-error";
@@ -16,12 +17,13 @@ export { applyEffort } from "./machine-choices";
 import { acquireNoFollowLock } from "../digest-window";
 import { isRetiredVersion } from "../launcher/catalog-listing";
 import { installMachineSkills, removeOwnedLink } from "../install-skill-links";
-import { readIndexJson } from "../index-home";
+import { acquireExistingFlock, namesCurrentFile } from "../remind-lock";
 import { CORE_SKILLS, savedFullKit, skillManifestPath } from "../skill-policy";
-import { removeSkillPlugin, RETAINED_LISTING } from "../install-skill-plugin";
-import { CODEX_BEGIN, SHELL_BLOCK_BEGIN, SHELL_BLOCK_BEGINS, SHELL_BLOCK_END, SHELL_BLOCK_MARKERS, readManifestRecord, scanManifestEntries } from "../install-manifest";
+import { removeSkillPlugin, RETAINED_LISTING, uninstallPluginCommand, type PluginCommand } from "../install-skill-plugin";
+import { CODEX_BEGIN, SHELL_BLOCK_BEGIN, SHELL_BLOCK_BEGINS, SHELL_BLOCK_END, SHELL_BLOCK_MARKERS, installPathIdentity, readManifestRecord, scanManifestEntries } from "../install-manifest";
 import { relocateCodexEndMarker } from "../codex-fence";
 import { archiveHistory, removeRoots } from "../install-history";
+import { enrolledProjects, keptDirectories, keptProjectFiles, keptToolsAndPlugins, liveCloneUsers } from "../uninstall-kept";
 import { tapRoot } from "../scripts-dir";
 import { setTmuxEnabled, type TmuxControlIO } from "../debug-tmux";
 
@@ -392,8 +394,11 @@ function applyShellIntegration(names: string[], log: Log) {
   catch { /* Missing or invalid ownership evidence preserves the existing block. */ }
   const plan = planShellChange(shell,names,original,manifest,symlink);
   if (plan.kind === "fresh") {
-    record({kind:"block",path,begin:SHELL_BLOCK_BEGIN,end:SHELL_BLOCK_END,content:plan.block});
+    const created = !lstatSync(path,{throwIfNoEntry:false});
+    const entry = {kind:"block",path,begin:SHELL_BLOCK_BEGIN,end:SHELL_BLOCK_END,content:plan.block};
+    record(entry);
     atomic(path,original+(original.endsWith("\n") || !original ? "" : "\n")+plan.block+"\n");
+    if (created) record({...entry,identity:installPathIdentity(path),created_containers:{created_file:true}});
     const wrote = [...(plan.pathLine.length ? ["PATH"] : []), ...(plan.completion.length ? ["zsh completion"] : []),
       ...(plan.aliases.length ? [`${plan.aliases.length} preset alias${plan.aliases.length === 1 ? "" : "es"}`] : []), "tap_launch helper"];
     log(`Wrote the TAP shell block to ${path}: ${wrote.join(", ")}`);
@@ -402,8 +407,11 @@ function applyShellIntegration(names: string[], log: Log) {
   let upgraded = false;
   if (plan.kind === "upgrade") {
     if (plan.block !== plan.content) {
-      record({ ...plan.owned, content: plan.block });
+      const ownsFile = plan.owned.identity && plan.owned.identity === installPathIdentity(path);
+      const entry = { ...plan.owned, content: plan.block };
+      record(entry);
       atomic(path, original.replace(plan.content, plan.block));
+      if (ownsFile) record({...entry,identity:installPathIdentity(path)});
       if (plan.prunedPath) log(`Removed the obsolete python PATH line from the owned TAP alias block at ${path}`);
       if (plan.completionAdded) log(`Enabled zsh completion in the owned TAP alias block at ${path}`);
       if (plan.aliases.length) log(`Added ${plan.aliases.length} preset aliases to the owned TAP block at ${path}`);
@@ -649,9 +657,48 @@ function settle(entry: Entry, next: string, husk: boolean, done: string, plan?: 
   return `${done} from`;
 }
 
-export function removeEntry(entry: Entry, plan?: Plan): string {
+export function removeEntry(entry: Entry, plan?: Plan, pluginRun?: PluginCommand): string {
+  if (entry.kind === "tmux-user-config") {
+    const st = lstatSync(entry.path, { throwIfNoEntry: false });
+    if (!st) return "already missing";
+    if (!st.isFile() || st.nlink !== 1 || st.size !== 0 ||
+        installPathIdentity(entry.path) !== entry.identity) return "preserved existing tmux settings or file";
+    if (plan) plan.set(entry.path, null);
+    else rmSync(entry.path);
+    return "removed";
+  }
+  if (entry.kind === "directory") {
+    const st = lstatSync(entry.path, { throwIfNoEntry: false });
+    if (!st) return "already missing";
+    if (!st.isDirectory() || installPathIdentity(entry.path) !== entry.identity) return "preserved replaced directory";
+    if (readdirSync(entry.path).some(name => !plan || plan.get(join(entry.path, name)) !== null)) return "preserved directory with other content";
+    if (plan) plan.set(entry.path, null);
+    else {
+      try { rmdirSync(entry.path); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOTEMPTY") return "preserved directory with other content";
+        throw error;
+      }
+    }
+    return "removed";
+  }
+  if (entry.kind === "folder-trust-lock") {
+    const st = lstatSync(entry.path, { throwIfNoEntry: false });
+    if (!st) return "already missing";
+    if (!entry.path.endsWith(".tap-folder-trust.lock") || !st.isFile() || st.nlink !== 1 ||
+        st.size !== 0 || installPathIdentity(entry.path) !== entry.identity) return "preserved changed folder-trust lock";
+    const lock = acquireExistingFlock(entry.path);
+    if (!lock) return "preserved busy or unreadable folder-trust lock";
+    try {
+      if (!namesCurrentFile(lock.fd, entry.path, true) || installPathIdentity(entry.path) !== entry.identity ||
+          lstatSync(entry.path).size !== 0) return "preserved changed folder-trust lock";
+      if (plan) plan.set(entry.path, null);
+      else rmSync(entry.path);
+      return "removed";
+    } finally { lock.release(); }
+  }
   if (entry.kind === "native-plugin" || entry.kind === "native-marketplace") {
-    const outcome = removeSkillPlugin(entry, !!plan, undefined, new Set(plan ? [...plan].filter(([, value]) => value === null).map(([path]) => path) : []));
+    const outcome = removeSkillPlugin(entry, !!plan, pluginRun, new Set(plan ? [...plan].filter(([, value]) => value === null).map(([path]) => path) : []));
     if (outcome === "removed") plan?.set(entry.path, null);
     return outcome;
   }
@@ -720,7 +767,10 @@ export function removeEntry(entry: Entry, plan?: Plan): string {
         if(differences.length)return "preserved ambiguous TOML containers";
       } catch { return "preserved ambiguous TOML containers"; }
     }
-    return settle(entry,next,!next.trim(),SHELL_BLOCK_BEGINS.includes(entry.begin) ? "removed the TAP alias block" : "removed the TAP block",plan);
+    const shellBlock = SHELL_BLOCK_BEGINS.includes(entry.begin);
+    const husk = shellBlock ? next.length === 0 && stat.nlink === 1 && typeof entry.identity === "string" &&
+      entry.identity === installPathIdentity(entry.path) : !next.trim();
+    return settle(entry,next,husk,shellBlock ? "removed the TAP alias block" : "removed the TAP block",plan);
   }
   const data = JSON.parse(raw);
   if (entry.kind === "json-key") {
@@ -772,17 +822,8 @@ function sweepPermissionRequests(dryRun: boolean, history?: string[]): void {
     console.log(removed ? `removed: ${removed}` : `preserved (not TAP's to remove): ${directory}`);
   }
 }
-export function historyPaths(): string[] {
-  const paths = [index(),configDir()];
-  const registry = join(index(),"global-registry.json");
-  if (existsSync(registry)) {
-    const data = readIndexJson(registry);
-    if (!data.teams || typeof data.teams !== "object" || Array.isArray(data.teams)) throw new Error(`invalid registry ${registry}; preserve history and inspect it`);
-    for (const team of Object.values(data.teams) as any[]) {
-      if (typeof team.root !== "string" || !isAbsolute(team.root)) throw new Error("invalid team root; history preserved");
-      paths.push(join(team.root,".tap"));
-    }
-  }
+export function historyPaths(projects = enrolledProjects(index())): string[] {
+  const paths = [index(),configDir(),...projects.map(project => join(project.root,".tap"))];
   const unique = [...new Set(paths.map(p=>resolve(p)))];
   for (const path of unique) if (path === "/" || path === resolve(home()) || path === REPO) throw new Error(`unsafe history path ${path}`);
   return unique.filter(p=>existsSync(p)).filter(p=>!unique.some(other=>other!==p && p.startsWith(other+"/")));
@@ -795,47 +836,77 @@ function wouldDo(outcome: string): string {
     .replace(" and deleted the file", " and delete the file");
 }
 
-/**
- * What removed files leave under the index home that is not history: the
- * runtime lock directory and directories the removed files emptied.
- * `gone` names every path the run removed (or would remove).
- */
-function leftovers(gone: Set<string>, apply: boolean): string[] {
-  const root = resolve(index()), lines: string[] = [];
-  const vacated = (dir: string): boolean => {
-    let names: string[];
-    try { names = readdirSync(dir); } catch { return false; }
-    return names.every(name => {
-      const path = join(dir, name);
-      if (gone.has(path)) return true;
-      const stat = lstatSync(path, {throwIfNoEntry:false});
-      return !!stat && stat.isDirectory() && vacated(path);
-    });
-  };
-  const emptied = new Set<string>();
-  for (const path of gone) {
-    let dir = dirname(path), top: string | undefined;
-    while (dir.startsWith(`${root}/`) && vacated(dir)) { top = dir; dir = dirname(dir); }
-    if (top) emptied.add(top);
-  }
-  for (const dir of [...emptied].sort()) {
-    if ([...emptied].some(other => other !== dir && dir.startsWith(`${other}/`))) continue;
-    if (apply) rmSync(dir, {recursive:true});
-    lines.push(`${apply ? "removed" : "would remove"} emptied directory: ${dir}`);
-  }
+/** The index is TAP's namespace. Prune a legacy ancestor only if these
+ * removals vacated it. A recorded directory still needs its recorded identity. */
+function pruneVacatedIndexDirs(gone: Set<string>, entries: Entry[], apply: boolean): string[] {
+  const root = resolve(index());
+  if (!existsSync(root)) return [];
+  const physicalRoot = realpathSync(root);
   const locks = join(root, "locks");
-  if (existsSync(locks)) {
-    // A lock is removed only when lsof proves nothing holds it; a missing or
-    // failing lsof keeps it, since removing a live server's lock breaks it.
-    const probe = Bun.spawnSync([Bun.which("lsof") ?? "/usr/sbin/lsof", "+D", locks], {stdout:"pipe", stderr:"pipe"});
-    if (probe.exitCode === 1 && !probe.stdout.toString().trim()) {
-      if (apply) rmSync(locks, {recursive:true});
-      lines.push(`${apply ? "removed" : "would remove"} runtime locks (not history): ${locks}`);
-    } else {
-      lines.push(`${apply ? "preserved" : "would preserve"} runtime locks: ${locks}; a process may hold them. next: after TAP stops, remove them: rm -rf ${quote(locks)}`);
+  const recorded = new Set(entries.filter(entry => entry.kind === "directory").map(entry => entry.path));
+  const candidates = new Set<string>();
+  for (const path of gone) {
+    for (let dir = dirname(path); dir.startsWith(`${root}/`); dir = dirname(dir)) {
+      if (!recorded.has(dir) && dir !== locks && !dir.startsWith(`${locks}/`)) candidates.add(dir);
     }
   }
-  return lines;
+  const emptied = (dir: string, tree: string[]): boolean => {
+    if (recorded.has(dir) || !lstatSync(dir).isDirectory() || !realpathSync(dir).startsWith(`${physicalRoot}/`)) return false;
+    for (const name of readdirSync(dir)) {
+      const path = join(dir,name);
+      if (!apply && gone.has(path)) continue;
+      if (!emptied(path, tree)) return false;
+    }
+    tree.push(dir);
+    return true;
+  };
+  const pruned = new Set<string>();
+  for (const dir of [...candidates].sort((a,b) => a.length-b.length)) {
+    if (gone.has(dir)) continue;
+    const tree: string[] = [];
+    try {
+      if (!emptied(dir, tree)) continue;
+      for (const path of tree) {
+        if (apply) rmdirSync(path);
+        gone.add(path);
+        pruned.add(path);
+      }
+    } catch { /* A directory that changed or could not be checked is retained. */ }
+  }
+  return [...pruned].filter(dir => !pruned.has(dirname(dir))).sort()
+    .map(dir => `${apply ? "removed" : "would remove"} emptied directory: ${dir}`);
+}
+
+type RuntimeLocks = "clear" | "held" | "unverified";
+function scanRuntimeLocks(locks: string, timeout: number): RuntimeLocks {
+  const probe = spawnSync(Bun.which("lsof", { PATH: process.env.PATH }) ?? "/usr/sbin/lsof", ["+D", locks], {
+    encoding: "utf8", timeout, killSignal: "SIGKILL",
+  });
+  if (probe.error) return "unverified";
+  if (probe.status === 0 && probe.stdout.trim()) return "held";
+  if (probe.status === 1 && !probe.stdout.trim() && !probe.stderr.trim()) return "clear";
+  return "unverified";
+}
+
+export function inspectRuntimeLocks(gone: Set<string>, apply: boolean, scan = scanRuntimeLocks): RuntimeLocks {
+  const locks = join(resolve(index()), "locks");
+  if (!existsSync(locks)) return "clear";
+  const timeout = apply ? 60_000 : 2_000;
+  if (apply) console.log(`Checking runtime locks at ${locks} (up to ${timeout / 1000}s).`);
+  const observation = scan(locks, timeout);
+  if (observation === "clear") {
+    if (apply) rmSync(locks, {recursive:true});
+    gone.add(locks);
+    console.log(`${apply ? "removed" : "would remove"} runtime locks (not history): ${locks}`);
+  } else if (observation === "held") {
+    console.log(`${apply ? "preserved" : "would preserve"} runtime locks: ${locks}; stop the processes holding them and rerun uninstall`);
+  } else {
+    const detail = `could not be verified within ${timeout / 1000}s.`;
+    console.log(apply
+      ? `preserved runtime locks: ${locks}. The lock scan ${detail} Inspect the directory and rerun uninstall.`
+      : `Runtime locks at ${locks} ${detail} Uninstall will recheck with a 60s deadline.`);
+  }
+  return observation;
 }
 
 /** A bootstrap layout only, as watch-run's currentReleaseSource checks it: the marker names this version directory and a sibling current link resolves into the same versions/. */
@@ -899,36 +970,105 @@ function uninstallDefaultsPreservedNote(): string {
   return "TAP's tmux defaults could not be removed (their files cannot be read); they are inert once TAP is gone — tmux's source-file -q ignores an unreadable file — so uninstall continues. next: when readable, tap tmux-defaults remove, or delete the file and its marked source line yourself";
 }
 
+function artifactUndo(entry: Entry): string {
+  switch (entry.kind) {
+    case "native-plugin":
+    case "native-marketplace": return `check ${entry.host} plugin inventory in ${entry.home}, then remove just ${entry.kind === "native-plugin" ? entry.plugin : entry.marketplace} if it still belongs to TAP`;
+    case "block": return `inspect the block from ${entry.begin} through ${entry.end} and remove only the TAP lines`;
+    case "hook": return `remove only TAP's ${entry.event} hook from this file`;
+    case "json-key": return `remove only TAP's ${entry.key} entry from this file`;
+    case "symlink": return `inspect this link and unlink it if it still points at TAP`;
+    case "directory": return "use rmdir on this path once it is empty and you no longer need it";
+    case "tmux-user-config": return "keep your tmux settings, or remove this file if you no longer need it";
+    case "folder-trust-lock": return "after TAP commands stop, remove only this lock if it is empty and unused";
+    default: return "inspect this artifact, then remove it if it still belongs to TAP";
+  }
+}
+
 export async function uninstallMachine(ask: Prompt, options: UninstallOptions = {}, tmuxIO?: TmuxControlIO): Promise<number> {
-  const manifest = readManifest();
+  let manifest = readManifest();
+  const preview = !!options.dryRun;
+  const verb = preview ? "Would keep" : "Kept";
+  const rerun = `${quote(join(manifest.repo,"bin/tap"))} uninstall`;
+  const path = manifestPath();
+  const hasManifest = existsSync(path);
+  const projects = enrolledProjects(index());
+  const history = historyPaths(projects);
+  const pluginRun = uninstallPluginCommand(preview);
+  const unrecorded: Entry[] = [];
   console.log("Uninstall removes TAP integration; agent sessions keep running. To stop them first, run tap down <team/seat> for each session before uninstalling.");
-  if (!existsSync(manifestPath())) { console.log("Nothing to uninstall: no install manifest. History, dependencies, and plugins are preserved."); sweepPermissionRequests(!!options.dryRun); return await uninstallKeybindingOnly(ask, options); }
-  // Detect an omitted record without deleting an artifact on inferred ownership.
   if (manifest.targets) {
     let found: Entry[];
-    try { found = scanManifestEntries(manifestPath()); }
+    try { found = scanManifestEntries(path); }
     catch (error) { throw new Error(`cannot inspect install manifest: ${(error as Error).message}`); }
-    for (const foundEntry of found) {
-      if (!manifest.entries.some(e=>e.path===foundEntry.path && e.kind===foundEntry.kind && e.event===foundEntry.event && e.key===foundEntry.key && (e.kind!=="hook" || e.value?.command===foundEntry.value?.command))) console.log(`Unrecorded TAP artifact (preserved): ${foundEntry.path}; next: rerun ./install.sh to reconcile the manifest`);
+    for (const item of found) {
+      if (!manifest.entries.some(e=>e.path===item.path && e.kind===item.kind && e.event===item.event && e.key===item.key && (e.kind!=="hook" || e.value?.command===item.value?.command))) {
+        unrecorded.push(item);
+        console.log(`Unrecorded TAP artifact (preserved): ${item.path}; next: rerun ./install.sh to reconcile the manifest`);
+      }
     }
   }
-  if (!manifest.entries.length && !manifest.historyPending) { console.log("Nothing to uninstall: all recorded artifacts already removed. History, dependencies, and plugins are preserved."); sweepPermissionRequests(!!options.dryRun); return await uninstallKeybindingOnly(ask, options); }
-  const history = historyPaths(); // Capture enrolled roots before removing anything.
-  if (options.dryRun) {
-    const plan: Plan = new Map();
-    console.log("Dry run: no effects. Planned outcomes:");
-    for (const entry of [...manifest.entries].sort((a,b) => Number(a.kind === "native-marketplace") - Number(b.kind === "native-marketplace"))) console.log(`${wouldDo(removeEntry(entry, plan))}: ${entry.path}`);
-    const gone = new Set([...plan].filter(([, text]) => text === null).map(([path]) => path));
-    for (const line of leftovers(gone, false)) console.log(line);
-    for (const line of uninstallKeybinding(false).lines) console.log(line);
-    for (const line of uninstallDefaults(false).lines) console.log(line);
-    sweepPermissionRequests(true, history);
-    const choice = options.history ?? "keep";
-    console.log(`History (${choice}${options.history ? "" : ", the default"}):\n${history.map(p=>`  ${p}`).join("\n")}`);
-    console.log(`next: tap uninstall --yes${options.history ? ` --history ${choice}` : ""}`);
-    return 0;
+  const oldIndexDirs = new Set<string>();
+  const indexPrefix = `${resolve(index())}/`;
+  for (const entry of manifest.entries) {
+    for (let dir = dirname(entry.path); dir.startsWith(indexPrefix); dir = dirname(dir)) oldIndexDirs.add(dir);
   }
-  if (!options.yes) {
+  const active = manifest.entries.length > 0 || !!manifest.historyPending ||
+    (hasManifest && !!options.history && options.history !== "keep" && history.length > 0);
+  const live = liveCloneUsers(manifest.repo, projects);
+  const tmuxProjection = new Map<string, string>();
+  const kept = new Set<string>();
+  const gone = new Set<string>();
+  const listKept = (keepHistory: boolean): void => {
+    if (keepHistory) for (const root of history) {
+      if (!gone.has(root) && existsSync(root)) kept.add(`history ${root}; archive it or remove this root after reviewing it and stopping TAP sessions`);
+    }
+    for (const line of keptProjectFiles(projects, gone)) kept.add(line);
+    const legacy = [...oldIndexDirs].filter(dir => keepHistory || !history.some(root => dir === root || dir.startsWith(`${root}/`)));
+    for (const line of keptDirectories(manifest.targets, gone, legacy)) kept.add(line);
+    for (const line of keptToolsAndPlugins(manifest.targets, pluginRun)) kept.add(line);
+    const conf = userConfPath();
+    for (const file of new Set([conf, ...tmuxProjection.keys()])) {
+      const st = lstatSync(file,{throwIfNoEntry:false});
+      if (!gone.has(file) && st?.isFile() && (tmuxProjection.get(file)?.length === 0 || st.size === 0)) {
+        kept.add(`empty tmux config ${file}; remove this file if you no longer need it`);
+      }
+    }
+    if (hasManifest) for (const name of [".zshrc",".bashrc"]) {
+      const file = join(home(),name);
+      const st = lstatSync(file,{throwIfNoEntry:false});
+      if (!gone.has(file) && st?.isFile() && st.size === 0) {
+        kept.add(`empty shell startup file ${file}; remove this file if you no longer need it`);
+      }
+    }
+    for (const entry of unrecorded) kept.add(`${entry.path}; ${artifactUndo(entry)}`);
+    for (const action of live) kept.add(`live session or unverified session state; ${action}`);
+    if (kept.size) console.log(`${verb} items:\n${[...kept].map(line => `  ${line}`).join("\n")}`);
+    if (projects.length) console.log("Unindexed project history remains in each project’s .tap/ directory.");
+  };
+  const close = (blocked: boolean, unverified = false): void => {
+    if (preview && unverified && !blocked && !live.length && !unrecorded.length) {
+      const source = bootstrapRelease(manifest.repo) ? "TAP's release files" : "TAP's clone";
+      console.log(`Keep ${source} at ${manifest.repo} until uninstall verifies the checks above.`);
+      return;
+    }
+    const advice = installSourceAdvice(manifest.repo, blocked || live.length > 0 || unrecorded.length > 0);
+    console.log(preview && advice.startsWith("TAP no longer uses")
+      ? advice.replace(/^TAP no longer uses its clone at (.+); it is safe to delete:/, "After uninstall, TAP would no longer use its clone at $1; it would be safe to delete:")
+      : advice);
+  };
+
+  if (!active) {
+    console.log(hasManifest
+      ? "Nothing to uninstall: all recorded artifacts already removed. History, dependencies, and plugins are preserved."
+      : "Nothing to uninstall: no install manifest. History, dependencies, and plugins are preserved.");
+    sweepPermissionRequests(preview, history);
+    const result = await uninstallKeybindingOnly(ask, options);
+    listKept(true);
+    close(result !== 0 || !hasManifest);
+    return result;
+  }
+  if (!preview && !options.yes) {
     console.log("Recorded removal list:");
     for (const entry of manifest.entries) console.log(entry.kind === "migration" ? `  migration history (no removal): ${entry.path} -> ${entry.destination}` : `  ${entry.kind}: ${entry.path}${entry.event ? ` (${entry.event})` : ""}`);
     if (keybindingInstalled()) console.log("  tmux lookup key: TAP's own tmux conf, its source line in your tmux.conf, and its live binding (tap keybinding)");
@@ -936,71 +1076,109 @@ export async function uninstallMachine(ask: Prompt, options: UninstallOptions = 
     console.log("Changed files/targets are preserved. Dependencies and unrelated plugins stay. Recorded TAP plugin registrations are removed only while their source matches.");
     if (!(await confirm(ask, "Remove these TAP artifacts?", "n"))) { console.log("Uninstall cancelled; next: tap uninstall when ready."); return 0; }
   }
+  if (preview) console.log("Dry run: planned outcomes.");
   // Stop the owned scheduler before removing its plist or forwarding entry.
-  if (manifest.entries.some(entry => entry.launchd_label === "local.tmux-flight")) {
+  if (!preview && manifest.entries.some(entry => entry.launchd_label === "local.tmux-flight")) {
     const stopped = await setTmuxEnabled(false, process.env, tmuxIO);
-    if (stopped.state === "off") manifest.entries = readManifest().entries;
+    if (stopped.state === "off") manifest = readManifest();
     else if (stopped.state === "unavailable") throw new Error("cannot observe owned tmux capture; uninstall stopped before removing its files");
   }
-  // The binding runs the installed tap; a refusal keeps the integration intact.
-  const keybinding = uninstallKeybinding(true);
+  const keybinding = uninstallKeybinding(!preview, process.env, tmuxProjection);
   for (const line of keybinding.lines) console.log(line);
-  if (keybinding.preserved) { console.log("Uninstall stopped before removing TAP itself, so the tmux binding does not point at a deleted executable. next: fix the problem above (or restart tmux), then rerun tap uninstall"); return 2; }
-  const defaults = uninstallDefaults(true);
+  if (keybinding.preserved) {
+    console.log("Uninstall stopped before removing TAP itself, so the tmux binding does not point at a deleted executable. next: fix the problem above (or restart tmux), then rerun tap uninstall");
+    listKept(true);
+    close(true);
+    return 2;
+  }
+  const defaults = uninstallDefaults(!preview, process.env, tmuxProjection);
   for (const line of defaults.lines) console.log(line);
   if (defaults.preserved) console.log(uninstallDefaultsPreservedNote());
-  const remaining: Entry[] = [], gone = new Set<string>();
-  let retained = false; // a marketplace listing that still names the clone
-  // The run may already have removed the tap launcher, so recovery names the clone's own executable.
-  const rerun = `${quote(join(manifest.repo,"bin/tap"))} uninstall`;
-  for (const entry of [...manifest.entries].sort((a,b) => Number(a.kind === "native-marketplace") - Number(b.kind === "native-marketplace"))) {
-    const outcome = removeEntry(entry);
-    console.log(`${outcome}: ${entry.path}`);
-    if (outcome === RETAINED_LISTING) retained = true;
-    if (outcome.startsWith("preserved")) remaining.push(entry);
-    else if (outcome === "removed" || outcome.endsWith("deleted the file TAP created")) gone.add(entry.path);
+
+  for (const file of [...keybinding.deletedUserConfigs ?? [], ...defaults.deletedUserConfigs ?? []]) gone.add(file);
+  const remaining: Entry[] = [];
+  let unresolved = false;
+  let unverified = false;
+  const plan: Plan | undefined = preview ? new Map([...gone].map(file => [file, null])) : undefined;
+  const order = (entry: Entry) => entry.kind === "directory" ? 2 : entry.kind === "native-marketplace" ? 1 : 0;
+  const entries = [...manifest.entries]
+    .sort((a,b) => order(a)-order(b) || (order(a) === 2 ? b.path.length-a.path.length : 0));
+  for (const entry of entries) {
+    if (entry.kind === "tmux-user-config" && gone.has(entry.path)) continue;
+    const outcome = removeEntry(entry, plan, pluginRun);
+    console.log(`${preview ? wouldDo(outcome) : outcome}: ${entry.path}`);
+    if (outcome.startsWith("unverified ")) unverified = true;
+    if (outcome === RETAINED_LISTING || outcome.startsWith("preserved")) {
+      kept.add(`${entry.path} (${outcome}); ${artifactUndo(entry)}`);
+      // Inert directory and lock residue does not keep a reference into the clone.
+      if (entry.kind !== "directory" && entry.kind !== "folder-trust-lock" && entry.kind !== "tmux-user-config") {
+        unresolved = true;
+        if (outcome !== RETAINED_LISTING) remaining.push(entry);
+      }
+    }
+    if (outcome === "removed" || outcome.endsWith("deleted the file TAP created")) gone.add(entry.path);
+    if (entry.kind === "block" && SHELL_BLOCK_BEGINS.includes(entry.begin) && !gone.has(entry.path)) {
+      const st = lstatSync(entry.path, { throwIfNoEntry: false });
+      if (st?.isFile() && (plan?.get(entry.path) === "" || st.size === 0)) {
+        kept.add(`empty shell startup file ${entry.path}; remove this file if you no longer need it`);
+      }
+    }
   }
-  sweepPermissionRequests(false, history);
-  manifest.entries = remaining;
-  manifest.historyPending = true;
-  saveManifest(manifest);
-  for (const line of leftovers(gone, true)) console.log(line);
-  console.log("TAP history locations:\n"+history.filter(existsSync).map(p=>`  ${p}`).join("\n"));
-  console.log("Unindexed project history remains in each project’s .tap/ directory.");
-  let choice: string = options.history ?? (options.yes ? "keep" : (await ask("Keep, archive, or delete your TAP history? [keep] ")).trim().toLowerCase() || "keep");
+  sweepPermissionRequests(preview, history);
+  for (const line of pruneVacatedIndexDirs(gone, entries, !preview)) console.log(line);
+  const locks = inspectRuntimeLocks(gone, !preview);
+  const locksPath = join(resolve(index()), "locks");
+  if (locks === "held") kept.add(`runtime locks ${locksPath}. Stop the processes holding them and rerun uninstall.`);
+  if (locks === "unverified") {
+    if (preview) unverified = true;
+    else kept.add(`runtime locks ${locksPath}. Inspect the lock directory and rerun uninstall.`);
+  }
+  if (!preview) {
+    manifest.entries = remaining;
+    manifest.historyPending = true;
+    saveManifest(manifest);
+  }
+  let choice: string = options.history ?? (preview || options.yes ? "keep" : (await ask("Keep, archive, or delete your TAP history? [keep] ")).trim().toLowerCase() || "keep");
   while (!["keep","archive","delete"].includes(choice)) choice = (await ask("Choose keep, archive, or delete: ")).trim().toLowerCase();
+
   if (choice === "keep") {
-    console.log("History kept at the locations above.");
-    manifest.historyPending = false; saveManifest(manifest);
+    if (!preview) { manifest.historyPending = false; saveManifest(manifest); }
+  } else if (remaining.length || locks === "held" || (!preview && locks === "unverified")) {
+    console.log(`${preview ? "History would be kept" : "History kept"} because installed artifacts or runtime locks could not be removed. next: review those paths and rerun ${rerun}`);
+    listKept(true);
+    close(unresolved, unverified);
+    return 2;
+  } else if (preview) {
+    if (unverified) console.log("History removal depends on the checks that uninstall will retry.");
+    for (const root of history) console.log(`Would ${choice} history: ${root}`);
+    if (choice === "archive") console.log(`The verified tar.gz archive would be written in ${home()}.`);
+  } else if (choice === "archive") {
+    const archive = join(home(),`tap-history-${new Date().toISOString().replaceAll(":","").replaceAll(".","")}.tar.gz`);
+    try {
+      archiveHistory(archive, history);
+    } catch (error) {
+      console.error(`${(error as Error).message}`);
+      console.error(`Archive verification failed; originals preserved. next: inspect archive and rerun ${rerun}`);
+      return 2;
+    }
+    console.log(`Verified history archive: ${archive}`);
+    try {
+      removeRoots(history);
+    } catch (error) {
+      const failed = (error as NodeJS.ErrnoException).path ?? `${(error as Error).message}`;
+      console.error(`History archive verified at ${archive}; could not remove ${failed}. next: inspect archive and rerun ${rerun}`);
+      return 2;
+    }
+    kept.add(`history archive ${archive}; remove this file when you no longer need the archived history`);
+  } else {
+    for (const root of history) {
+      rmSync(root,{recursive:true});
+      console.log(`Deleted history: ${root}`);
+    }
   }
-  else {
-    if (remaining.length) { console.log(`Some installed artifacts were preserved; history kept so their records survive. next: review those artifacts and rerun ${rerun}`); return 2; }
-    if (choice === "archive") {
-      const archive = join(home(),`tap-history-${new Date().toISOString().replaceAll(":","").replaceAll(".","")}.tar.gz`);
-      // Removal happens only after archiveHistory returns: a failed archive
-      // or verification leaves every original in place (astra item 6).
-      try {
-        archiveHistory(archive, history);
-      } catch (error) {
-        console.error(`${(error as Error).message}`);
-        console.error(`Archive verification failed; originals preserved. next: inspect archive and rerun ${rerun}`);
-        return 2;
-      }
-      // The archive is now the only copy: always tell the user where it lives.
-      console.log(`Verified history archive: ${archive}`);
-      try {
-        removeRoots(history);
-      } catch (error) {
-        // Verification passed and removal failed partway: some roots are
-        // already gone, the verified archive is the recovery copy.
-        const root = (error as NodeJS.ErrnoException).path ?? `${(error as Error).message}`;
-        console.error(`History archive verified at ${archive}; could not remove ${root}. next: inspect archive and rerun ${rerun}`);
-        return 2;
-      }
-    } else for (const path of history) rmSync(path,{recursive:true});
-  }
-  console.log("Dependencies and unrelated plugins remain installed.");
-  console.log(installSourceAdvice(manifest.repo, remaining.length > 0 || retained));
+  listKept(choice === "keep");
+  if (preview) console.log(`next: tap uninstall --yes${options.history ? ` --history ${choice}` : ""}`);
+  close(unresolved, unverified);
   return 0;
 }
 
@@ -1016,7 +1194,7 @@ export async function cmdUninstall(argv: string[]): Promise<number> {
       const value = arg === "--history" ? argv[++i] : arg.slice("--history=".length);
       if (value !== "keep" && value !== "archive" && value !== "delete") { console.error(`tap uninstall: --history takes keep, archive or delete\n${UNINSTALL_USAGE}`); return 2; }
       options.history = value;
-    } else if (arg === "--help" || arg === "-h") { console.log(`${UNINSTALL_USAGE}\n${UNINSTALL_HELP}`); return 0; }
+    } else if (arg === "--help" || arg === "-h") { process.stdout.write(lookupHelp(["uninstall"]).stdout); return 0; }
     else { console.error(`tap uninstall: unknown argument ${arg}\n${UNINSTALL_USAGE}`); return 2; }
   }
   const noPrompt: Prompt = async question => { throw new Error(`unexpected prompt with --yes: ${question}`); };
@@ -1029,18 +1207,6 @@ export async function cmdUninstall(argv: string[]): Promise<number> {
     return await interact(ask=>uninstallMachine(ask, options));
   } catch (error) { console.error(`tap uninstall: ${error}; next: inspect the preserved manifest and rerun tap uninstall`); return 2; }
 }
-
-const UNINSTALL_HELP = `  Removes what the install manifest records: links, hook entries, TAP blocks,
-  and files TAP created once only TAP's empty skeleton remains. Edited
-  artifacts, dependencies and unrelated plugins stay. Then keeps, archives or deletes
-  TAP history, and says how to remove TAP's clone or release files.
-  --dry-run            preview every outcome; changes nothing; no terminal needed
-  --yes                consent without prompts (history defaults to keep)
-  --history <choice>   keep, archive (verified tar.gz in $HOME), or delete
-  Without a terminal, --yes or --dry-run is required.
-Examples:
-  tap uninstall --dry-run
-  tap uninstall --yes --history archive`;
 
 if (import.meta.main) {
   const [verb,...argv] = process.argv.slice(2);

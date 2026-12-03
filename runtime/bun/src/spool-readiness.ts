@@ -1,3 +1,4 @@
+import { codexMainPane } from "./codex-sidebar";
 import { opencodeShellMode } from "./opencode-composer";
 import { classifyPane, claudeFeedbackCard } from "./pane-state";
 import { cardDismissSpent } from "./feedback-card-dismiss";
@@ -220,7 +221,8 @@ export interface BandFacts {
 export function observedBand(facts: BandFacts): DeliveryBand {
   const { harness } = facts;
   if (facts.frame === null) return deliveryBand(null, harness, "");
-  const frame = facts.frame;
+  const frame = harness.startsWith("codex") ? codexMainPane(facts.frame) : facts.frame;
+  if (frame === null) return "unobservable";
   let present = true;
   let composer = "";
   // Hermes reads through the pending-input reader; every other harness through the

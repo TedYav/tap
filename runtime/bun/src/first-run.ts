@@ -10,11 +10,17 @@ export function noTeamMessage(cwd = process.cwd()): string {
   return `No TAP team in ${cwd.replace(/[\r\n]/g, " ")}. Start one: ${LAUNCH_TEAM} (for example: tap launch claude newcomer) — or tap init for an empty team.`;
 }
 
-const hasBlock = (text: string) => /<!-- tap:begin -->[\s\S]*?<!-- tap:end -->/i.test(text);
+export const hasTapSignpost = (text: string) => /<!-- tap:begin -->[\s\S]*?<!-- tap:end -->/i.test(text);
+
+/** Manual undo is shared by init and uninstall. */
+export const undoTapSignpost = (path: string) =>
+  `remove the block from <!-- tap:begin --> through <!-- tap:end --> (case-insensitive markers) in ${path}; preserve other instructions`;
+export const undoTapIgnore = (path: string) =>
+  `remove only the .tap/ line added to ${path}; preserve other ignore rules`;
 
 function charterAppend(current: Buffer): Buffer | null {
   const text = current.toString("utf8");
-  if (hasBlock(text)) return null;
+  if (hasTapSignpost(text)) return null;
   if (/<!-- tap:(?:begin|end) -->/i.test(text)) throw new Error("incomplete TAP signpost; run tap setup --repo");
   const section = readFileSync(join(tapRoot(), "skills/tap/templates/repo-charter.md"));
   const separator = current.length ? (current.at(-1) === 10 ? "\n" : "\n\n") : "";
@@ -63,7 +69,7 @@ export function repoSetupHeadsUp(root: string): void {
   try {
     const path = join(root, "AGENTS.md");
     const text = statSync(path).isFile() ? readFileSync(path, "utf8") : "";
-    if (hasBlock(text)) return;
+    if (hasTapSignpost(text)) return;
   } catch { /* A missing or unreadable file needs the same setup hint. */ }
   try {
     const index = process.env.TAP_INDEX_HOME || join(process.env.HOME!, ".tap");

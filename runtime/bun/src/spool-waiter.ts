@@ -5,7 +5,7 @@ import { makeRefresh, reexecImage } from "./watch-run";
 // Checked against the import closure by spool-waiter.test.ts.
 export const WAITER_SOURCES: readonly string[] = [
   "agent-state.ts", "agy-survey.ts", "bus-archive-index.ts", "bus-maintenance-trigger.ts", "bus.ts", "bushome.ts", "clear-fence.ts",
-  "codex-update.ts", "config-error.ts", "config-file.ts", "context.ts", "courier-argv.ts", "courier-contract.ts", "courier.ts",
+  "codex-sidebar.ts", "codex-update.ts", "config-error.ts", "config-file.ts", "context.ts", "courier-argv.ts", "courier-contract.ts", "courier.ts",
   "debug-capture.ts", "deliver.ts", "delivery-attempt.ts", "delivery-clock.ts", "delivery-custody.ts",
   "delivery-permissions.ts", "digest-index.ts", "digest-items.ts", "digest-window.ts", "envelope.ts",
   "events.ts", "existing-sentinel.ts", "feedback-card-dismiss.ts", "forwarding.ts", "fsatomic.ts", "git-root.ts", "harness-families.ts",

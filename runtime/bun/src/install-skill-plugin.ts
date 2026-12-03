@@ -11,7 +11,9 @@ export type PluginHost = "claude" | "codex";
 export type PluginCommand = (host: PluginHost, home: string, args: string[]) => unknown;
 
 /** Native CLIs own their registries. TAP records only registrations it creates. */
-export const pluginCommand: PluginCommand = (host, home, args) => {
+export const pluginCommand: PluginCommand = (host, home, args) => runPluginCommand(host, home, args, 60_000);
+
+function runPluginCommand(host: PluginHost, home: string, args: string[], timeout: number): unknown {
   const path = [process.env.PATH || "", join(homedir(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"].join(":");
   const executable = Bun.which(host, { PATH: path });
   if (!executable) throw new Error(`${host} CLI is unavailable; install it, then rerun ./install.sh`);
@@ -21,8 +23,9 @@ export const pluginCommand: PluginCommand = (host, home, args) => {
   else env.CLAUDE_CONFIG_DIR = home;
   const result = spawnSync(executable, ["plugin", ...args, "--json"], {
     env,
-    encoding: "utf8", timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+    encoding: "utf8", timeout, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024,
   });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") throw new Error(`${host} plugin ${args.join(" ")} timed out after ${timeout / 1000}s`);
   if (result.error || result.status !== 0) throw new Error(`${host} plugin ${args.join(" ")} failed: ${result.error?.message || result.stderr.trim() || result.stdout.trim()}`);
   try { return JSON.parse(result.stdout); }
   catch {
@@ -33,7 +36,37 @@ export const pluginCommand: PluginCommand = (host, home, args) => {
     }
     throw new Error(`${host} plugin returned invalid JSON for ${args.join(" ")}`);
   }
-};
+}
+
+/** A dry run reads one inventory per host and home, including failed reads.
+ * Apply re-observes after mutations because the native CLI owns the state. */
+export function uninstallPluginCommand(preview: boolean,
+  inventory = runPluginCommand,
+  mutate = pluginCommand): PluginCommand {
+  const timeout = preview ? 2_000 : 120_000;
+  const cache = new Map<string, { value: unknown } | { error: unknown }>();
+  const checks = new Map<string, number>();
+  return (host, home, args) => {
+    if (args.at(-1) !== "list") return mutate(host, home, args);
+    const key = JSON.stringify([host, home, args]);
+    const prior = cache.get(key);
+    if (prior && "error" in prior) throw prior.error;
+    if (preview && prior) return prior.value;
+    try {
+      if (!preview) {
+        const count = (checks.get(key) ?? 0) + 1;
+        checks.set(key, count);
+        console.log(`Checking ${host} plugin ${args.join(" ")} in ${home} (check ${count}, up to ${timeout / 1000}s).`);
+      }
+      const value = inventory(host, home, args, timeout);
+      if (preview) cache.set(key, { value });
+      return value;
+    } catch (error) {
+      cache.set(key, { error });
+      throw error;
+    }
+  };
+}
 
 function state(host: PluginHost, home: string, run: PluginCommand) {
   const markets = run(host, home, ["marketplace", "list"]) as any;
@@ -159,5 +192,10 @@ export function removeSkillPlugin(entry: ManifestEntry, dryRun = false, run: Plu
       }
     }
     return "removed";
-  } catch (error) { return `preserved plugin registration (${(error as Error).message})`; }
+  } catch (error) {
+    const detail = (error as Error).message;
+    return dryRun
+      ? `unverified plugin registration (${detail}). Uninstall will recheck with a longer deadline`
+      : `preserved plugin registration (${detail})`;
+  }
 }

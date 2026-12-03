@@ -1,7 +1,8 @@
 # TAP skills
 
-Start with the key skills below: `tap:help` for help, `tap:config-wizard` for
-settings, and `tap:lead` when you want an agent to lead a team.
+Start with the key skills below: `tap:help` for help, `tap:walkthrough` for a
+tour of what TAP can do, `tap:config-wizard` for settings, and `tap:lead` when
+you want an agent to lead a team.
 
 ## Skills you invoke
 
@@ -11,6 +12,7 @@ ask your agent to load the named skill if its harness uses another spelling.
 | Skill | What you ask the agent to do |
 |---|---|
 | [tap:help](../skills/help/SKILL.md) | Get started, or diagnose something that seems off. Getting started gets two harnesses exchanging a real reply, then chooses the next useful capability. Diagnosis starts from your symptom (mail not arriving, a stuck seat, copy or Shift+Enter not working, odd colors), runs checks that leave your setup alone, and changes nothing without your yes. Type it as `/tap:help`; bare `/help` is the harness's own help. |
+| [tap:walkthrough](../skills/walkthrough/SKILL.md) | Once TAP is set up, take a guided tour: a short map of what TAP can do (messaging, more seats, role skills, seats that manage themselves, supervision, making TAP yours), then the area you pick, explained from your installed TAP, with one live demonstration you choose after hearing its cost. Not set up yet? It sends you to `tap:help`. |
 | [tap:config-wizard](../skills/config-wizard/SKILL.md) | Help you configure TAP, including advanced settings, presets, permissions and notifications. |
 | [tap:extend](../skills/extend/SKILL.md) | Customize your installed TAP: a launch default, a new harness, a new command or any changed behavior. It tries your settings first, then changes TAP's source in your clone, and helps you keep or share the change. |
 | [tap:lead](../skills/lead/SKILL.md) | Lead the team: choose a strategy, staff the work and ensure it gets an independent review. |
@@ -31,10 +33,10 @@ For larger teams, you can also ask for these roles or workflows:
 | [tap:context](../skills/context/SKILL.md) | Ask an agent to choose the least disruptive context recovery at a safe task boundary: leave alone, compact, clear and rebrief, or restart. It preserves assignments and writer custody. |
 
 Agents may select these skills themselves when their assignment calls for them,
-except `tap:help`, which is meant for you to start. Claude Code and Codex hide it
-from agents entirely, so its onboarding and diagnosis text loads only when you
-ask. Some other harnesses ignore that setting and still list its one-line
-description to agents. Agents use `tap help` and `tap:tap`
+except `tap:help` and `tap:walkthrough`, which are meant for you to start. Claude
+Code and Codex hide them from agents entirely, so their text loads only when you
+ask. Some other harnesses ignore that setting and still list their one-line
+descriptions to agents. Agents use `tap help` and `tap:tap`
 instead. This split tells you which skills are useful to ask for, not who is
 allowed to load a file.
 
@@ -77,8 +79,8 @@ tap help skill lead
 
 Open the returned file before using the skill. Namespaced and flat names resolve
 there too. The native plugin exposes the full set. Flat hosts start with `tap`,
-`tap-in`, `tap-send`, `tap-escalate`, `tap-config-wizard`, `tap-help` and
-`tap-extend`; the
+`tap-in`, `tap-send`, `tap-escalate`, `tap-config-wizard`, `tap-help`,
+`tap-extend` and `tap-walkthrough`; the
 full-kit setting adds the rest. Skills guide agent behavior; TAP transports
 messages rather than enforcing a fixed workflow.
 

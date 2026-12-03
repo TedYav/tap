@@ -40,6 +40,7 @@ runtime/bun/test/claude-agent-tray.test.ts	A	Current v0.23 wire controls: the tw
 runtime/bun/test/claude-draft-clear.test.ts	B	v0.23 wire is opaque input after a human draft is backed up and cleared; assertions cover clearing/submit counts, incomplete captures, and the no-progress bound, not wire bytes.
 runtime/bun/test/claude-feedback.test.ts	A	Pins current wire Enter refusal when Claude feedback chrome owns input.
 runtime/bun/test/codex-composer.test.ts	A	Fresh Codex specimen pins current v0.23 composer and staged-sentinel recovery.
+runtime/bun/test/codex-sidebar.test.ts	A	The wire at :8 plus adjacent human text must produce fused: true at :57; that flag requires the expected bytes to match the v0.23 ordinary-sentinel grammar, so a wire change reds it.
 runtime/bun/test/codex-starfield.test.ts	A	Asserts staged v0.23 sentinel recognition alongside animated placeholder and draft controls.
 runtime/bun/test/codex-status-footer.test.ts	A	Holds the staged v0.23 wire (the const at :14) as the fixed composer input for the Codex 0.160 status-footer reader: the status and warning rows count as chrome, while text beside the wire, or a second wire (:68), is still input and AUTO withholds Enter.
 runtime/bun/test/codex-warning-footer.test.ts	A	visibleSentinelId(frame, "codex", true) must equal the id parsed out of the v0.23 wire (:53), and visibleSentinelId returns null when parseStuckSentinel rejects the grammar, so a wire change reds it; the other assertions treat the wire as opaque input over recorded Codex frames

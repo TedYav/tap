@@ -1,3 +1,4 @@
+import { codexMainPane } from "../codex-sidebar";
 /**
  * The ONE pane reader.
  *
@@ -151,6 +152,16 @@ export function captureInputFrame(io: PaneIo, target: string, harness: string, e
   return r.code === 0 ? { ok: true, frame: r.stdout } : { ok: false };
 }
 
+// Plain tmux captures lose the focus styling. Only a split frame needs
+// another read to identify which conversation owns the visible prompt.
+function plainPromptFrame(io: PaneIo, target: string, cmd: string) {
+  const plain = io.capture(target, false, true);
+  if (plain.code !== 0 || !cmd.startsWith("codex") || codexMainPane(plain.stdout) !== null) return plain;
+  const styled = io.capture(target, true, true);
+  const main = styled.code === 0 ? codexMainPane(styled.stdout) : null;
+  return main === null || main === styled.stdout ? { code: 1, stdout: "" } : { code: 0, stdout: stripAnsi(main) };
+}
+
 /**
  * `tap_inputline` (lib.sh:10371) — the LAST prompt row, or OpenCode's box text.
  *
@@ -166,7 +177,7 @@ export function inputLine(io: PaneIo, target: string, cmd: string): { ok: true; 
     const box = opencodeBoxText(captured.frame);
     return box === null ? { ok: false } : { ok: true, line: box };
   }
-  const r = io.capture(target, false, true);
+  const r = plainPromptFrame(io, target, cmd);
   // `tap_capture_pane | grep | tail -1 || true`: only the pipeline's last
   // status reached the caller, so a failed capture and an empty pane were the
   // same empty answer. Reproduced rather than corrected — the callers that read
@@ -218,7 +229,7 @@ export function inputRegion(io: PaneIo, target: string, cmd: string): Region {
     const box = agyComposer(r.stdout);
     return box === null ? { status: "no-band", region: "" } : { status: "ok", region: box };
   }
-  const r = io.capture(target, false, true);
+  const r = plainPromptFrame(io, target, cmd);
   // The generic branch is an `awk` pipeline whose status the incumbent never
   // reported: a failed capture printed nothing at status 0. Preserved.
   if (r.code !== 0) return { status: "ok", region: "" };
@@ -503,6 +514,14 @@ export function pendingInputText(io: PaneIo, target: string, cmd: string, frame?
       overlayFrame = commandSubstitution(r.stdout);
     }
     if (approvalPrompt(cmd, overlayFrame)) return { status: "blocked" };
+    if (cmd.startsWith("codex")) {
+      const main = codexMainPane(overlayFrame);
+      if (main === null) return { status: "blocked" };
+      if (main !== overlayFrame) {
+        const input = composerInput(main, cmd);
+        return input.state === "text" ? { status: "text", text: input.text } : { status: "blocked" };
+      }
+    }
     if (cmd.startsWith("claude")) {
       // The feedback card is not a modal, but a composer it hides is
       // unreadable input, which holds like a modal (tap-89a57).

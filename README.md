@@ -129,7 +129,8 @@ Prefer to have an agent install it? Paste the prompt from the
    there. Return to the asking seat to see **the other agent’s actual reply**.
 
 [Your first TAP team](docs/GETTING-STARTED.md) is the full walkthrough, with prompts, recovery and
-returning to seats. [The five levels of TAP](docs/TAP-LEVELS.md) shows what you can do with two
+returning to seats. Once the reply arrives, type `/tap:walkthrough` into either agent for a guided
+tour of what TAP can do. [The five levels of TAP](docs/TAP-LEVELS.md) shows what you can do with two
 agents and when a larger team helps.
 
 ## Day to day
@@ -184,21 +185,16 @@ Update from your clone:
 cd ~/tap && ./install.sh --sync
 ```
 
-Uninstall with TAP's own command **before** you delete the clone:
+### Removing TAP completely
 
-```bash
-tap uninstall --dry-run   # preview what would be removed
-tap uninstall
-```
+Keep the clone until `tap uninstall` finishes because it contains the uninstaller and the files that TAP's hooks call.
 
-`tap uninstall` removes the install artifacts TAP recorded, including the TAP plugin it registered
-with Claude Code and Codex, then says when the clone is safe to delete. Agent sessions keep running;
-unrelated plugins and anything you edited stay.
-If you delete `~/tap` first, the uninstaller goes with it and the hooks in your agent CLIs point
-at files that no longer exist.
+1. Run `tap uninstall --dry-run`. Read the removal list, the **Would keep** section and the last line about the clone or release. Use the same `--history keep|archive|delete` choice in the preview and the removal.
+2. If you plan to delete TAP's files, stop the named sessions first with `tap down <team/seat>`. Run `tap uninstall` and choose whether to keep, archive, or delete history. The default keeps it. Use `tap uninstall --yes --history <choice>` if you already chose and want to run without prompts.
+3. Follow the **Kept items** instructions for each path you want cleaned up. In project files, remove the marked TAP block and the named `.tap/` ignore line while preserving other content. For native folder trust, revoke only the named project's setting or marker. Review a retained archive before deleting it. Delete empty legacy files or directories only after checking that you no longer need them. The Bun transpiler cache, dependencies, and optional plugins are shared with other tools. Remove an optional plugin through its harness and a dependency through the package manager that installed it.
+4. Delete the clone or release files once the last line confirms it is safe. If the receipt reports a slow or unreadable inventory, edited integration, unrecorded artifact, or a live session, follow that item's action and verify the result before deleting the source.
 
-Uninstall keeps your message history unless you pass `--history delete`;
-[what TAP stores and how to delete it](SECURITY.md#what-tap-stores-and-how-to-delete-it) has the detail.
+[What TAP stores and how to delete it](SECURITY.md#what-tap-stores-and-how-to-delete-it).
 
 ## Make it yours
 

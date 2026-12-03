@@ -37,6 +37,7 @@ rg -n -i -C 2 'term|alias' <tap-skill-dir>/GUIDE.md <tap-skill-dir>/protocol
 | smoke isolation, full gate, sandbox | [gates and testing](protocol/gates/README.md) | repository `AGENTS.md` |
 | driver behavior, pane effects, submit verify | [delivery and recovery index](protocol/delivery/README.md) | `tap help advisory` |
 | skill that uses TAP, fallback, no tmux, cloud, CI, `.tap-fallback.md` | [writing TAP skills](guide/writing-tap-skills.md) | `tap help whoami` |
+| tour, what can TAP do, overview of features | [walkthrough skill](../walkthrough/SKILL.md) | `tap help skill walkthrough` |
 | customize TAP, launch default, new harness, new command, fork | [extend skill](../extend/SKILL.md) | `tap help skill extend` |
 
 ## Browse by area

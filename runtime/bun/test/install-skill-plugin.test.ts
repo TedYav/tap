@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { installSkillPlugin, removeSkillPlugin, RETAINED_LISTING, TAP_MARKETPLACE, TAP_PLUGIN, type PluginCommand, type PluginHost } from "../src/install-skill-plugin";
+import { installSkillPlugin, removeSkillPlugin, uninstallPluginCommand, RETAINED_LISTING, TAP_MARKETPLACE, TAP_PLUGIN, type PluginCommand, type PluginHost } from "../src/install-skill-plugin";
 import { aliasBody, PUBLIC_SKILLS } from "../src/skill-policy";
 import { installSkillLinks } from "../src/install-skill-links";
 import { generateSkillPlugin } from "../src/skill-plugin";
@@ -181,4 +181,53 @@ test("a release path and a stale journal never authorize relocating a foreign so
   f.data.source = foreign; const before = readFileSync(f.manifest, "utf8");
   expect(() => f.install(current)).toThrow("another source"); expect(f.data.source).toBe(foreign);
   expect(readFileSync(f.manifest, "utf8")).toBe(before);
+});
+
+test("preview shares one plugin inventory with later entries and keeps a failed read bounded", () => {
+  const installs: string[] = [];
+  const preview = uninstallPluginCommand(true, (host, home, args) => {
+    installs.push(`${host}:${home}:${args.join(" ")}`);
+    if (host === "codex" && args[0] === "list") throw new Error("inventory timed out");
+    return [];
+  });
+  for (let check = 0; check < 2; check++) {
+    expect(preview("claude", "/claude-home", ["marketplace", "list"])).toEqual([]);
+    expect(preview("claude", "/claude-home", ["list"])).toEqual([]);
+    expect(preview("codex", "/codex-home", ["marketplace", "list"])).toEqual([]);
+    expect(() => preview("codex", "/codex-home", ["list"])).toThrow("inventory timed out");
+  }
+  expect(installs).toEqual([
+    "claude:/claude-home:marketplace list", "claude:/claude-home:list",
+    "codex:/codex-home:marketplace list", "codex:/codex-home:list",
+  ]);
+});
+
+test("apply gives the native inventory time to finish and rechecks after a mutation", () => {
+  const home = "/codex-home";
+  const budgets: number[] = [];
+  const makeRun = (preview: boolean) => uninstallPluginCommand(preview, (_host, _home, _args, timeout) => {
+    budgets.push(timeout);
+    return {};
+  }, () => ({}));
+  const preview = makeRun(true);
+  const apply = makeRun(false);
+  preview("codex", home, ["list"]);
+  preview("codex", home, ["list"]);
+  apply("codex", home, ["list"]);
+  apply("codex", home, ["remove", TAP_PLUGIN]);
+  apply("codex", home, ["list"]);
+  expect(budgets).toEqual([2_000, 120_000, 120_000]);
+});
+
+
+test("preview describes a timed-out native read as unknown", () => {
+  const f = fixture("codex");
+  f.install(repo);
+  const entry = f.entries().find((row: any) => row.kind === "native-plugin")!;
+  const inventory = uninstallPluginCommand(true, (_host, _home, _args, timeout) => {
+    expect(timeout).toBe(2_000);
+    throw new Error("codex plugin marketplace list timed out after 2s");
+  });
+  expect(removeSkillPlugin(entry, true, inventory)).toMatch(/^unverified plugin registration .*Uninstall will recheck/);
+  expect(f.data.installed).toBe(true);
 });

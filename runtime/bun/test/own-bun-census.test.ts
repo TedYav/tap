@@ -60,6 +60,10 @@ const EXEMPT: Record<string, Record<string, string>> = {
   "runtime/bun/src/own-bun.ts": {
     "*": "the helper itself",
   },
+  "runtime/bun/src/uninstall-kept.ts": {
+    "join(defaultCache, \"bun\", \"@t@\")": "names Bun's shared transpiler cache directory for the kept list; starts nothing",
+    "const dependencies = [\"bash\", \"bun\", \"git\"": "lists shared dependencies found on PATH for the kept list; starts nothing",
+  },
   "runtime/bun/src/scripts-dir.ts": {
     "return existsSync(source) ? source : resolve(dirname(process.execPath)": "locates the shipped scripts beside a compiled binary; starts nothing",
     "export function artifactBun(": "the artifact shim's resolver",

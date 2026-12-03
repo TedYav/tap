@@ -171,6 +171,37 @@ test("all six adapters preserve literal prompt bytes, streams, model and argv or
   } finally { f.close(); }
 });
 
+test("OpenCode run takes variants inside the model reference and rejects conflicts before spawning", () => {
+  const f = fixture(); harnesses(f);
+  writeFileSync(join(f.dir, "config/tap/config.toml"), `version = 4
+[presets.tuned]
+harness = "opencode"
+params.model = "provider/group/model"
+params.variant = "high"
+params.agent = "review"
+[presets.conflict]
+harness = "opencode"
+params.model = "provider/group/model#low"
+params.variant = "high"
+`);
+  try {
+    const model = "provider/group/model#high";
+    for (const args of [
+      ["tuned"],
+      ["opencode", "--model", model],
+    ]) {
+      expect(run(f, ["ask", ...args, "-m", "ok"]).status).toBe(0);
+      const extra = args[0] === "tuned" ? ["--agent", "review"] : [];
+      expect(argvOf(f)).toEqual(["run", "--model", model, ...extra, "--format", "json", "--", "ok"]);
+    }
+    unlinkSync(join(f.dir, "argv"));
+    const result = run(f, ["ask", "conflict", "-m", "ok"], doors.bin, { TAP_JSON: "1" });
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout).error_class).toBe("opencode_model_unavailable");
+    expect(existsSync(join(f.dir, "argv"))).toBe(false);
+  } finally { f.close(); }
+});
+
 test("value-flag harnesses receive the prompt as the flag value, not a sibling argument", () => {
   const f = fixture();
   // Mimics agy's Go-style and hermes's argparse-style parsing: the named flag

@@ -70,6 +70,11 @@ else, so while this row was read as input every auto send was withheld
 (`enter_count 0`) and `tap nudge` refused. A bypass seat licenses Enter when the
 wire is visible in its input tail, which tolerates the same footer.
 
+With the Codex sidebar open, the courier reads the main composer on the left
+of the tab strip's divider. Drafts and delivery receipts use that column. If
+the side chat or chooser has the keyboard, delivery waits for focus to return
+to the main composer. The sidebar can stay open throughout.
+
 ### Completion Enter (tap-vclur)
 
 An ordinary courier submit finishes with one additional Enter, including when

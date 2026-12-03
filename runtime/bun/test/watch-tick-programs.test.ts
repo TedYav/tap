@@ -547,7 +547,9 @@ describe(":294 the reset epoch", () => {
     expect(zoneOf("america/los_angeles")).toBeNull();
     expect(zoneOf("localtime")).toBeNull();
     // the database's `backward` links, accepted as the database spells them and resolving as their targets
-    for (const [link, target] of [["US/Pacific", "America/Los_Angeles"], ["Zulu", "UTC"], ["EST5EDT", "America/New_York"], ["GMT", "Etc/GMT"]] as const) {
+    // The POSIX-style names (EST5EDT, PST8PDT and the like) are left out: with the
+    // 2026f database Intl refuses them, so zoneOf answers null for them by its rule.
+    for (const [link, target] of [["US/Pacific", "America/Los_Angeles"], ["Zulu", "UTC"], ["GMT", "Etc/GMT"]] as const) {
       const z = zoneOf(link);
       expect(z, link).not.toBeNull();
       expect(z!.wall(1793521800n), link).toBe(zoneOf(target)!.wall(1793521800n));

@@ -75,7 +75,7 @@ check() {
 mkdir -p "$skill_home/.agents/skills/tap-double-check"
 printf 'stale personal skill\n' > "$skill_home/.agents/skills/tap-double-check/SKILL.md"
 
-shipped='TAP skills: tap, in, send, escalate, config-wizard, help, extend, lead, drive, conduct, choreography, collab, discuss, pair, adapt, self, context, out, assign, reply, outstanding, team, ask, crew, calibrate-gc, harness-operator'
+shipped='TAP skills: tap, in, send, escalate, config-wizard, help, extend, walkthrough, lead, drive, conduct, choreography, collab, discuss, pair, adapt, self, context, out, assign, reply, outstanding, team, ask, crew, calibrate-gc, harness-operator'
 usage="tap help skill: expected one simple skill name; $shipped"$'\n'
 missing="tap help skill: no SKILL.md for unknown-skill in $ROOT/skills, $ROOT/compat/skills, $skill_home/.agents/skills, $skill_home/.claude/skills, $skill_home/.codex/skills; $shipped"$'\n'
 for door in root public symlink; do

@@ -177,8 +177,10 @@ Give one agent a real task and ask another to review the change. The
 [collaboration sheet (web guide)](https://tedyav.github.io/tap/cheatsheet-collaboration.html) shows ways to divide work.
 You can use ordinary language; the agents handle TAP's commands.
 
-To see where TAP can go from here, and why two strong agents are often enough,
-read [the five levels of TAP](TAP-LEVELS.md).
+For a guided tour of what TAP can do, type `/tap:walkthrough` into either agent
+(`tap-walkthrough` on hosts with flat skill names). To see where TAP can go from
+here, and why two strong agents are often enough, read
+[the five levels of TAP](TAP-LEVELS.md).
 
 Use `tap presets` for saved recipes and `tap team` for who is seated.
 Launch another model your account supports directly:

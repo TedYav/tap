@@ -1,3 +1,4 @@
+import { codexMainPane } from "./codex-sidebar";
 import { POSIX_LOCALE_SPACE, codexPlaceholder, dimPlaceholder, readStdinFrame, withoutCodexPaint } from "./terminal-text";
 
 /** Codex paint is chrome, never input — the one definition lives in terminal-text. */
@@ -24,7 +25,7 @@ export type SubmitFrame = { state: "staged" | "empty" | "queued" | "changed" | "
   scrolled?: boolean;
   /** An approval prompt or trust dialog is up: no authority may press Enter,
    * since Enter selects its highlighted choice (tap-rlebf.1). */
-  held?: "approval";
+  held?: "approval" | "sidebar";
   /** Claude only: the feedback card hides the composer (tap-89a57). The frame
    * stays `unobservable`: only a submit that pasted onto a positively empty
    * composer may read `text` as its own wire. */
@@ -462,6 +463,11 @@ function hermesUnwrap(rows: string[], width: string): string[] {
 }
 
 export function readFrame(frame: string, command: string, expected: string, width = "unknown", scrolledControl = false): SubmitFrame & { text: string | null } {
+  if (isCodexCommand(command)) {
+    const main = codexMainPane(frame);
+    if (main === null) return { state: "unobservable", mode: "idle", width, text: null };
+    frame = main;
+  }
   const read = readFrameText(frame, command, expected, width, scrolledControl);
   if (!command.startsWith("claude")) return read;
   // Claude's live spinner is busy evidence for the fast-start relabel, exactly
@@ -758,6 +764,11 @@ const hasMintedSentinelId = (wire: string): boolean =>
 
 /** Localize first, independently of modal classification or complete chrome. */
 export function sentinelInputTail(frame: string, command: string): string | null {
+  if (isCodexCommand(command)) {
+    const main = codexMainPane(frame);
+    if (main === null) return null;
+    frame = main;
+  }
   const lines = frame.replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)/g, "")
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split("\n");
   if (isOpenCodeCommand(command)) {
@@ -850,6 +861,13 @@ export function visibleSentinelId(frame: string, command: string, harnessAlive =
 }
 
 export function classifySubmitFrame(frame: string, command: string, expected: string, width = "unknown", harnessAlive = false, soleContent = false, scrolledControl = false): SubmitFrame {
+  let splitComposer = false;
+  if (isCodexCommand(command)) {
+    const main = codexMainPane(frame);
+    if (main === null) return { state: "unobservable", mode: "idle", width, held: "sidebar" };
+    splitComposer = frame !== main;
+    frame = main;
+  }
   const read = readFrame(frame, command, expected, width, scrolledControl);
   const { text: _text, ...result } = read;
   if (approvalPrompt(command, frame)) return { ...result, state: "unobservable", held: "approval" };
@@ -869,7 +887,7 @@ export function classifySubmitFrame(frame: string, command: string, expected: st
   // recovers a fused band (back up, clear, re-inject). The earlier promotion
   // stays for its own case: unknown chrome rows, or the wire visible while
   // the composer itself is unreadable or unbounded (generic regions).
-  const boundedRead = read.text !== null && (isOpenCodeCommand(command)
+  const boundedRead = read.text !== null && (splitComposer || isOpenCodeCommand(command)
     || command.startsWith("claude") || command.startsWith("cursor") || command === "agy");
   if (boundedRead && result.state === "changed") {
     const actual = normalizeInputMatch(read.text!);

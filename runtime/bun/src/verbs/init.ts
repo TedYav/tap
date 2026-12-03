@@ -1,3 +1,4 @@
+import { skillManifestPath } from "../skill-policy";
 import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { readStdinByte } from "../stdin-byte";
 import { dirname, join } from "node:path";
@@ -6,7 +7,7 @@ import { Bus, BUS_AUTHORITY_MARKER } from "../bus";
 import { oldBusRefusal, resolveBus } from "../bushome";
 import { acquireRegistryLock } from "../panelock";
 import { enrollmentAtFromDoc, loadGlobalRegistry, globalRegistryPath } from "../index-home";
-import { ensureRepoCharter, repoCharterAppend, repoCharterLock } from "../first-run";
+import { ensureRepoCharter, repoCharterAppend, repoCharterLock, undoTapSignpost, undoTapIgnore } from "../first-run";
 import { ignoreTap, tapIgnoreNeeded } from "../init-ignore";
 import { folderTrustTargets, folderTrustPath, folderTrustGrant, prepareFolderTrust, trustFolder, type FolderTrustResult, type FolderTrustTarget } from "../folder-trust";
 import { InitEffects, type InitChange } from "../init-receipt";
@@ -242,10 +243,10 @@ function printChanges(changes: InitChange[], undo: string[], dryRun: boolean): v
 function undoSteps(changes: InitChange[], root: string): string[] {
   const steps: string[] = [];
   if (changes.some(change => change.path === join(root, "AGENTS.md"))) {
-    steps.push(`remove the block from <!-- tap:begin --> through <!-- tap:end --> (case-insensitive markers) in ${join(root, "AGENTS.md")}; preserve other instructions`);
+    steps.push(undoTapSignpost(join(root, "AGENTS.md")));
   }
   if (changes.some(change => change.path === join(root, ".gitignore"))) {
-    steps.push(`remove only the .tap/ line added to ${join(root, ".gitignore")}; preserve other ignore rules`);
+    steps.push(undoTapIgnore(join(root, ".gitignore")));
   }
   if (steps.length) steps.push("tap uninstall removes recorded installation artifacts; project instruction and ignore edits require these manual steps");
   return steps;
@@ -296,7 +297,10 @@ function trustEffects(effects: InitEffects, folder: string, targets: FolderTrust
     try {
       const path = folderTrustPath(target);
       // Apply creates its parent and persistent lock even for an invalid config.
-      effects.add(`${path}.tap-folder-trust.lock`);
+      const lock = `${path}.tap-folder-trust.lock`;
+      effects.add(lock);
+      const manifest = skillManifestPath();
+      if (existsSync(manifest) && !existsSync(lock)) effects.add(manifest, true);
       const prepared = prepareFolderTrust(path, folder, target.format);
       effects.add(path, prepared.edited !== prepared.source);
       return { harness: target.harness, status: prepared.edited === prepared.source ? "already_trusted" : "trusted" };

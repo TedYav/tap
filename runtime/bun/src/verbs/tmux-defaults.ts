@@ -19,7 +19,7 @@ import { shellQuote } from "../shell-quote";
 import { ensureAscii } from "../fsatomic";
 import { displayText } from "../fzf";
 import { NO_SERVER_ON, tmux, tmuxSessionNamespace } from "../tmux";
-import { configRoots, configSymlinkTarget, parseConf, readIf as readFileIfPresent, tmuxVersion, userConfPath, writeFileAtomic as writeFileThroughSymlink } from "./keybinding";
+import { editTmuxUserConfig, configRoots, configSymlinkTarget, parseConf, readIf as readFileIfPresent, tmuxVersion, userConfPath, writeFileAtomic as writeFileThroughSymlink } from "./keybinding";
 
 export const MARKER = "# tap-tmux-defaults";
 
@@ -346,7 +346,7 @@ export function status(env: NodeJS.ProcessEnv = process.env, withLive = true): D
   };
 }
 
-export interface Removal { dry_run: boolean; removed_source_line: boolean; removed_defaults: string[]; kept_edited_defaults: boolean; user_conf: string; defaults_file: string }
+export interface Removal { deletedUserConfigs: string[]; dry_run: boolean; removed_source_line: boolean; removed_defaults: string[]; kept_edited_defaults: boolean; user_conf: string; defaults_file: string }
 
 /**
  * Removes exactly what TAP installed: every marked source line, and each
@@ -355,22 +355,23 @@ export interface Removal { dry_run: boolean; removed_source_line: boolean; remov
  * already loaded into a running server cannot be un-sourced; they stay until
  * tmux restarts, which the report says.
  */
-export function removeDefaults(dry: boolean, env: NodeJS.ProcessEnv = process.env): Removal {
+export function removeDefaults(dry: boolean, env: NodeJS.ProcessEnv = process.env, projection?: Map<string, string>): Removal {
   const defaultsFile = defaultsPath(env);
   const roots = configRoots(env);
   const users = [...new Set([userConfPath(env), join(roots.home, ".tmux.conf"), join(roots.config, "tmux", "tmux.conf")])]
-    .map(path => ({ path, text: readFileIfPresent(path, true) })).filter((u): u is { path: string; text: string } => u.text !== null);
+    .map(path => ({ path, text: projection?.get(path) ?? readFileIfPresent(path, true) })).filter((u): u is { path: string; text: string } => u.text !== null);
   const targets = [...new Set([defaultsFile, ...users.flatMap(u => markedConfs(u.text))])];
   // Preflight: every target must be readable before any source line is rewritten —
   // the marked line is how a retry finds a stale path, so it never goes first.
   const targetTexts = new Map(targets.map(path => [path, readFileIfPresent(path, true)]));
   const mine = new Set(targets.map(sourceLine));
   let removedLine = false;
+  const deletedUserConfigs: string[] = [];
   for (const u of users) {
     const lines = u.text.split("\n"), kept = lines.filter(l => !mine.has(l));
     if (kept.length === lines.length) continue;
     removedLine = true;
-    if (!dry) writeFileThroughSymlink(u.path, kept.join("\n"));
+    if (editTmuxUserConfig(u.path, kept.join("\n"), dry, projection)) deletedUserConfigs.push(u.path);
   }
   const removed: string[] = [];
   let keptEdited = false;
@@ -382,7 +383,7 @@ export function removeDefaults(dry: boolean, env: NodeJS.ProcessEnv = process.en
     removed.push(path);
     if (!dry) rmSync(path);
   }
-  return { dry_run: dry, removed_source_line: removedLine, removed_defaults: removed,
+  return { deletedUserConfigs, dry_run: dry, removed_source_line: removedLine, removed_defaults: removed,
     kept_edited_defaults: keptEdited, user_conf: userConfPath(env), defaults_file: defaultsFile };
 }
 
@@ -392,12 +393,13 @@ const describeRemoval = (r: Removal): string =>
   (!r.dry_run && (r.removed_source_line || r.removed_defaults.length) ? "; options already loaded stay until tmux restarts" : "");
 
 /** For `tap uninstall`: the same ownership-aware removal, reported as plan lines; empty when nothing of TAP's is installed. */
-export function uninstallDefaults(apply: boolean, env: NodeJS.ProcessEnv = process.env): { lines: string[]; preserved: boolean } {
+export function uninstallDefaults(apply: boolean, env: NodeJS.ProcessEnv = process.env, projection?: Map<string, string>): { lines: string[]; preserved: boolean; deletedUserConfigs?: string[] } {
   try {
     const st = status(env, false);
-    const r = removeDefaults(!apply, env);
+    const r = removeDefaults(!apply, env, projection);
     const nothing = !st.defaults_present && !st.source_line_present && !st.stale_installs.length;
-    return { lines: nothing ? [] : [describeRemoval(r)], preserved: false };
+    return { lines: nothing ? [] : [describeRemoval(r), ...r.deletedUserConfigs.map(path =>
+      `${apply ? "removed" : "would remove"} empty tmux config TAP created: ${path}`)], preserved: false, deletedUserConfigs: r.deletedUserConfigs };
   }
   catch (error) { return { lines: [`preserved tmux defaults: ${(error as Error).message}; next: ${error instanceof TapError ? error.action : "tap tmux-defaults remove"}`], preserved: true }; }
 }
@@ -454,7 +456,8 @@ export function cmdTmuxDefaults(argv: string[]): number {
   }
   if (sub === "remove") {
     const r = removeDefaults(dry, env);
-    emit(json, { ...r }, describeRemoval(r));
+    const { deletedUserConfigs: _internal, ...fields } = r;
+    emit(json, fields, describeRemoval(r));
     return 0;
   }
 
@@ -524,13 +527,13 @@ export function cmdTmuxDefaults(argv: string[]): number {
     let wroteDefaults = false;
     try {
       writeFileThroughSymlink(st.defaults_file, conf); wroteDefaults = true;
-      if (marked.length === 0) writeFileThroughSymlink(st.user_conf, insertMarkedLine(userText, line));
+      if (marked.length === 0) editTmuxUserConfig(st.user_conf, insertMarkedLine(userText, line));
       else {
         const trailing = userText.endsWith("\n");
         const real = trailing ? lines.slice(0, -1) : lines;   // the trailing split artifact is not a blank line
         const kept = real.filter(l => l !== line);
         kept.splice(firstCommandIndex(kept), 0, line);
-        writeFileThroughSymlink(st.user_conf, `${kept.join("\n")}${trailing ? "\n" : ""}`);
+        editTmuxUserConfig(st.user_conf, `${kept.join("\n")}${trailing ? "\n" : ""}`);
       }
     } catch (error) {
       throw new TapError(1, "config_write_failed", "fix the permissions or free space, then rerun tap tmux-defaults install",

@@ -1,3 +1,4 @@
+import { codexMainPane, CODEX_SIDEBAR_HOLD } from "./codex-sidebar";
 import { AWK_POSIX_SPACE, HERMES_PREFIX, isOpenCodeCommand, normalizeInputMatch } from "./terminal-text";
 export { normalizeInputMatch } from "./terminal-text";
 import { rememberDebugFrame } from "./debug-capture";
@@ -814,7 +815,16 @@ export function observeInputRegion(target: string, paneCmd: string): InputRegion
   // opencode and agy arms were box readers, not the awk selector, so those two keep
   // the ASCII-blank `promptLineRe` this function already used.
   const re = isOpenCodeCommand(paneCmd) || paneCmd.startsWith("agy") ? promptLineRe(paneCmd) : promptRowReAwk(paneCmd);
-  const lines = r.stdout.split("\n");
+  let frame = r.stdout;
+  if (paneCmd.startsWith("codex") && codexMainPane(frame) === null) {
+    // tmux's plain capture cannot establish which side has the keyboard.
+    const styled = capturePane(target, true);
+    if (styled.rateLimited) return { status: "rate_limited", reason: "tmux client budget exhausted before sidebar focus could be read" };
+    const main = styled.code === 0 ? codexMainPane(styled.stdout) : null;
+    if (main === null || main === styled.stdout) return { status: "unobservable", reason: CODEX_SIDEBAR_HOLD };
+    frame = Bun.stripANSI(main);
+  }
+  const lines = frame.split("\n");
   let start = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
     if (re.test(lines[i]!)) { start = i; break; }

@@ -80,5 +80,5 @@ Then stop. Their next message decides the next recommendation.
 
 A blocked step is information: open **Something's weird** for it, and escalate only what the
 person must decide. Every recommendation carries its cost, including "nothing but your attention".
-Curiosity about the whole kit gets `tap help` in one line, and the conversation returns to the one
-thing they need next.
+Curiosity about the whole kit gets one line: `/tap:walkthrough` is the tour, once this is set up.
+The conversation returns to the one thing they need next.

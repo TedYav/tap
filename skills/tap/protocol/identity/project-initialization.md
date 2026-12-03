@@ -50,3 +50,23 @@ permission modes remain untouched. Receipt grants include only successful or
 already-present trust; partial failures name successful paths too. Dry-run trust
 status is `would_trust` rather than claiming an applied grant.
 
+
+## Machine uninstall receipt
+
+Preview and removal name the project signpost, the `.tap/` ignore line, and
+observed native trust for indexed workspaces with manual undo instructions.
+Archive verifies the selected history roots before removing them. Delete
+acknowledges each removed root. Empty installer directories, shell and tmux config files, and
+folder-trust locks are eligible for removal only when the install manifest
+records their creation and the file or directory still matches. A missing
+creation record leaves paths outside the TAP index for manual cleanup. Inside
+the index, uninstall also prunes legacy directories vacated by the artifacts
+it removes. Unrelated directories stay.
+
+Preview gives native plugin inventory and runtime lock checks two seconds
+and reuses the observed inventory for each harness home. An unanswered check
+leaves its outcome unknown. Apply announces each check and waits up to two
+minutes per plugin inventory call and one minute for the runtime locks.
+Apply preserves a target it cannot verify and reads native state after
+mutation. The source clone or release files
+stay while an unresolved artifact or live session can still refer to them.

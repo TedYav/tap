@@ -1,4 +1,5 @@
 /** Prepare OpenCode 2 session state before its TUI opens; no shared service or prompt is started. */
+import { parseOpenCodeModel, unavailable } from "./opencode-model";
 import { Notices } from "./catalog-notices";
 import { requireOpenCode2 } from "./opencode-version";
 import { realpathSync } from "node:fs";
@@ -12,12 +13,7 @@ import { openCodeAPI, readOpenCodeService } from "../opencode-service";
 import { sameOpenCodeService, type OpenCodeService } from "../opencode-shared";
 
 const PREPARE_BUDGET_MS = 20_000;
-type Model = { providerID: string; id: string; variant?: string };
 const object = (value: unknown): value is Record<string, any> => !!value && typeof value === "object" && !Array.isArray(value);
-const unavailable = (detail: string): never => {
-  throw new LauncherError(detail, "opencode_model_unavailable", "choose a model and variant available in OpenCode, then retry", detail);
-};
-
 export async function prepareOpenCodeSession(record: SessionRecord, environment: NodeJS.ProcessEnv, signal?: AbortSignal, notices = new Notices()): Promise<string | null> {
   const requested = record.launch_tuning?.model ?? record.model ?? null;
   const effort = record.launch_tuning?.effort ?? null;
@@ -51,18 +47,8 @@ export async function prepareOpenCodeSession(record: SessionRecord, environment:
         return session.id;
       }
     }
-    let model: Model | undefined;
-    let variant = effort || undefined;
-    if (requested) {
-      const hash = requested.indexOf("#"), ref = hash < 0 ? requested : requested.slice(0, hash);
-      const inline = hash < 0 ? undefined : requested.slice(hash + 1);
-      if (hash >= 0 && (!inline || inline.includes("#"))) unavailable(`invalid OpenCode model variant in '${requested}'`);
-      if (inline && variant && inline !== variant) unavailable(`OpenCode model variant '${inline}' conflicts with --effort '${variant}'`);
-      variant ??= inline;
-      const slash = ref.indexOf("/");
-      if (slash <= 0 || slash === ref.length - 1) unavailable(`OpenCode model '${requested}' must be provider/model, optionally followed by #variant`);
-      model = { providerID: ref.slice(0, slash), id: ref.slice(slash + 1), ...(variant ? { variant } : {}) };
-    }
+    let model = requested ? parseOpenCodeModel(requested, effort) : undefined;
+    const variant = model?.variant ?? effort;
     if (model || variant) {
       const query = new URLSearchParams({ "location[directory]": directory }).toString();
       let candidate: any;

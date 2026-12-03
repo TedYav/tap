@@ -1,4 +1,5 @@
 import { fzfOwnedFiles } from "./fzf-tool";
+import { skillManifestPath } from "./skill-policy";
 // Ported from scripts/install_manifest.py (deleted in the same commit): record
 // the installer's actual TAP-owned artifacts, including partial installs. The
 // manifest is uninstall's authority, so this module reproduces the Python
@@ -29,6 +30,42 @@ import { atomicWrite, ensureAscii } from "./fsatomic";
 import { pyJsonString, pyReadUtf8, pyStrCompare } from "./spool-publication";
 
 export type ManifestEntry = { kind: string; path: string; [key: string]: unknown };
+
+/** Match the created path itself, including after a restore or a directory swap. */
+export function installPathIdentity(path: string): string | undefined {
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (stat && !stat.isSymbolicLink()) return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+
+/** A creation record is evidence for a later uninstall, never a precondition for
+ * the write it describes. A manifest that cannot be read or written supplies no
+ * ownership evidence for this path; uninstall's other rules still apply to it. */
+export function recordInstallPath(kind: string, path: string, identity: string, manifestPath = skillManifestPath(), repo = process.env.TAP_INSTALL_REPO): boolean {
+  try {
+    const manifest = readManifestRecord(manifestPath);
+    if (repo) manifest.repo ??= repo;
+    manifest.entries = manifest.entries.filter(entry => entry.kind !== kind || entry.path !== path);
+    manifest.entries.push({ kind, path, identity });
+    writeManifestAtomically(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+    return true;
+  } catch { return false; }
+}
+
+/** Only mkdir that succeeds here proves ownership. Existing parents can be shared. */
+export function mkdirInstallPath(path: string, manifestPath = skillManifestPath(), repo = process.env.TAP_INSTALL_REPO): void {
+  if (existsSync(path)) {
+    if (!statSync(path).isDirectory()) mkdirSync(path); // Preserve mkdir's path and EEXIST remedy.
+    return;
+  }
+  mkdirInstallPath(dirname(path), manifestPath, repo);
+  try { mkdirSync(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST" && statSync(path).isDirectory()) return;
+    throw error;
+  }
+  const identity = installPathIdentity(path);
+  if (identity) recordInstallPath("directory", path, identity, manifestPath, repo);
+}
 
 /** Python's `print(..., file=sys.stderr)` WARNING for one unprobeable path. */
 function surfaceWarning(path: string, error: unknown): void {
@@ -438,6 +475,16 @@ function shlexQuote(value: string): string {
 /** install_manifest.py's main(): one recording pass. Returns the process exit code. */
 export function recordManifest(argv: string[]): number {
   const manifestPath = process.env["TAP_INSTALL_MANIFEST"] || join(homedir(), ".tap/install-manifest.json");
+  // Before the manifest is read: the installer needs the directory even when
+  // the manifest is invalid, as it did when this was a plain mkdir -p.
+  if (argv[0] === "--mkdir-owned") {
+    if (argv.length !== 2 || !isAbsolute(argv[1]!)) {
+      process.stderr.write(`install: --mkdir-owned needs an absolute directory path (received ${JSON.stringify(argv[1] ?? "")})\n`);
+      return 1;
+    }
+    mkdirInstallPath(argv[1]!, manifestPath);
+    return 0;
+  }
   let manifest: Record<string, unknown>;
   try {
     manifest = readManifestRecord(manifestPath);

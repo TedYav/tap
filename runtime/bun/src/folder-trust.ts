@@ -1,10 +1,12 @@
 /** Native folder trust, including its normal project settings. No separate approval dialogs. */
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, openSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { atomicWrite } from "./fsatomic";
 import { readSecureBytes, table } from "./config-file";
 import { acquireNoFollowLock } from "./remind-lock";
+import { installPathIdentity, recordInstallPath } from "./install-manifest";
+import { skillManifestPath } from "./skill-policy";
 import { editTomlKey } from "./verbs/config";
 
 type Doc = Record<string, unknown>;
@@ -118,9 +120,21 @@ export function trustFolder(folder: string, targets: FolderTrustTarget[]): Folde
     try {
       const path = folderTrustPath(target);
       mkdirSync(dirname(path), { recursive: true });
-      const lock = acquireNoFollowLock(`${path}.tap-folder-trust.lock`, 2500);
+      const lockPath = `${path}.tap-folder-trust.lock`;
+      const manifest = skillManifestPath();
+      let created: string | undefined;
+      if (existsSync(manifest) && !lstatSync(lockPath, { throwIfNoEntry: false })) {
+        try {
+          const fd = openSync(lockPath, "wx", 0o600);
+          try { created = installPathIdentity(lockPath); } finally { closeSync(fd); }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        }
+      }
+      const lock = acquireNoFollowLock(lockPath, 2500);
       if (!lock) throw new Error("folder-trust update is busy; retry");
       try {
+        if (created && installPathIdentity(lockPath) === created) recordInstallPath("folder-trust-lock", realpathSync(lockPath), created, manifest);
         const { before, source, edited } = prepareFolderTrust(path, canonical, target.format);
         if (edited === source) return { harness: target.harness, status: "already_trusted" };
         // Native harnesses do not share TAP's lock: refuse observed concurrent edits.

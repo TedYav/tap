@@ -2,10 +2,11 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { ASK_HELP } from "../help";
-import { HARNESSES, configDirectory, isRegularFile } from "../launcher/catalog";
+import { HARNESSES, addParams, configDirectory, isRegularFile } from "../launcher/catalog";
 import { loadPresetCatalog, requirePreset, type ResolvedPreset } from "../launcher/catalog-listing";
 import { Notices } from "../launcher/catalog-notices";
 import { refuseJoinedArguments } from "../launcher/resolve-target";
+import { parseOpenCodeModel } from "../launcher/opencode-model";
 import { modelArgv } from "../launcher/tuning";
 import { LauncherError } from "../launcher/types";
 import { facadeSecureRead } from "../slices/preset-api";
@@ -105,7 +106,26 @@ function parse(argv: string[], env: NodeJS.ProcessEnv, notices: Notices): Parsed
   if (ephemeral && harness !== "claude" && harness !== "codex") return fail(`${harness} does not provide a verified no-persistence mode; --ephemeral started nothing`);
   if (path !== undefined && body !== undefined) return fail("-f and -m are alternatives; pass exactly one");
   if (path === undefined && body === undefined) return fail('-f <prompt.md> or -m "..." is required');
-  return { harness, path, body, model: resolved ? resolved.model : model, preset, ephemeral, extra: resolved?.harness_passthrough ?? [], env: resolved?.env ?? {} };
+  let selectedModel = resolved ? resolved.model : model;
+  let extra = resolved?.harness_passthrough ?? [];
+  const configuredVariant = resolved?.params.variant;
+  // Catalog arrays render as repeated flags; an empty list or false emits no flag.
+  const variants = Array.isArray(configuredVariant) ? configuredVariant
+    : configuredVariant === undefined || configuredVariant === false ? [] : [configuredVariant];
+  if (harness === "opencode" && (variants.length || selectedModel?.includes("#"))) {
+    const effort = variants[0];
+    if (variants.length > 1 || (effort !== undefined && (typeof effort !== "string" || !effort.trim() || effort.includes("#")))) {
+      return refuse(env, "opencode_model_unavailable", "invalid OpenCode variant", "supply a single non-empty variant name without '#'");
+    }
+    if (!selectedModel) return refuse(env, "opencode_model_unavailable", "an OpenCode variant needs a model", "select a provider/model for the variant");
+    const ref = parseOpenCodeModel(selectedModel, effort);
+    selectedModel = `${ref.providerID}/${ref.id}#${ref.variant}`;
+    if (resolved) {
+      const { model: _model, variant: _variant, ...other } = resolved.params;
+      extra = addParams([], other);
+    }
+  }
+  return { harness, path, body, model: selectedModel, preset, ephemeral, extra, env: resolved?.env ?? {} };
 }
 
 function readPrompt(path: string): string | number {
@@ -271,7 +291,10 @@ export async function cmdAsk(argv: string[], env: NodeJS.ProcessEnv = process.en
     const prompt = parsed.body ?? readPrompt(parsed.path!);
     if (typeof prompt === "number") return prompt;
     return await invoke(parsed, prompt, env, notices);
-  } catch (error) { return fail((error as Error).message); }
+  } catch (error) {
+    if (error instanceof LauncherError && error.errorClass) return refuse(env, error.errorClass, error.detail ?? error.message, error.action ?? "");
+    return fail((error as Error).message);
+  }
 }
 
 if (import.meta.main) process.exitCode = await cmdAsk(process.argv.slice(2));

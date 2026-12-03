@@ -1,3 +1,4 @@
+import { codexMainPane, CODEX_SIDEBAR_HOLD } from "./codex-sidebar";
 import { opencodeShellMode, OPENCODE_SHELL_MODE_REASON } from "./opencode-composer";
 import { approvalPrompt, codexHookTrust, CODEX_HOOK_TRUST_REASON } from "./agent-state";
 import { textHasPasteCollapse } from "./pane/geometry";
@@ -481,10 +482,12 @@ function classifyFamily(capture: string, harness: string, copyMode: boolean, pan
     return { kind: "ready" };
   }
   if (familyOf(harness).startsWith("codex")) {
-    const composer = readComposerFrame(capture, "codex");
+    const main = codexMainPane(capture);
+    if (main === null) return { kind: "no-band", reason: CODEX_SIDEBAR_HOLD };
+    const composer = readComposerFrame(main, "codex");
     if (composer === null) return { kind: "no-band", reason: "no recognized Codex composer" };
     if (composer) return { kind: "draft", text: composer };
-    const queued = codexQueuedRows(capture);
+    const queued = codexQueuedRows(main);
     if (queued.length) return { kind: "queued", text: queued.join("\n") };
     return { kind: "ready" };
   }

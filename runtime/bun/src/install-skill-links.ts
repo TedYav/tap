@@ -1,8 +1,8 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { readManifestRecord, writeManifestAtomically, type ManifestEntry } from "./install-manifest";
+import { mkdirInstallPath, readManifestRecord, writeManifestAtomically, type ManifestEntry } from "./install-manifest";
 import { probeHarness, SKILL_LABEL_KEYS, wiresHome } from "./install-harness-state";
 import { aliasBody, aliasDirectory, canonicalSkillName, CORE_SKILLS, OPTIONAL_SKILLS, LEGACY_SKILL_NAMES, flatSkillName, REPO_LOCAL_SKILLS, RETIRED_SKILLS, SKILL_HOMES, savedFullKit, skillManifestPath } from "./skill-policy";
 import { installSkillPlugin, skillPluginReady } from "./install-skill-plugin";
@@ -133,8 +133,6 @@ export function installSkillLinks(repo: string, label: string, home: string, ful
       log(`install: preserved ${label} skill root ${directory}`);
       return pluginFailure ?? { ok: true };
     }
-    const madeDirectory = mkdirSync(directory,{recursive:true});
-    if (madeDirectory) undo.push(() => rmSync(madeDirectory,{recursive:true,force:true}));
     const entryAt = (path:string,kind:string) => manifest.entries.find(e=>e.path===path && e.kind===kind);
     const record = (entry:ManifestEntry) => {
       // The manifest is restored only once this run is about to change it.
@@ -148,6 +146,12 @@ export function installSkillLinks(repo: string, label: string, home: string, ful
       manifest.repo ??= repo;
       writeNamed(manifestPath,JSON.stringify(manifest,null,2)+"\n");
     };
+    const makeDirectory = (path: string) => {
+      if (stat(path)?.isDirectory()) return;
+      mkdirInstallPath(path,manifestPath,repo);
+      manifest.entries = readManifestRecord(manifestPath).entries;
+    };
+    makeDirectory(directory);
     const unlink = (path:string,target:string) => { removeOwnedLink(path,target); undo.push(() => symlinkSync(target,path)); };
     const optional = OPTIONAL_SKILLS.map(flatSkillName), defaults = CORE_SKILLS.map(flatSkillName);
     const preserved = fullKit === undefined ? OPTIONAL_SKILLS.filter(name =>
@@ -184,8 +188,7 @@ export function installSkillLinks(repo: string, label: string, home: string, ful
           lines.push(`install: preserved edited or foreign alias ${name}: ${wrapper}`); continue;
         }
         current=target;
-        const madeAlias = mkdirSync(target,{recursive:true});
-        if (madeAlias) undo.push(() => rmSync(madeAlias,{recursive:true,force:true}));
+        makeDirectory(target);
         const prev = stat(wrapper) ? readFileSync(wrapper,"utf8") : undefined;
         if (prev!==bytes) {
           current=wrapper;

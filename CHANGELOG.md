@@ -3,6 +3,72 @@
 Release notes are curated when a release is prepared. A protocol bump adds the
 next `0.<protocol>.0` release heading in the same change.
 
+## 0.23.7 — 2026-12-02
+
+### Added
+
+- `/tap:walkthrough` is a guided tour for a person who has just set TAP up. It
+  gives a short map of what TAP does (messaging, more seats, role skills, seats
+  that manage their own context, supervision, and making TAP your own), then
+  goes where you point. It reads the installed help for its facts and offers
+  one live demonstration, stating what that costs before it runs.
+  - Only a person starts it; an agent does not load it by itself.
+  - It joins the default skills, so harnesses with flat skill names link it as
+    `tap-walkthrough`.
+
+### Changed
+
+- `tap uninstall` now says what it keeps. Both the preview and the removal
+  report what they keep and how to clean each item up:
+  - history roots, per the `--history` choice (delete confirms each root it
+    removed);
+  - per indexed project, the TAP block in `AGENTS.md` and the `.tap/` ignore
+    line;
+  - native folder trust in Claude Code, Codex, Antigravity and Cursor, with a
+    note that TAP cannot tell its grants from yours;
+  - the shared Bun cache, dependencies and optional plugins.
+
+  With `--history archive`, the removal also lists the archive it wrote. The
+  last line says whether the clone or release files can be deleted, and it
+  accounts for live sessions and artifacts TAP did not record.
+- Uninstall removes more of what TAP created: an empty shell startup file or
+  tmux config, empty installer directories, and folder-trust lock files, each
+  only when the install manifest recorded its creation and it still matches.
+  Installs made before this release have no such records, so those paths are
+  listed for manual cleanup. Directories under TAP's own index that the
+  removals empty are still pruned.
+- The uninstall preview finishes in seconds on a machine with many projects
+  (144 s to 4 s on the machine it was measured on). It runs each native
+  inventory command once per harness home. Each of those commands, and the
+  scan of TAP's runtime locks, gets its own 2 s; an unanswered check is
+  reported as unknown. The real run announces each check and waits up to
+  120 s per plugin inventory command and 60 s for the lock scan.
+- `tap uninstall --help` and the README's "Removing TAP completely" section
+  describe the receipt, written so a person's agent can follow it as a guided
+  clean-up.
+- `/tap:pair`: a driver that plans and reviews while its partner builds can
+  give the whole-diff approval. Three things must hold: it wrote none of the
+  diff, it is the reviewer the repository's rules ask for, and it reads the
+  whole diff once more at the final head. A partner that reviews in the
+  default direction is still not the approver.
+
+### Fixed
+
+- `tap ask` works with an OpenCode preset that sets its model variant as a
+  separate setting. OpenCode 2.1 takes the variant only inside the model
+  reference (`provider/model#variant`), and `tap ask` had passed a separately
+  set variant as its own flag, so those presets failed before starting. A
+  variant already written inside the model reference worked before and still
+  does. A variant that conflicts with the model reference is refused before
+  anything is started.
+- Mail reaches a Codex seat whose sidebar is open. TAP read the sidebar's
+  labels as a person's draft and held delivery; it now reads the main
+  conversation's column. Delivery still waits when the side chat or the
+  sidebar's chooser has focus, when TAP cannot read the main composer, and
+  for a person's draft as before.
+- The resume menu for a seat that stopped before its harness saved a
+  conversation ID opens without scanning the whole transcript store.
+
 ## 0.23.6 — 2026-11-24
 
 ### Added

@@ -139,8 +139,8 @@ requires `"replaceCandidate": true`. Shell integration cannot accompany candidat
 plugins are independent effects, so omit them during candidate review.
 
 Claude and Codex use the complete TAP plugin, with names such as `tap:lead` and
-`tap:config-wizard`. Other hosts start with seven skills: `tap`, `tap-in`, `tap-send`,
-`tap-escalate`, `tap-config-wizard`, `tap-help`, and `tap-extend`. For those flat skill catalogs,
+`tap:config-wizard`. Other hosts start with eight skills: `tap`, `tap-in`, `tap-send`,
+`tap-escalate`, `tap-config-wizard`, `tap-help`, `tap-extend`, and `tap-walkthrough`. For those flat skill catalogs,
 `"fullKit": true` with `"write": "apply"` adds the remaining prefixed skills.
 `"fullKit": false` removes only unchanged TAP-owned optional links and wrappers;
 foreign links, user directories and edited wrappers survive. Omission leaves

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { applyEffort, historyPaths, installSourceAdvice, removeEntry, serializeToml, setupMachine, uninstallMachine } from "../src/verbs/machine";
+import { applyEffort, historyPaths, installSourceAdvice, inspectRuntimeLocks, removeEntry, serializeToml, setupMachine, uninstallMachine } from "../src/verbs/machine";
 import { archiveHistory, writeTarGz } from "../src/install-history";
 import { fakePluginClis } from "./support/native-plugins";
 import { stubHarnessCommands } from "./support/harness-stubs";
@@ -287,9 +287,12 @@ mode:0o755});
  const removed=manifest.entries.find((e:any)=>e.kind==="symlink"&&e.path.endsWith("/bin/tap"));
  expect(removed).toBeDefined();
  manifest.entries=manifest.entries.filter((e:any)=>e!==removed);writeFileSync(path,JSON.stringify(manifest));
+ const preview=await captured(()=>uninstallMachine(noPrompt,{dryRun:true}));
+ expect(preview.lines.at(-1)).toContain("Keep TAP's clone");
  const output:string[]=[];const log=console.log;console.log=(...v)=>output.push(v.join(" "));
  try{expect(await uninstallMachine(answers(["y","keep"]))).toBe(0);}finally{console.log=log;}
  expect(output.join("\n")).toContain(`Unrecorded TAP artifact (preserved): ${removed.path}`);
+ expect(output.at(-1)).toContain("Keep TAP's clone");
  expect(existsSync(removed.path)).toBe(true);
  expect(JSON.parse(readFileSync(settings,"utf8"))).toEqual({personal:true});
  // The round trip touched the clone's guard, never the checkout running the
@@ -939,7 +942,8 @@ test("a preserved artifact's rerun advice names the clone's executable, which su
  writeFileSync(join(process.env.TAP_INDEX_HOME!,"install-manifest.json"),JSON.stringify({version:1,repo,entries:[{kind:"file",path:edited,sha256:"none"}]}));
  const run=await captured(()=>uninstallMachine(noPrompt,{yes:true,history:"archive"}));
  expect(run.result).toBe(2);
- expect(run.lines.at(-1)).toEndWith(`rerun '${repo}/bin/tap' uninstall`);
+ expect(run.lines.some(line=>line.endsWith(`rerun '${repo}/bin/tap' uninstall`))).toBe(true);
+ expect(run.lines.at(-1)).toContain("Keep TAP's clone");
  expect(readFileSync(edited,"utf8")).toBe("user edit");
 });
 // tap-ad0hh: Claude's `marketplace remove --scope user` consumes the user-scope declaration and refuses
@@ -1206,3 +1210,144 @@ test("uninstall keeps a lock directory some process still holds",async()=>{
   expect(run.lines.some(line=>line.startsWith(`preserved runtime locks: ${locks}`))).toBe(true);
  } finally { holder.kill(); await holder.exited; }
 },60000);
+
+test("uninstall removes its own empty shell startup file and reports kept project edits", async () => {
+ const {root,rc}=await freshZshBlock();
+ const project=join(root,"project");
+ mkdirSync(join(project,".tap"),{recursive:true});
+ writeFileSync(join(project,".gitignore"),".tap/\n");
+ writeFileSync(join(project,"AGENTS.md"),"<!-- TAP:BEGIN -->\nTAP instructions\n<!-- TAP:END -->\n");
+ writeFileSync(join(process.env.TAP_INDEX_HOME!,"global-registry.json"),JSON.stringify({schema:"0.20",teams:{project:{root:project}}}));
+ const dry=await captured(()=>uninstallMachine(noPrompt,{dryRun:true,history:"delete"}));
+ expect(existsSync(rc)).toBe(true);
+ const real=await captured(()=>uninstallMachine(noPrompt,{yes:true,history:"delete"}));
+ expect(real.result).toBe(0);
+ expect(existsSync(rc)).toBe(false);
+ for(const output of [dry.lines,real.lines]){
+   expect(output.join("\n")).toContain(join(project,"AGENTS.md"));
+   expect(output.join("\n")).toContain(join(project,".gitignore"));
+   expect(output.at(-1)).toContain("safe to delete");
+ }
+ expect(real.lines.join("\n")).toContain("Deleted history:");
+});
+
+test("install, init and uninstall round trip keeps scoped project trust and cleans owned residue", async () => {
+ const root=fixture();
+ codexHomes(root);
+ const home=process.env.HOME!;
+ process.env.CODEX_HOME=process.env.TAP_CODEX_HOME!;
+ process.env.CLAUDE_CONFIG_DIR=process.env.TAP_CLAUDE_HOME!;
+ process.env.TAP_SETUP_OPEN_GUIDE="0";
+ process.env.TAP_INSTALL_BIN=join(root,"fresh","bin");
+ process.env.PATH=process.env.TAP_INSTALL_BIN+":"+process.env.PATH;
+ const tap=join(repo,"bin/tap"), rc=join(home,".zshrc"), tmux=join(home,".tmux.conf");
+ expect(runInstall().exitCode).toBe(0);
+ expect(await setupMachine(async q=>q.includes("keep it simple")?"skip":"",["codex"])).toBe(0);
+ const project=join(root,"project");
+ mkdirSync(project);
+ const command=(argv:string[])=>Bun.spawnSync(argv,{cwd:project,env:process.env,stdin:"ignore",stdout:"pipe",stderr:"pipe"});
+ expect(command(["git","init","--quiet"]).exitCode).toBe(0);
+ for(const args of [["keybinding","install","--tap",join(process.env.TAP_INSTALL_BIN,"tap")],["tmux-defaults","install"],["init","--yes"]]){
+   const result=command([tap,...args]);
+   expect(result.exitCode,result.stderr.toString()).toBe(0);
+ }
+ const lock=join(process.env.CODEX_HOME!,"config.toml.tap-folder-trust.lock");
+ expect(existsSync(lock)).toBe(true);
+ // A created directory with unrelated content stays, even under delete.
+ const unowned=join(process.env.TAP_OPENCODE_HOME!,"plugins","foreign.txt");
+ writeFileSync(unowned,"keep me");
+ const before=treeState(root);
+ const dry=await captured(()=>uninstallMachine(noPrompt,{dryRun:true,history:"delete"}));
+ expect(dry.result).toBe(0);
+ expect(treeState(root)).toBe(before);
+ const real=await captured(()=>uninstallMachine(noPrompt,{yes:true,history:"delete"}));
+ expect(real.result).toBe(0);
+ for(const file of [rc,tmux,lock,join(root,"fresh"),join(project,".tap"),process.env.TAP_INDEX_HOME!])expect(existsSync(file),file).toBe(false);
+ expect(readFileSync(unowned,"utf8")).toBe("keep me");
+ const kept=(lines:string[])=>lines.find(l=>l.startsWith("Kept items:")||l.startsWith("Would keep items:"))?.replace(/^Would keep/,"Kept");
+ expect(kept(real.lines)).toBe(kept(dry.lines));
+ for(const setting of ["Folder-trust settings below may have been added by you or by TAP","hasTrustDialogAccepted","trust_level","trustedWorkspaces",".workspace-trusted",join(project,"AGENTS.md"),join(project,".gitignore")]){
+   expect(kept(real.lines)).toContain(setting);
+ }
+ expect(real.lines.join("\n")).toContain("Deleted history:");
+},60_000);
+
+test("uninstall prunes vacated index directories and keeps unrelated or unrecorded directories outside them", async () => {
+ const root=fixture();
+ const index=process.env.TAP_INDEX_HOME!;
+ const legacy=join(index,"legacy"), child=join(legacy,"child"), unrelated=join(index,"unrelated");
+ const outside=join(root,"legacy-bin");
+ const changed=join(index,"replaced");
+ const targets={...Object.fromEntries(["CLAUDE","CODEX","CURSOR","OPENCODE","GEMINI","HERMES","CURSOR_AGENT","AGENTS"]
+   .map(name=>[`${name}_HOME`,join(root,name)])),BIN_DIR:outside,INDEX_HOME:index};
+ mkdirSync(child,{recursive:true});
+ mkdirSync(join(legacy,"stale-alias")); // An empty wrapper left by an older install.
+ mkdirSync(unrelated);mkdirSync(outside);mkdirSync(changed);
+ const files=[join(child,"owned"),join(outside,"tap"),join(changed,"owned")];
+ for(const file of files)writeFileSync(file,"TAP");
+ const sha256=new Bun.CryptoHasher("sha256").update("TAP").digest("hex");
+ writeFileSync(join(index,"install-manifest.json"),JSON.stringify({
+   version:1,repo,targets,
+   entries:[...files.map(path=>({kind:"file",path,sha256})),{kind:"directory",path:changed,identity:"replaced"}],
+ }));
+ const dry=await captured(()=>uninstallMachine(noPrompt,{dryRun:true}));
+ expect(existsSync(child)).toBe(true);
+ const real=await captured(()=>uninstallMachine(noPrompt,{yes:true}));
+ expect(dry.lines).toContain(`would remove emptied directory: ${legacy}`);
+ expect(real.lines).toContain(`removed emptied directory: ${legacy}`);
+ for(const output of [dry.lines,real.lines])expect(output.join("\n")).toContain(`rmdir '${outside}'`);
+ expect(existsSync(legacy)).toBe(false);
+ expect(existsSync(unrelated)).toBe(true);
+ expect(existsSync(outside)).toBe(true);
+ expect(existsSync(changed)).toBe(true);
+});
+
+
+test("preview leaves an unanswered lock scan unknown and apply retries with a longer budget", async () => {
+ fixture();
+ const locks=join(process.env.TAP_INDEX_HOME!,"locks");
+ mkdirSync(locks);
+ writeFileSync(join(locks,"idle.lock"),"");
+ const gone=new Set<string>();
+ const dry=await captured(async()=>inspectRuntimeLocks(gone,false,(path, timeout)=>{
+   expect(path).toBe(locks);
+   expect(timeout).toBe(2_000);
+   return "unverified";
+ }));
+ expect(dry.result).toBe("unverified");
+ expect(dry.lines.join("\n")).toContain("could not be verified");
+ expect(dry.lines.join("\n")).not.toContain("preserve");
+ expect(existsSync(locks)).toBe(true);
+ expect(gone.size).toBe(0);
+ const real=await captured(async()=>inspectRuntimeLocks(gone,true,(path, timeout)=>{
+   expect(path).toBe(locks);
+   expect(timeout).toBe(60_000);
+   return "clear";
+ }));
+ expect(real.result).toBe("clear");
+ expect(real.lines[0]).toContain("Checking runtime locks");
+ expect(gone.has(locks)).toBe(true);
+ expect(existsSync(locks)).toBe(false);
+});
+
+test("an unknown preview lock scan makes history deletion conditional", async () => {
+ const root=fixture();
+ const index=process.env.TAP_INDEX_HOME!, locks=join(index,"locks");
+ mkdirSync(locks);
+ const bin=join(root,"bin");
+ mkdirSync(bin);
+ writeFileSync(join(bin,"lsof"),'#!/bin/sh\nexit "${TAP_FIXTURE_LOCK_RESULT:-2}"\n',{mode:0o755});
+ process.env.PATH=bin+":"+process.env.PATH;
+ writeFileSync(join(index,"install-manifest.json"),JSON.stringify({version:1,repo,entries:[],historyPending:true}));
+ const dry=await captured(()=>uninstallMachine(noPrompt,{dryRun:true,history:"delete"}));
+ expect(dry.result).toBe(0);
+ expect(dry.lines.join("\n")).toContain("History removal depends on the checks that uninstall will retry.");
+ expect(dry.lines.join("\n")).not.toContain("would preserve runtime locks");
+ expect(dry.lines.at(-1)).toContain("until uninstall verifies the checks above");
+ expect(existsSync(locks)).toBe(true);
+ process.env.TAP_FIXTURE_LOCK_RESULT="1";
+ const real=await captured(()=>uninstallMachine(noPrompt,{yes:true,history:"delete"}));
+ expect(real.result).toBe(0);
+ expect(real.lines).toContain(`Deleted history: ${index}`);
+ expect(existsSync(index)).toBe(false);
+});

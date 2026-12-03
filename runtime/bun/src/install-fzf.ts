@@ -2,6 +2,7 @@ import { lstatSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSy
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { mkdirInstallPath } from "./install-manifest";
 import { fileMatches, fzfNotices, fzfTool, FZF_VERSION, sha256 } from "./fzf-tool";
 
 const REPO = resolve(import.meta.dir, "../../..");
@@ -75,7 +76,9 @@ export async function installFzf(options: InstallFzfOptions = {}): Promise<strin
   if (fileMatches(tool.cache, tool.sha256)) archive = readFileSync(tool.cache);
   else archive = await (options.download || download)(`https://github.com/junegunn/fzf/releases/download/v${FZF_VERSION}/${tool.archive}`);
   if (sha256(archive) !== tool.sha256) throw new Error(`fzf archive checksum mismatch for ${tool.archive}; nothing installed`);
-  mkdirSync(tool.directory, { recursive: true });
+  const manifest = (options.env ?? process.env).TAP_INSTALL_MANIFEST;
+  if (manifest) mkdirInstallPath(tool.directory, manifest, options.repo || REPO);
+  else mkdirSync(tool.directory, { recursive: true });
   if (!fileMatches(tool.cache, tool.sha256)) publish(tool.cache, archive, 0o644);
   const extracted = spawnSync("tar", ["-xOzf", tool.cache, "fzf"], { maxBuffer: 16 * 1024 * 1024 });
   if (extracted.status !== 0 || sha256(extracted.stdout) !== tool.binarySha256) throw new Error("fzf executable extraction or checksum failed; prior executable preserved");

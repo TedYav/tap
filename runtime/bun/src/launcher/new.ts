@@ -387,7 +387,7 @@ async function ensureLadder(args: Resolved, deps: LaunchDeps, inputs: LadderInpu
   };
   let classification = "absent", aliveElsewhere: string | null = null, entryDead = false;
   let resumable: boolean | undefined;
-  const recordResumable = () => resumable ??= existingRecord !== null && recordHasResumeArtifact(existingRecord);
+  const recordResumable = () => resumable ??= !!existingRecord?.harness_session_id && recordHasResumeArtifact(existingRecord);
   const reviveTier = () => collisionReviveTier(incumbentHarness, existingRecord?.harness_session_id ?? null, recordResumable(),
     inputs.live, classification);
   const entryAddress = () => String(existingEntry?.pane || existingEntry?.pane_id || "no pane on record");

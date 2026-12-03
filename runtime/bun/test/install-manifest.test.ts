@@ -7,7 +7,7 @@
 
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { hookBlock, MANIFEST_HOOK_EXPECTATIONS, pyRealpath, tomlBaselines } from "../src/install-manifest";
@@ -298,4 +298,28 @@ test("a release artifact's expectations name the guard's .sh door and shims that
   const plain = MANIFEST_HOOK_EXPECTATIONS(join(checkout, "hooks"));
   expect(plain.claudeSettings.PreToolUse).toEqual([`${checkout}/hooks/tap-shell-body-guard.ts`]);
   expect(plain.opencodePlugins.find(p => p.name === "tap-shell-body-guard")!.bytes!(checkout)).toBe(`#!/usr/bin/env bash\nc="${checkout}/runtime/bun/tap-bunfig.toml"; [ -f "$c" ] || c=/dev/null\nexec bun --config="$c" --no-env-file "${checkout}/hooks/tap-shell-body-guard.ts" "$@"\n`);
+});
+
+test("--mkdir-owned still makes the directory when the manifest is invalid, and leaves the manifest alone", () => {
+  const root = mkdtempSync(join(tmpdir(), "tap-mkdir-owned-"));
+  const manifest = join(root, "install-manifest.json"), made = join(root, "a", "b");
+  writeFileSync(manifest, "{broken");
+  const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/install-manifest.ts"), "--mkdir-owned", made], {
+    cwd: root, env: { ...process.env, TAP_INSTALL_MANIFEST: manifest }, stdin: "ignore",
+  });
+  expect({ rc: run.exitCode, err: run.stderr.toString() }).toEqual({ rc: 0, err: "" });
+  expect(statSync(made).isDirectory()).toBe(true);
+  expect(readFileSync(manifest, "utf8")).toBe("{broken");
+});
+
+test("--mkdir-owned refuses a relative directory with a diagnostic", () => {
+  const root = mkdtempSync(join(tmpdir(), "tap-mkdir-owned-"));
+  const manifest = join(root, "install-manifest.json");
+  const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/install-manifest.ts"), "--mkdir-owned", "relative"], {
+    cwd: root, env: { ...process.env, TAP_INSTALL_MANIFEST: manifest }, stdin: "ignore",
+  });
+  expect(run.exitCode).toBe(1);
+  expect(run.stderr.toString()).toContain('--mkdir-owned needs an absolute directory path (received "relative")');
+  expect(existsSync(join(root, "relative"))).toBe(false);
+  expect(existsSync(manifest)).toBe(false);
 });

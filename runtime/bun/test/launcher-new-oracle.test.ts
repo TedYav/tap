@@ -848,6 +848,17 @@ for (const reason of RETRY_REASONS) {
   });
 }
 
+test("a stopped Codex seat without a native ID offers the picker without scanning conversations", () => {
+  enroll({ scout: { ...retained("pane_gone", stoppedRow), harness: "codex", harness_session_id: null } });
+  try {
+    const out = observedMenu(["q"], ["codex", "scout"]);
+    expect(out.status).toBe(2);
+    const [menu] = out.menus;
+    expect(menu.options.find((option: string[]) => option[0] === "r")?.[2]).toBe("No usable ID; open the native picker");
+    expect(menu.events).not.toContain("native-store");
+  } finally { enroll(); }
+});
+
 test("scripted: a retained row's tier still reads its stored chat's truth", () => {
   enroll({ scout: { ...retained("repair_failed", stoppedRow), transcript_path: join(root, "lost.jsonl") } });
   try { expect(menuGloss(scripted(["q"], ["claude", "scout"]), "r")).toBe("No usable ID; open the native picker"); }

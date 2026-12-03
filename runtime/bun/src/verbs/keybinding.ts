@@ -10,6 +10,9 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync, accessSync, constants, rmSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { installPathIdentity, readManifestRecord, recordInstallPath, type ManifestEntry } from "../install-manifest";
+import { skillManifestPath } from "../skill-policy";
+import { tapRoot } from "../scripts-dir";
 import { TapError } from "../context";
 import { atomicWrite, ensureAscii } from "../fsatomic";
 import { displayText } from "../fzf";
@@ -201,6 +204,32 @@ export function writeFileAtomic(path: string, text: string): void {
   atomicWrite(target, text, mode);
 }
 
+/** Project or apply a source-line edit. Only a file still identified as ours
+ * can disappear. Both uninstall steps share the projected tmux.conf bytes. */
+export function editTmuxUserConfig(path: string, text: string, dry = false, projection?: Map<string, string>): boolean {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  const identity = stat?.isFile() && stat.nlink === 1 ? installPathIdentity(path) : undefined;
+  // An unreadable manifest proves no ownership: the edit proceeds and nothing is deleted.
+  let recorded: ManifestEntry | undefined;
+  try { recorded = readManifestRecord(skillManifestPath()).entries.find(entry => entry.kind === "tmux-user-config" && entry.path === path); }
+  catch { recorded = undefined; }
+  const owned = !!identity && recorded?.identity === identity;
+  const remove = !!projection && owned && text.length === 0;
+  projection?.set(path, text);
+  if (dry) return remove;
+  if (remove) {
+    if (installPathIdentity(path) !== identity) throw new Error(`tmux config changed during uninstall: ${path}`);
+    rmSync(path);
+  } else {
+    writeFileAtomic(path, text);
+    if (!stat || owned) {
+      const written = installPathIdentity(path);
+      if (written) recordInstallPath("tmux-user-config", path, written, skillManifestPath(), tapRoot());
+    }
+  }
+  return remove;
+}
+
 /**
  * null means the file is absent. A file that exists but cannot be read (mode 000, a directory, a dangling
  * symlink) is neither empty nor absent: a writer must refuse, because replacing it would destroy it.
@@ -274,7 +303,7 @@ function emit(json: boolean, fields: Record<string, unknown>, human: string): vo
   process.stdout.write(json ? `${ensureAscii(JSON.stringify({ ok: true, ...fields }))}\n` : `${human}\n`);
 }
 
-export interface Removal { unlocated: string[]; dry_run: boolean; removed_source_line: boolean; removed_tap_conf: boolean; live_unbound: boolean; live_unbind_skipped: boolean; kept_edited_conf: boolean; old_confs: string[]; user_conf: string; tap_conf: string }
+export interface Removal { deletedUserConfigs: string[]; unlocated: string[]; dry_run: boolean; removed_source_line: boolean; removed_tap_conf: boolean; live_unbound: boolean; live_unbind_skipped: boolean; kept_edited_conf: boolean; old_confs: string[]; user_conf: string; tap_conf: string }
 /**
  * Removes exactly what TAP installed: every marked source line, each unedited conf they name (the current
  * one and any left by an earlier XDG root), and each live binding while it still runs TAP's exact command.
@@ -283,9 +312,9 @@ export interface Removal { unlocated: string[]; dry_run: boolean; removed_source
  * unbound too. `requireLive` refuses, before changing anything, when tmux cannot be read or such a binding exists:
  * deleting TAP would leave the key broken with nothing left to retry from.
  */
-export function removeKeybinding(dry: boolean, env = process.env, requireLive = false): Removal {
+export function removeKeybinding(dry: boolean, env = process.env, requireLive = false, projection?: Map<string, string>): Removal {
   const st = status(env);
-  const users = userConfPaths(env).map(path => ({ path, text: readIf(path, true) })).filter((u): u is { path: string; text: string } => u.text !== null);
+  const users = userConfPaths(env).map(path => ({ path, text: projection?.get(path) ?? readIf(path, true) })).filter((u): u is { path: string; text: string } => u.text !== null);
   const confs = [...new Set([st.tap_conf, ...users.flatMap(u => markedConfs(u.text))])];
   const found = confs.map(path => { const text = readIf(path, true); return { path, text, named: text ? current(text) : null, owned: ownedConf(text) }; });
   const named = found.filter(f => f.named);
@@ -313,16 +342,17 @@ export function removeKeybinding(dry: boolean, env = process.env, requireLive = 
   for (const key of unlocated) if (!unbound.has(key)) { unbind(key); unbound.add(key); }
   const mine = new Set(confs.map(sourceLine));
   let removedLine = false;
+  const deletedUserConfigs: string[] = [];
   for (const u of users) {
     const lines = u.text.split("\n"), kept = lines.filter(l => !mine.has(l));
     if (kept.length === lines.length) continue;
     removedLine = true;
-    if (!dry) writeFileAtomic(u.path, kept.join("\n"));
+    if (editTmuxUserConfig(u.path, kept.join("\n"), dry, projection)) deletedUserConfigs.push(u.path);
   }
   const owned = found.filter(f => f.owned);
   // A file edited since it was read is the user's now: re-check immediately before deleting.
   if (!dry) for (const f of owned) if (ownedConf(readIf(f.path)) !== null) rmSync(f.path);
-  return { unlocated, dry_run: dry, removed_source_line: removedLine, removed_tap_conf: owned.some(f => f.path === st.tap_conf), live_unbound: unbound.size > 0,
+  return { deletedUserConfigs, unlocated, dry_run: dry, removed_source_line: removedLine, removed_tap_conf: owned.some(f => f.path === st.tap_conf), live_unbound: unbound.size > 0,
     live_unbind_skipped: live.server === "unobservable" && named.length > 0, kept_edited_conf: found.some(f => f.text !== null && !f.owned),
     old_confs: owned.map(f => f.path).filter(p => p !== st.tap_conf), user_conf: st.user_conf, tap_conf: st.tap_conf };
 }
@@ -334,13 +364,14 @@ const describeRemoval = (r: Removal): string => `${r.dry_run ? "would remove" : 
   (r.live_unbind_skipped ? "; could not read the running tmux server, so a live binding stays until restart (tmux unbind-key -T prefix <key>)" : "");
 
 /** For `tap uninstall`: the same ownership-aware removal, reported as plan lines; empty when nothing of TAP's is installed. */
-export function uninstallKeybinding(apply: boolean, env = process.env): { lines: string[]; preserved: boolean } {
+export function uninstallKeybinding(apply: boolean, env = process.env, projection?: Map<string, string>): { lines: string[]; preserved: boolean; deletedUserConfigs?: string[] } {
   const st = status(env);
   // Removing the files while a live binding cannot be ruled out would strand it with no record to retry from.
   try {
-    const r = removeKeybinding(!apply, env, true);   // a preview refuses exactly where the real run would
+    const r = removeKeybinding(!apply, env, true, projection);   // a preview refuses exactly where the real run would
     const nothing = !st.tap_conf_present && !st.source_line_present && !st.stale_installs.length && !r.unlocated.length;
-    return { lines: nothing ? [] : [describeRemoval(r)], preserved: false };
+    return { lines: nothing ? [] : [describeRemoval(r), ...r.deletedUserConfigs.map(path =>
+      `${apply ? "removed" : "would remove"} empty tmux config TAP created: ${path}`)], preserved: false, deletedUserConfigs: r.deletedUserConfigs };
   }
   catch (error) { return { lines: [`preserved tmux lookup key: ${(error as Error).message}; next: ${error instanceof TapError ? error.action : "tap keybinding remove"}`], preserved: true }; }
 }
@@ -379,7 +410,8 @@ export function cmdKeybinding(argv: string[]): number {
   }
   if (sub === "remove") {
     const r = removeKeybinding(dry, env);
-    emit(json, { ...r }, describeRemoval(r));
+    const { deletedUserConfigs: _internal, ...fields } = r;
+    emit(json, fields, describeRemoval(r));
     return 0;
   }
 
@@ -428,7 +460,7 @@ export function cmdKeybinding(argv: string[]): number {
       let wroteConf = false;
       try {
         writeFileAtomic(st.tap_conf, conf); wroteConf = true;
-        if (!hasLine) writeFileAtomic(st.user_conf, `${userText}${userText && !userText.endsWith("\n") ? "\n" : ""}${line}\n`);
+        if (!hasLine) editTmuxUserConfig(st.user_conf, `${userText}${userText && !userText.endsWith("\n") ? "\n" : ""}${line}\n`);
       } catch (error) {
         throw new TapError(1, "config_write_failed", "fix the permissions or free space, then rerun tap keybinding install",
           `${displayText((error as Error).message)}; ${wroteConf ? `${st.tap_conf} was written but ${st.user_conf} was not, so tmux will not load it` : "nothing was written"}`);

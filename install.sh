@@ -1251,6 +1251,10 @@ tap_install_record() {
   return 0
 }
 
+tap_install_mkdir() {
+  tap_bun "$REPO/runtime/bun/src/install-manifest.ts" --mkdir-owned "$1"
+}
+
 # --- Machine ingest contract -------------------------------------------------
 # The repository copy is canonical. Link it so contract fixes land everywhere
 # after one primary-checkout install, while preserving a user-owned regular
@@ -1267,7 +1271,7 @@ trap 'exit 143' TERM
 tap_bun "$REPO/runtime/bun/src/install-fzf.ts"
 tap_install_record --init
 tap_install_record
-mkdir -p "$INGEST_DIR"
+tap_install_mkdir "$INGEST_DIR"
 if [ -e "$INGEST_CONTRACT_TARGET" ] && [ ! -L "$INGEST_CONTRACT_TARGET" ]; then
   echo "install: skipped ingest contract — $INGEST_CONTRACT_TARGET exists and is not a symlink (refusing to replace)" >&2
 else
@@ -1342,7 +1346,7 @@ link_user_skills() {
   fi
 }
 
-mkdir -p "$BIN_DIR"
+tap_install_mkdir "$BIN_DIR"
 if [ -e "$BIN_DIR/tap" ] && [ ! -L "$BIN_DIR/tap" ]; then
   echo "install: refusing to replace user-owned $BIN_DIR/tap; next: choose TAP_INSTALL_BIN or move that file" >&2
   exit 1
@@ -1352,7 +1356,7 @@ if [ -z "${TAP_INSTALL_BIN:-}" ]; then tap_install_record --migrate-bin; fi
 echo "install: linked $BIN_DIR/tap -> $REPO/bin/tap"
 
 # Zsh discovers the owned adapter when this directory is added to fpath.
-mkdir -p "$COMPLETION_DIR"
+tap_install_mkdir "$COMPLETION_DIR"
 if [ -e "$COMPLETION_DIR/_tap" ] || [ -L "$COMPLETION_DIR/_tap" ]; then
   completion_target="$(readlink "$COMPLETION_DIR/_tap" 2>/dev/null || true)"
   if [ "$completion_target" = "$REPO/completions/_tap" ]; then
@@ -1481,7 +1485,7 @@ tap_install_opencode_plugins() {
     tap-shell-body-guard tap-opencode-session-id tap-resolve-session-root tap-session-context tap)
   OPENCODE_FAIL_TARGET="$plugins"
   OPENCODE_REMEDY="fix the error above (permissions or free space under $plugins) and rerun ./install.sh"
-  mkdir -p "$plugins" || return 1
+  tap_install_mkdir "$plugins" || return 1
   stage="$(mktemp -d "$plugins/.tap-stage.XXXXXX")" || return 1
   tap_install_opencode_stage "$stage" || { rm -rf "${stage:?}"; return 1; }
   # A directory squatting on a plugin name would swallow the rename (mv moves a
@@ -1590,7 +1594,7 @@ link_user_skills OpenCode "$OPENCODE_HOME"
 # we deliberately do NOT use it — one install mechanism, symmetric with every harness.
 link_user_skills Antigravity "$GEMINI_HOME"
 if [ "${TAP_INSTALL_HOOK:-1}" = 1 ] && tap_install_harness_wired gemini; then
-  mkdir -p "$GEMINI_HOME/config"
+  tap_install_mkdir "$GEMINI_HOME/config"
   tap_bun "$REPO/runtime/bun/src/install-hooks.ts" gemini "$GEMINI_HOME/config/hooks.json" "$TAP_SHELL_BODY_GUARD"
   tap_bun "$REPO/runtime/bun/src/install-hooks.ts" agy-identity "$GEMINI_HOME/config/hooks.json" "$REPO/hooks/tap-agy-identity.sh"
 fi

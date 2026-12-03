@@ -155,15 +155,25 @@ Load-bearing is decidable — everything with a script, plus every number the su
   question; a *new* blocker arriving at the cap stops for replanning instead, because it is a
   convergence problem and not a disagreement anyone is having.
 
-## What the pair's reviewer is not
+## The whole-diff approval
 
-**Not the approver.** By the end it carries every unit's context, which makes it the best-informed
-seat and not an independent one. A driver that planned and reviewed every unit is less independent
-still. The whole-diff gate goes to a seat that authored and reviewed none of it, at the exact head,
-through the repo's PR ladder.
+**A partner that reviews is not the approver.** By the end it carries every unit's context, which
+makes it the best-informed seat and not an independent one. When the driver builds, the whole-diff
+gate goes to a seat that authored and reviewed none of it, at the exact head, through the repo's PR
+ladder.
 
-**At end of plan, re-aim it at the seams.** Every unit has been reviewed; the interfaces between them
-have not. That pass is the reviewer's last job, and it is not an approval.
+**A driver that reviews can be.** It planned the work and answers for the result, so its approval
+counts as the whole-diff approval when all three hold:
+
+- It wrote none of the diff. If it took the pen, even for one fix, the gate goes to another seat.
+- It is the reviewer the repository's rules ask for, such as a different model family from the
+  builder. Where those rules ask for more, they win.
+- It reads the whole diff once more at the final head, after the last fix. Adding up its unit
+  verdicts is not that read.
+
+**At end of plan, re-aim the reviewer at the seams.** Every unit has been reviewed; the interfaces
+between them have not. That pass is the reviewer's last job. For a driver that reviews it is part of
+the whole-diff read; for a partner it is not an approval.
 
 ## Composition
 

@@ -35,7 +35,7 @@ export const BUN_FLOOR = "1.4.0";
 /** The sidecar's sources, relative to runtime/bun/src: the entries' whole import closure. */
 export const SIDECAR_SOURCES: readonly string[] = [
   "agent-state.ts", "agy-survey.ts", "approval-timeout-policy.ts", "approval-timeout-real.ts", "approval-timeout.ts", "be-bun-scrub.ts", "bus-archive-index.ts", "bus-maintenance-trigger.ts", "bus.ts", "bushome.ts", "clear-command.ts",
-  "clear-fence.ts", "codex-update.ts", "config-error.ts", "config-file.ts", "context-census.ts", "context.ts", "courier-argv.ts",
+  "clear-fence.ts", "codex-sidebar.ts", "codex-update.ts", "config-error.ts", "config-file.ts", "context-census.ts", "context.ts", "courier-argv.ts",
   "courier-contract.ts", "courier.ts", "debug-capture.ts", "deliver.ts", "delivery-attempt.ts",
   "delivery-clock.ts", "delivery-custody.ts", "delivery-permissions.ts", "digest-index.ts", "digest-items.ts",
   "digest-window.ts", "envelope.ts", "events.ts", "existing-sentinel.ts", "feedback-card-dismiss.ts", "forwarding.ts", "fsatomic.ts",
