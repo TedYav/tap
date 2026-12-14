@@ -309,7 +309,7 @@ function pinnedOracle() {
   if (oracleRoot) return oracleRoot;
   const archive = resolve(import.meta.dir, "support/shared-launch/precut-source.tar.gz");
   const hash = new Bun.CryptoHasher("sha256").update(readFileSync(archive)).digest("hex");
-  expect(hash).toBe("ea55dd6da9be1b81850a5718885c8959a20ff9b8b8b997ad4d75478826499214");
+  expect(hash).toBe("e7630a476ac7ea4de142783ca3ee9673f7f52822490162ccce423b2344806e34");
   oracleRoot = realpathSync(mkdtempSync(join(original.TAP_INDEX_HOME!, "precut-")));
   expect(spawnSync("tar", ["-xzf", archive, "-C", oracleRoot]).status).toBe(0);
   return oracleRoot;

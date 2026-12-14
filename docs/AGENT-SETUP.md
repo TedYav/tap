@@ -523,7 +523,7 @@ launch.
 Run these checks only from inside a TAP seat: this conversation after the
 relaunch, or one of the fresh seats. They read; any fix waits for a yes.
 
-`/tap:help` is the human's command; agents never invoke it. Run
+Only the human invokes `/tap:help` in Claude Code or `$tap:help` in Codex. Run
 `tap help skill help`, which prints the path of the help skill's `SKILL.md`, and
 read `references/diagnose.md` beside it. Follow its tmux section and its
 interactive checks: truecolor, mouse wheel scrolling, Shift+Enter, and
@@ -578,7 +578,7 @@ after the verified round trip:
    session; plain `tap out <name>` leaves the session running. (For crew seats, either
    form affects only the pane.) To replace a seat that keeps its name, launch it again
    and choose kill (`k`) when prompted.
-4. **If something looks off,** start `/tap:help` (`tap-help` on flat-skill hosts) and
+4. **If something looks off,** start `$tap:help` in Codex, `/tap:help` in Claude Code or `tap-help` on flat-skill hosts and
    describe what you see.
 
 ## Human notification setup

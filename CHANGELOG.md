@@ -3,6 +3,20 @@
 Release notes are curated when a release is prepared. A protocol bump adds the
 next `0.<protocol>.0` release heading in the same change.
 
+## 0.23.9 — 2026-12-13
+
+### Changed
+
+- The README opens with a pixel art banner, a Codex and Claude Code review example
+  and a link to the setup prompt. It shows how to launch a named teammate, use the
+  tmux picker and invoke skills in each CLI. The guides trace a real request and explain
+  how to customize TAP or contribute a change.
+- The website separates guided and manual installation, shows a coffee shop
+  debugging example and puts the copy button beside the setup prompt.
+- For contributors, the Pages workflow includes the banner in its site assets.
+  The timeout fixture for `tap out --last` now releases its test directory when stopped.
+  Terminal test captures use same-width stand-ins for team and agent names.
+
 ## 0.23.8 — 2026-12-03
 
 ### Added

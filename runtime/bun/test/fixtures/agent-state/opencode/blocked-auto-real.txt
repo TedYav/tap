@@ -20,7 +20,7 @@
   ┃
   ┃  $ tap send probe-driver -m "First line of /etc/hosts: ##"
   ┃
-  ┃  tap send: queued probe-opencode-20261001T165315Z-8410ad02bd11
+  ┃  tap send: queued probe-terminal-20261001T165315Z-8410ad02bd11
   ┃
 
      + Thought: 3ms

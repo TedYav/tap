@@ -59,8 +59,8 @@ function initCopyPrompt() {
         button.focus();
       }
       document.getElementById("copy-status").textContent = copied
-        ? "Copied. Paste it into your agent."
-        : "Copy unavailable. Select the install prompt below.";
+        ? "Copied. Paste in your project’s Codex or Claude Code chat."
+        : "Copy unavailable. Select the install prompt above.";
       if (!copied) target.parentElement.focus();
     });
   });

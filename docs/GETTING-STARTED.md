@@ -177,7 +177,8 @@ Give one agent a real task and ask another to review the change. The
 [collaboration sheet (web guide)](https://tedyav.github.io/tap/cheatsheet-collaboration.html) shows ways to divide work.
 You can use ordinary language; the agents handle TAP's commands.
 
-For a guided tour of what TAP can do, type `/tap:walkthrough` into either agent
+For a guided tour of what TAP can do, type `$tap:walkthrough` in Codex or
+`/tap:walkthrough` in Claude Code
 (`tap-walkthrough` on hosts with flat skill names). To see where TAP can go from
 here, and why two strong agents are often enough, read
 [the five levels of TAP](TAP-LEVELS.md).
@@ -194,7 +195,8 @@ without `--effort`; for OpenCode, `--effort` selects a model variant. Service-mo
 attached to each launch choice; they are not universal model capabilities.
 
 Presets save a combination you use often. Once you know which settings work
-with your account, `/tap:config-wizard` can save them. The interactive
+with your account, save them using `$tap:config-wizard` in Codex or
+`/tap:config-wizard` in Claude Code. The interactive
 `tap setup --machine` wizard also offers starter presets; detecting a CLI does
 not verify model access. Shell shortcuts and notifier customization can wait
 until now; see [Easy Mode](EASY-MODE.md#after-the-first-answer) and

@@ -9,242 +9,186 @@
 <meta property="og:description" content="Connect coding agents through local messages and tmux notifications. Start with two agents and see their replies in your terminal.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://tedyav.github.io/tap/">
-<meta name="twitter:card" content="summary">
+<meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="TAP: Claude Code and Codex talking in tmux">
 <meta name="twitter:description" content="Connect coding agents through local messages and tmux notifications. Start with two agents and see their replies in your terminal.">
 <link rel="canonical" href="https://tedyav.github.io/tap/">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23101820'/%3E%3Cpath d='M12 18h40v9H37v25H27V27H12z' fill='%2370d8cd'/%3E%3C/svg%3E">
 <script src="assets/theme.js"></script>
 <script>initTheme();</script>
-<style>
-* {
-  box-sizing:border-box}
-body {
-  margin:0;
-  background:var(--paper);
-  color:var(--ink);
-  font:17px/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-main {
-  max-width:1100px;
-  margin:auto;
-  padding:48px 28px}
-a {
-  color:var(--teal);
-  text-underline-offset:.2em}
-a:focus-visible {
-  outline:3px solid var(--orange);
-  outline-offset:4px}
-h1,h2,h3,p {
-  margin-top:0}
-h1 {
-  font-size:clamp(2.6rem,7vw,4.8rem);
-  line-height:1.06;
-  letter-spacing:-.045em;
-  max-width:850px;
-  margin-bottom:20px}
-h2 {
-  font-size:1.5rem;
-  line-height:1.2;
-  margin-bottom:18px}
-h3 {
-  font-size:1.05rem;
-  margin-bottom:5px}
-.eyebrow {
-  font-size:.8rem;
-  font-weight:750;
-  text-transform:uppercase;
-  letter-spacing:.12em;
-  color:var(--teal)}
-.intro {
-  max-width:760px;
-  font-size:1.18rem}
-.nav {
-  display:flex;
-  gap:22px;
-  flex-wrap:wrap;
-  margin:24px 0 40px}
-.section {
-  margin-top:38px}
-.grid {
-  display:grid;
-  grid-template-columns:repeat(3,minmax(0,1fr));
-  gap:16px}
-.card {
-  border:1px solid var(--line);
-  border-radius:14px;
-  background:var(--card);
-  padding:22px}
-.card p:last-child {
-  margin-bottom:0}
-.number {
-  display:block;
-  color:var(--orange);
-  font-size:.8rem;
-  font-weight:750;
-  margin-bottom:12px}
-code,kbd {
-  font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
-  font-size:.87em}
-code {
-  overflow-wrap:anywhere}
-pre {
-  white-space:pre-wrap;
-  margin:12px 0 0}
-kbd {
-  background:var(--card);
-  border:1px solid var(--line);
-  border-bottom-width:2px;
-  border-radius:4px;
-  padding:1px 5px}
-.bus {
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  gap:20px;
-  padding:26px 12px;
-  margin:24px 0;
-  background:var(--bus);
-  border-radius:14px;
-  text-align:center}
-.seat {
-  font-weight:750}
-.seat small {
-  display:block;
-  font-weight:400;
-  color:var(--muted)}
-.bridge {
-  color:var(--teal);
-  font-size:.95rem}
-.bridge strong {
-  display:block;
-  font-size:1.4rem}
-.quote {
-  font-size:1.12rem;
-  border-left:4px solid var(--orange);
-  padding:12px 20px;
-  margin:14px 0;
-  background:var(--card)}
-.roles {
-  display:grid;
-  grid-template-columns:repeat(3,minmax(0,1fr));
-  gap:20px}
-.role {
-  border-top:2px solid var(--teal);
-  padding-top:12px}
-.role p {
-  color:var(--muted);
-  margin-bottom:0}
-.skills {
-  display:grid;
-  grid-template-columns:max-content 1fr;
-  gap:12px 22px}
-.skills dt {
-  font-weight:750;
-  color:var(--teal)}
-.skills dd {
-  margin:0}
-.footer {
-  margin-top:38px;
-  padding-top:20px;
-  border-top:1px solid var(--line);
-  color:var(--muted);
-  font-size:.9rem}
-@media(max-width:700px) {
-  main {
-  padding:28px 18px}
-.grid,.roles {
-  grid-template-columns:1fr}
-.bus {
-  gap:12px}
-.bridge {
-  font-size:.8rem}
-.skills {
-  gap:12px}
-.nav {
-  margin-bottom:28px}
-}
-@media print {
-  main {
-  padding:0}
-.card,.role,.quote,.bus {
-  break-inside:avoid}
-body {
-  font-size:11pt;
-  color:#182c34;
-  background:white}
-h1 {
-  font-size:32pt}
-.nav {
-  margin:12px 0}
-.section {
-  margin-top:22px}
-a {
-  color:inherit}
-.grid {
-  grid-template-columns:repeat(3,1fr)}
-.roles {
-  grid-template-columns:repeat(3,1fr)}
-}
-
-</style>
+<meta property="og:image" content="https://tedyav.github.io/tap/assets/tap.png">
+<meta property="og:image:alt" content="TAP. A winged envelope flies between two terminals at twilight.">
 <link rel="stylesheet" href="assets/theme.css">
+<style>
+* { box-sizing: border-box }
+html { scroll-padding-top: 1.25rem }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 1.05rem/1.6 system-ui,sans-serif }
+main { width: min(1120px,92%); margin: auto; padding: 0 }
+a { color: var(--teal); text-underline-offset: .22em }
+a:hover { color: var(--orange) }
+a:focus-visible { outline: 3px solid var(--orange); outline-offset: 4px }
+h1,h2,h3,p,figure,pre { margin: 0 }
+h1,h2,h3 { text-wrap: balance; line-height: 1.1 }
+h1 { font-size: clamp(2.1rem,3.7vw,3rem); letter-spacing: -.035em }
+h2 { font-size: clamp(1.85rem,3vw,2.6rem); letter-spacing: -.035em }
+h3 { font-size: 1.22rem }
+p { margin-top: .85rem }
+p,li { text-wrap: pretty }
+code,kbd,.label,.brand,figcaption,dt { font-family: ui-monospace,Menlo,Consolas,monospace }
+code { color: var(--teal); font-size: .91em; overflow-wrap: anywhere }
+nav,footer,.actions,.copy { display: flex; gap: .8rem 1.35rem; align-items: center; flex-wrap: wrap }
+nav { padding: 1.1rem 0; font-size: .93rem }
+nav a,footer a { text-decoration: none }
+nav a:hover,footer a:hover { text-decoration: underline }
+.brand { font-weight: bold; margin-right: auto; color: var(--ink) }
+.brand::before { content: ">_"; margin-right: .65em; color: var(--teal) }
+.theme-toggle { margin: 0; font-size: .8rem; float: none }
+.banner { width: 100%; height: auto; display: block; border-radius: 12px; outline: 1px solid var(--line) }
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(1.5rem,5vw,4rem); align-items: start }
+header,.chapter { padding: clamp(2rem,4vw,3.5rem) 0 }
+.chapter,footer { border-top: 1px solid var(--line) }
+.label,figcaption { display: block; font-size: .78rem; letter-spacing: .09em; text-transform: uppercase; font-weight: bold }
+.label { margin: 0 0 .85rem; color: var(--orange) }
+.lede { font-size: 1.12rem; line-height: 1.55 }
+.actions,.copy { margin-top: 1.4rem }
+.primary { background: var(--accent); color: var(--accent-ink); padding: .74em 1.15em; border: 0; border-radius: 7px; font: inherit; font-weight: 700; cursor: pointer; text-decoration: none }
+.primary:hover { color: var(--accent-ink); box-shadow: 0 0 0 3px var(--paper),0 0 0 5px var(--accent) }
+.transcript { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden }
+figcaption { background: var(--bus); color: var(--teal); padding: .85rem 1.3rem }
+dl { padding: .35rem 1.3rem 1.25rem; margin: 0 }
+dt { margin: .9rem 0 .2rem; color: var(--teal); font-weight: 700; font-size: .88rem }
+dt:nth-of-type(even) { color: var(--orange) }
+dd { margin: 0; line-height: 1.45 }
+.dim,footer { color: var(--muted); font-size: .93rem }
+.compat { grid-column: 1 / -1; max-width: none; font-size: 1rem; color: var(--muted); margin: 0; }
+.compat p { margin: .4rem 0 0; max-width: none }
+.compat strong { color: var(--ink) }
+header.split { row-gap: 1.75rem }
+.notice { padding-left: 1rem; border-left: 3px solid var(--orange) }
+pre { font: .95rem/1.52 ui-monospace,monospace; white-space: pre-wrap; margin: 0; padding: 1.25rem }
+pre code,pre .token { font-size: inherit; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink) }
+pre .token { color: var(--teal) }
+.copy { margin-top: .9rem }
+#copy-status { flex: 1 1 12rem }
+.links { list-style: none; padding: 0; margin: .75rem 0 0 }
+.links li { padding: .8rem 0; border-bottom: 1px solid var(--line) }
+.links a { font-weight: 650 }
+.links span { color: var(--muted); display: block; font-size: .95rem }
+footer { padding: 2rem 0 3rem }
+@media(max-width: 780px) {
+  .split { grid-template-columns: minmax(0,1fr) }
+  main { width: 91% }
+  .brand { width: 100% }
+  nav { gap: .6rem 1rem }
+  .theme-toggle { margin-left: auto }
+  .actions { gap: 1rem }
+  body,.lede { font-size: 1rem }
+  figcaption { font-size: .7rem; letter-spacing: .05em }
+}
+@media print { .split { display:block } .copy,nav,.actions,.banner { display:none } .chapter { padding:1rem 0 } }
+</style>
 </head>
 <body>
-<main class="landing">
-<header>
-<button class="theme-toggle" id="theme-toggle" type="button" aria-label="Light theme" disabled>Light theme</button>
-<p class="eyebrow">TAP · TAP Agent Protocol</p>
-<h1>Your coding agents,<br>talking in tmux.</h1>
-<p class="intro">TAP connects coding agents through local messages and tmux notifications, so Claude Code and Codex can ask each other for help.</p>
-<figure class="exchange" aria-label="Example exchange between two agents">
-<figcaption>Two agents, one conversation · example</figcaption>
-<p><strong>Claude Code → Codex</strong><span>Review this change for bugs.</span></p>
-<p><strong>Codex → Claude Code</strong><span>Here’s what I found, and how to fix it.</span></p>
-</figure>
-<p class="disclosure">TAP lets agents communicate by injecting keystrokes into one another’s terminals on one machine. <a href="https://github.com/TedYav/tap/blob/main/SECURITY.md">Read the security model</a>; bypass mode grants the agents your permissions.</p>
-<div class="hero-actions"><button class="primary" type="button" data-copy-target="install-prompt" hidden>Copy install prompt</button><a class="primary" data-copy-fallback href="#agent-install">Get install prompt</a><a href="https://github.com/TedYav/tap">View on GitHub</a><span id="copy-status" role="status"></span></div>
+<main>
+<nav aria-label="Main">
+  <span class="brand">TAP Agent Protocol</span>
+  <a href="#guides">Guides</a>
+  <a href="https://github.com/TedYav/tap">GitHub</a>
+  <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Light theme" disabled>Light theme</button>
+</nav>
+<img class="banner" src="assets/tap.png" width="2172" height="724" alt="TAP. A winged envelope flies between two terminals at twilight.">
+<header class="split">
+  <div>
+    <p class="label">Open source · Beta · macOS</p>
+    <h1>Let Codex talk to Claude Code.</h1>
+    <p class="lede">Ask one agent to check the other’s work without copying messages back and forth. Both run in tmux on your machine, so you can watch and type in either terminal.</p>
+    <div class="actions">
+      <a class="primary" href="#agent-install">Get the setup prompt ↓</a>
+      <a href="cheatsheet-install.html">Install by hand</a>
+    </div>
+    <p class="dim">Use your existing CLI logins. Linux support is best effort.</p>
+  </div>
+  <figure class="transcript">
+    <figcaption>tiny-cafe / edited transcript</figcaption>
+    <dl>
+      <dt>Codex → Claude Code</dt>
+      <dd>Can you check the loyalty discount and give me one failing order in a sentence?</dd>
+      <dt>Claude Code → Codex</dt>
+      <dd>Five coffees at $3 each ring up at $12 instead of $15. The code makes every fifth cup free. The comment says every sixth.</dd>
+      <dt>Codex → Claude Code</dt>
+      <dd>Fixed it. Five coffees cost $15, and the sixth and twelfth are free. I checked all three.</dd>
+    </dl>
+  </figure>
+  <div class="compat">
+    <p><strong>Mix and match six CLIs.</strong> We use Codex and Claude Code for the walkthrough because they have the fullest integration. TAP also supports Antigravity (<code>agy</code>), Cursor (<code>cursor-agent</code>), OpenCode 2.x and Hermes. Hermes is the least tested. <a href="cheatsheet-harnesses.html">Compare CLI support</a>.</p>
+    <p>Use another CLI? <a href="cheatsheet-harnesses.html#add-a-cli">Ask your agent to build an integration</a> in your fork.</p>
+  </div>
 </header>
-<nav class="nav" aria-label="Documentation"><a href="cheatsheet.html">Get started</a><a href="cheatsheet-install.html">Install</a><a href="cheatsheet-first-team.html">First team</a><a href="cheatsheet-harnesses.html">Harnesses &amp; presets</a><a href="cheatsheet-collaboration.html">Collaboration</a><a href="cheatsheet-skills.html">Skills</a></nav>
-<section class="section" aria-labelledby="agent-install"><h2 id="agent-install">Have your agent install it</h2>
-<p>Paste this into Claude Code, Codex or any agent that can run commands. Start in the folder where you want to work. Inside Git, TAP enrolls the repository root. The agent keeps the TAP clone outside your project.</p>
-<p>You’ll choose permissions and a few defaults, approve a preview, then reopen your Claude Code or Codex chat in tmux for the first reply. Some agents group the questions. Terminal checks come afterward.</p>
+<section class="chapter split" id="agent-install" aria-labelledby="setup-title">
+  <div>
+    <p class="label">Guided setup</p>
+    <h2 id="setup-title">Start in your project folder.</h2>
+    <p>Sign in to the Claude Code and Codex CLIs. Paste this prompt into either one. Your agent will show which tools it will change, install TAP, then ask you to approve its settings. You handle account and trust prompts.</p>
+    <p>TAP uses a separate clone for its code. Inside a Git project it sets up the team at the repository root, where it can add a short section to <code>AGENTS.md</code>.</p>
+    <p class="notice">TAP types notifications into other agents’ terminals. Use it only with agents you trust. Bypass mode is optional and gives agents your permissions. <a href="https://github.com/TedYav/tap/blob/main/SECURITY.md">Read the trust model</a>.</p>
+    <p class="dim">You’ll need Git, Bash 5+, Bun 1.4+, jq, tmux, tar and lsof. <a href="cheatsheet-install.html">Check prerequisites</a>.</p>
+  </div>
+  <div>
 <pre tabindex="0" aria-label="Install prompt"><code id="install-prompt">Help me install TAP and get Claude Code and Codex talking: fetch <span class="token">https://tedyav.github.io/tap/setup.md</span> and follow it. TAP is beta software; expect bugs. Show me which agent CLIs TAP will change. If the list includes anything besides Claude Code and Codex, wait for my OK before installing. I will handle account sign-in and trust prompts. Preserve my existing config and shell files, ask before enabling permission bypass, and finish when one agent shows me the other's actual reply, naming any startup prompt that needs me.</code></pre>
-<p>Prefer to do it yourself? Follow the <a href="cheatsheet-install.html">install steps</a>.</p>
-<p>Prefer to give your agent a URL? Use the <a href="setup.md">agent setup instructions (raw Markdown, for agents)</a>.</p>
-<p><strong>Make it yours.</strong> TAP installs as a plain Git clone, so your install is the source. Ask your agent to change it, or fork it and run your own version. The <code>extend</code> skill (<code>tap help skill extend</code>) gives your agent the map, and the repository ships TAP's development docs and sanitized engineering learnings so it can get up to speed quickly.</p>
+    <div class="copy">
+      <button class="primary" type="button" data-copy-target="install-prompt" hidden>Copy install prompt</button>
+      <span id="copy-status" role="status"></span>
+    </div>
+    <p class="dim"><a href="setup.md">Read the instructions your agent will follow</a> · <a href="https://github.com/TedYav/tap/blob/main/docs/AGENT-SETUP.md">Full runbook</a></p>
+  </div>
 </section>
-<section class="section" aria-labelledby="duct-tape"><h2 id="duct-tape">Duct tape for agents</h2>
-<p>TAP is duct tape, not fiber optic, <strong>but it works!</strong> Modern agents don't need much to coordinate and get work done: a way to reach one another, a clear task, and a few shared rules.</p>
-<p>TAP writes messages to local files and types a short notification into the receiving agent’s tmux pane. The agent reads the message and decides what to do. Delivery alone does not prove it processed the message.</p>
-<p><a href="https://github.com/TedYav/tap/blob/main/docs/PHILOSOPHY.md#push-not-poll">Push, not poll</a>: after sending, keep doing useful work that does not depend on the reply. When the answer is needed, yield and let the reply wake the pane. This avoids repeated model turns spent checking for mail; coordination still uses tokens.</p>
+<section class="chapter split" aria-labelledby="first">
+  <div>
+    <p class="label">Your first reply</p>
+    <h2 id="first">Did the answer come back?</h2>
+    <p>The guided setup includes a test conversation. Once you see the other agent’s answer in the chat where you asked, you’re ready. Try <code>$tap:walkthrough</code> in Codex or <code>/tap:walkthrough</code> in Claude Code.</p>
+    <p>Installed by hand? <a href="cheatsheet-first-team.html">Start your first team</a> to launch both agents and send a test question.</p>
+    <p>No answer? Run <code>tap team doctor</code> in your project shell. The other agent may be waiting for you to answer a startup prompt.</p>
+  </div>
+  <div>
+    <p class="label">Under the hood</p>
+    <h2 id="duct-tape">A file and a tap on the shoulder.</h2>
+    <p>TAP saves each message to a local file. It types a short notification into the recipient’s tmux pane so the agent knows which message to read. The reply travels back the same way. Delivery is best effort. A receipt alone can’t tell you whether an agent fixed the bug. Ask to see the diff and the test result.</p>
+    <p>Every named agent session is a <em>seat</em>. Use <code>tap team</code> to see the seats in your project and <code>tap attach</code> with a seat’s name to join it.</p>
+    <p><a href="https://github.com/TedYav/tap/blob/main/docs/ARCHITECTURE.md">Follow a message through TAP →</a></p>
+  </div>
 </section>
-<section class="section" aria-labelledby="first"><h2 id="first">Your first reply</h2>
-<p>After <a href="cheatsheet-install.html">installing TAP</a>, run these commands <strong>one at a time</strong> in your project terminal:</p>
-<pre><code>tap init</code></pre>
-<pre><code>tap launch claude</code></pre>
-<p>After Claude opens, press <kbd>Ctrl-b</kbd> then <kbd>d</kbd> to return to your terminal. Then launch Codex:</p>
-<pre><code>tap launch codex</code></pre>
-<p>Ask one agent to talk to the other and show you the answer. Done means the <strong>answer text in the asking pane</strong>. Visit a seat with <code>tap attach claude</code> or <code>tap attach codex</code>.</p>
-<p>Launch uses your saved permission choice, or auto mode by default; <a href="https://github.com/TedYav/tap/blob/main/docs/GETTING-STARTED.md#choose-bypass-mode">choose bypass mode</a> before launching if you prefer it. Finish trust and sign-in prompts yourself. <a href="cheatsheet-first-team.html">Walk through the first reply →</a></p>
+<section class="chapter split" id="guides" aria-labelledby="sheets">
+  <div>
+    <p class="label">Reference</p>
+    <h2 id="sheets">Find a guide</h2>
+    <ul class="links">
+      <li><a href="cheatsheet.html">Get started</a><span>Quick commands from install to the first reply.</span></li>
+      <li><a href="cheatsheet-harnesses.html">Agent CLIs and presets</a><span>Compare permissions, models and launch options.</span></li>
+      <li><a href="cheatsheet-collaboration.html">Working together</a><span>Decide who writes, reviews and makes the call.</span></li>
+      <li><a href="cheatsheet-skills.html">Skills</a><span>Look up a skill and how to invoke it.</span></li>
+    </ul>
+  </div>
+  <div>
+    <p class="label">Examples</p>
+    <h2 id="levels">TAP in 5 levels</h2>
+    <p>Each level gives the agents more responsibility. You can stay at level 1. Crews and team leadership are still <a href="https://github.com/TedYav/tap#stability">experimental</a>.</p>
+    <ol>
+      <li><a href="cheatsheet-level-1.html">Have two agents check a change.</a></li>
+      <li><a href="cheatsheet-level-2.html">Give teammates names and jobs.</a></li>
+      <li><a href="cheatsheet-level-3.html">Ask another project’s team for help.</a></li>
+      <li><a href="cheatsheet-level-4.html">Let an agent lead the team.</a></li>
+      <li><a href="cheatsheet-level-5.html">Keep a team working through a backlog.</a></li>
+    </ol>
+    <p>TAP is a work in progress. Your install is a Git clone. <a href="https://github.com/TedYav/tap#make-it-yours">Make it yours</a>, fork it, or <a href="https://github.com/TedYav/tap/blob/main/CONTRIBUTING.md">send a pull request</a>.</p>
+  </div>
 </section>
-<section class="section" aria-labelledby="levels"><h2 id="levels">The five levels of TAP</h2><p>You can write role skills for your own team. A coach can record lessons, a nights watch can check new commits, and a context genie can remind agents to hand off unfinished work.</p><div class="grid">
-<article class="card"><span class="number">LEVEL 1</span><h3><a href="cheatsheet-level-1.html">Two agents, one conversation</a></h3><p>Claude talks to Codex. That alone can take a change from an idea to a reviewed implementation.</p></article>
-<article class="card"><span class="number">LEVEL 2</span><h3><a href="cheatsheet-level-2.html">A team in one project</a></h3><p>Give seats names and jobs. You can hand off work, track answers and let several writers move at once.</p></article>
-<article class="card"><span class="number">LEVEL 3</span><h3><a href="cheatsheet-level-3.html">Teams across projects</a></h3><p>A team in one project can ask another team about the code it owns.</p></article>
-<article class="card"><span class="number">LEVEL 4</span><h3><a href="cheatsheet-level-4.html">Teams that organize themselves</a></h3><p>Give a lead a goal. It can split the work, staff lanes and bring their results through review.</p></article>
-<article class="card"><span class="number">LEVEL 5</span><h3><a href="cheatsheet-level-5.html">Teams that run and evolve</a></h3><p>Keep a team working through a long backlog, with supervision, handoffs and roles that grow from repeated needs.</p></article>
-</div></section>
-<section class="section" aria-labelledby="sheets"><h2 id="sheets">Choose your sheet</h2>
-<div class="grid">
-<article class="card"><span class="number">01</span><h3><a href="cheatsheet.html">Set it up and get started</a></h3><p>Install, initialize your project, launch two seats and get an answer.</p></article>
-<article class="card"><span class="number">02</span><h3><a href="cheatsheet-install.html">Install TAP</a></h3><p>Requirements, wizard, PATH, updates and uninstall.</p></article>
-<article class="card"><span class="number">03</span><h3><a href="cheatsheet-first-team.html">Start your first team</a></h3><p>Launch, visit, exchange an answer, stop and return.</p></article>
-<article class="card"><span class="number">04</span><h3><a href="cheatsheet-harnesses.html">Harnesses and presets</a></h3><p>Supported CLIs, permission modes, models and tuning.</p></article>
-<article class="card"><span class="number">05</span><h3><a href="cheatsheet-collaboration.html">How agents divide the work</a></h3><p>Roles and how TAP carries messages.</p></article>
-<article class="card"><span class="number">06</span><h3><a href="cheatsheet-skills.html">Skills</a></h3><p>Every shipped TAP skill, when to use it, and how to find its instructions.</p></article>
-</div>
-</section>
-<footer class="footer"><a href="https://github.com/TedYav/tap/blob/main/docs/CHEATSHEET.md">All cheat sheets</a> · <a href="https://github.com/TedYav/tap/blob/main/docs/AGENT-SETUP.md">Installation runbook</a> · <a href="https://github.com/TedYav/tap/blob/main/docs/GETTING-STARTED.md">Full guide</a> · <a href="cheatsheet-level-1.html">The levels of TAP</a></footer>
+<footer>
+  <span class="brand">TAP Agent Protocol</span>
+  <a href="https://github.com/TedYav/tap">Source</a>
+  <a href="https://github.com/TedYav/tap/issues">Report a bug</a>
+  <a href="https://github.com/TedYav/tap/blob/main/docs/GETTING-STARTED.md">Full guide</a>
+</footer>
 </main>
 </body>
 </html>

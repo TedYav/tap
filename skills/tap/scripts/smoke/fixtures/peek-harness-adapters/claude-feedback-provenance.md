@@ -31,7 +31,7 @@ With the card up at 71x22, a script typed literal keys into the hidden composer 
 
 ## 2026-09-01 (80x24 pane)
 
-`claude-feedback-truncated.ansi` is the unchanged raw capture recorded at 2026-09-01 21:36Z from pane %214. Source: primary checkout `tmp/lane-lead-9-1/specimens/20260901T2136-truncated-digest-sentinel-claude-band.ansi`. The composer's prompt row is the viewport's last row and shows the head of a legacy 0.22 sentinel: its opener, version and sender fields. The wire's next field is 41 columns wide and only 37 were left, so it wrapped below the viewport. The paste was most likely whole and just out of view, not truncated.
+`claude-feedback-truncated.ansi` is a capture with same-width stand-ins for the team and seat names, recorded at 2026-09-01 21:36Z from pane %214. Source: primary checkout `tmp/lane-lead-9-1/specimens/20260901T2136-truncated-digest-sentinel-claude-band.ansi`. The composer's prompt row is the viewport's last row and shows the head of a legacy 0.22 sentinel: its opener, version and sender fields. The wire's next field is 41 columns wide and only 37 were left, so it wrapped below the viewport. The paste was most likely whole and just out of view, not truncated.
 
 `claude-feedback-legacy-hidden-text.ansi` derives from that capture by dropping its last row, the composer's prompt row holding the sentinel head. The card still reads `1 to review · 2 to send · 0 to dismiss` while typed text sits just below the viewport, so the hint proves nothing.
 

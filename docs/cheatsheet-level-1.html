@@ -194,7 +194,7 @@ li { margin-bottom:8px }
 <nav class="nav" aria-label="The five levels"><a href="index.html">Home</a><a href="cheatsheet-level-1.html" aria-current="page">Level 1</a><a href="cheatsheet-level-2.html">Level 2</a><a href="cheatsheet-level-3.html">Level 3</a><a href="cheatsheet-level-4.html">Level 4</a><a href="cheatsheet-level-5.html">Level 5</a><a href="cheatsheet-skills.html">Skills</a></nav>
 </header>
 <section aria-labelledby="can"><h2 id="can">What you can do</h2>
-<ul><li>Have a Fable seat plan a change and an Astra seat build it.</li>
+<ul><li>Ask Claude Code to plan a change and Codex to implement it.</li>
 <li>Ask a model from another family to review the patch and challenge its assumptions.</li>
 <li>Get a second opinion on a design before you commit to it.</li>
 <li>Let two agents investigate a bug, then compare the evidence.</li></ul>
@@ -203,14 +203,14 @@ li { margin-bottom:8px }
 <p>After <a href="cheatsheet-install.html">installing TAP</a> and signing in to both CLIs, run these in your project terminal:</p>
 <pre><code>tap init</code></pre>
 <pre><code>tap launch claude</code></pre>
-<p>If Claude opens, press <kbd>Ctrl-b</kbd>, then <kbd>d</kbd> to return to your project shell.</p>
+<p>If Claude opens, finish signing in and review any trust prompt. To leave Claude running, press <kbd>Ctrl-b</kbd>, then <kbd>d</kbd> to return to your project shell.</p>
 <pre><code>tap launch codex</code></pre>
-<p>TAP starts and registers each seat. Launch opens it from a foreground terminal; otherwise use <code>tap attach claude</code> or <code>tap attach codex</code> to visit it. Finish trust or sign-in prompts yourself. Launch uses your saved permission choice, or auto mode by default; <a href="https://github.com/TedYav/tap/blob/main/docs/GETTING-STARTED.md#choose-bypass-mode">choose bypass mode</a> before launching if you prefer it.</p>
-<p>Ask either agent:</p>
+<p>TAP registers each named agent session as a <em>seat</em>. Launch opens it from a foreground terminal; otherwise use <code>tap attach claude</code> or <code>tap attach codex</code> to visit it. Finish trust or sign-in prompts yourself. Launch uses your saved permission choice, or auto mode by default; <a href="https://github.com/TedYav/tap/blob/main/docs/GETTING-STARTED.md#choose-bypass-mode">choose bypass mode</a> before launching if you prefer it.</p>
+<p>If you see a shell prompt, run <code>tap attach codex</code>. Then ask either agent the following question.</p>
 <blockquote class="quote">Run tap team to see the roster, then ask the other agent whether our first tiny project should start with a README or a test. Show me its actual reply.</blockquote>
 <p><strong>Done means the answer text appears in the asking pane.</strong> If it does not, visit the receiving seat before resending.</p></section>
 <section class="section"><h2>What’s new</h2><p>A second agent can question the first and send an answer back. You give the task in ordinary language; the agents handle the messages.</p></section>
-<section class="section"><h2>Go deeper</h2><p><a href="cheatsheet-first-team.html">Your first team</a> covers visiting seats and prompts. <a href="cheatsheet-harnesses.html">Harnesses and models</a> covers choosing Fable, Astra or another model available to your account; the bare launch commands use each harness’s defaults.</p></section>
+<section class="section"><h2>Go deeper</h2><p><a href="cheatsheet-first-team.html">Your first team</a> covers visiting seats and prompts. <a href="cheatsheet-harnesses.html">Harnesses and models</a> covers the supported CLIs and their launch options.</p></section>
 <footer class="footer">
 <nav class="level-nav" aria-label="Previous and next level"><a href="index.html">← All documentation</a><a href="cheatsheet-level-2.html">Level 2: A team in one project →</a><a href="cheatsheet-skills.html">Skills</a></nav>
 <p><a href="index.html">All documentation</a> · <a href="https://github.com/TedYav/tap/blob/main/docs/TAP-LEVELS.md">Markdown guide</a></p>

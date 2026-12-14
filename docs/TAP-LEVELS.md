@@ -150,7 +150,8 @@ bounded and event-driven where possible; avoid waking a model just to check
 whether a peer replied.
 
 Long runs outlast terminals and accounts. Before a seat runs out of context,
-`/tap:self compact` or `rebrief` resets it from a handoff it wrote; a Claude Code
+use `$tap:self` in Codex or `/tap:self` in Claude Code. Choose `compact` to
+shorten the current conversation or `rebrief` to start a fresh one with a handoff. A Claude Code
 seat can switch model and effort before it resumes. After a reboot,
 `tap team up --last` brings back the seats that were running. After a sign-in
 or environment change, `tap session relaunch --harness <harness> --nudge`

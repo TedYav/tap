@@ -1,46 +1,94 @@
-# TAP three-layer architecture
+# How TAP works
 
-**Status:** ratified 2026-07-11, updated for the v0.20 acting-registry cutover on 2026-08-04. This doc is the living package map.
+Say you ask Codex to get a second opinion from Claude Code. Each agent is
+already running in a terminal you can visit. TAP gives them names, stores
+the request in a file and uses tmux to let Claude know there's mail.
 
-## The three packages
+If you're setting up your first team, [start here](GETTING-STARTED.md).
+If you want to change how TAP works, follow the message below.
 
-| Package | Owns | State | Slash surface |
-|---|---|---|---|
-| **tap-core** | Protocol, envelope, courier/inject, bus, receipts, acting team registry + global locator, spool redelivery, pane/tmux liveness primitives, semantically-dumb watch machinery (timers, leases, probe sends, blocked-seat classification, `peek`/`health`), `escalate` as a direct notifier invocation (reaches the human, not a seat) | per-team `.tap/bus` + `.tap/team-registry.json`, `~/.tap/global-registry.json`, watch arm records on the team bus | `/tap-*` (ruled: transport-only) |
-| **tap-launcher** | Harness wrapping, tmux session launch/resume/restart/repair, pending-reservation *creation*, and direct harness-session identity capture | no separate durable store; current launch/session fields live in the acting team-registry row | `tap session <verb>` CLI nouns |
-| **tap-orchestrate** | done_when interpretation, evaluator-model invocation + verdict schema, escalation *policy* (who/why), gates, waves, writer tokens, lead/driver/peer doctrine | none durable today (M1 decides the Run manifest) | bare orchestration verbs (ruled: `/tap:lead`; `/tap`) |
+## Follow one request
 
-**Dependency arrows (inviolable):** `tap-launcher → tap-core` and `tap-orchestrate → tap-core`. Core imports, invokes, and semantically knows NOTHING from the other two. Launcher and orchestrate never depend on each other.
+1. **Find Claude.** In a project where the agents are named `codex` and
+   `claude`, Codex runs `tap send claude --ask -f question.md`. TAP looks
+   up the recipient in the team's `.tap/team-registry.json`. A seat is a
+   named session. Its registry entry lets TAP check that the pane still
+   belongs to the intended recipient.
+2. **Save the question.** TAP adds the sender, recipient, message ID and
+   reply requirement to the body. The message lives under `.tap/bus/payloads/`
+   on the sender's team. The agents don't need to keep a chat window open
+   to preserve the text.
+3. **Notify the recipient.** The courier checks the pane and the delivery
+   settings before typing a short line such as `[[TAP v0.23 ask <id>]]`.
+   This is the *sentinel*. It may include a preview. If delivery has to
+   wait, TAP can park the message for later. See [mail while you type](GETTING-STARTED.md#mail-while-you-type).
+4. **Read and reply.** Claude runs `tap read <id>` to get the actual
+   question, checks the code and runs `tap reply <id> -f answer.md`.
+   A final reply settles the ask and sends the answer back to Codex.
+   A note needs only a successful read. A progress reply leaves the ask open.
 
-**Landing test (constitution):** lead/run/wave/goal/convergence/writer-token ⇒ orchestrate · session/resume/harness-wrapping ⇒ launcher · payload/receipt/pane/handle/bus ⇒ core. If a feature needs two layers, split it at the seam; never add a policy flag to core.
+For another team on the same machine, address the recipient as `team/handle`.
+The machine index (`~/.tap/global-registry.json` by default) locates the team.
+Keep the team prefix on the message ID when reading or replying. It points
+back to the bus where the message lives.
 
-**Diagnostics-read rule (D-arch-1, superseded in part by v0.20):** diagnostics and administration read the acting registry through core-owned helpers. There is no downstream launcher store to consult, and no launcher-history existence fact may gate a core operation. A new core verb that needs launcher-private state would therefore be a boundary decision and a proposed second authority, not a helper call.
+## What if the reply never comes?
 
-**Pending-reservation ownership (D-arch-2):** `status=pending` and its expiry semantics are **core registry** concepts — expiry reads registry fields + tmux session existence, both core-observable facts. The launcher merely *creates* pending rows (launcher→core write via sanctioned path). `tap_pending_reservation_*` / `tap_registry_pending_expired` therefore stay in core's lib; `tap-send`/`tap-team` consuming them is core-internal, not a violation. Native implementations now live in `runtime/bun/src/pending-reservation.ts` (refresh/lib.sh clock) and `runtime/bun/src/reservation.ts` (launcher boot-aware expiry, consumed by `launcher/resume.ts`). Their clock contracts remain deliberately separate; the Python launcher implementation is retired.
+A message on disk, a line submitted to a terminal and a teammate reading
+the message are three different events. TAP records receipts under
+`.tap/bus/receipts/`. None of those events proves the requested work is done.
 
-**Watch templates (D-arch-3):** mechanical bodies (settle = seen; blocked-report to the armer; no run narrative) are core machinery. `evaluate-prompt.md` and `evaluator-verdict.schema.json` are orchestrate, because they judge done_when. Arm-time template override is the escape hatch. Default templates are core machinery. CONTRACT may cite D-arch-3.
+Start with `tap team` to see if a teammate is blocked on a prompt.
+Use `tap show <id>` to inspect the message and its receipts without settling
+it. A notification can arrive twice. Check the original ID before sending
+another request. The [delivery contract](../skills/tap/protocol/delivery/reliability.md)
+explains when a retry is possible and what the receipts establish.
 
-**Harness identity capture seam (D-arch-4, tap-4hn + tap-3xw3):** direct native session identity enters through the harness-local SessionStart adapter. Core `tap register` / `tap in` may copy an attested harness-provided id into the acting registry because that is core-owned seat provenance; the hook performs no second-store restamp. OpenCode has no SessionStart-equivalent hook today, so plugin-provided identity from a manual bare `tap in` stamps the acting row when available and otherwise leaves native picker/latest behavior to the harness.
+This design assumes cooperating agents under one local user. A process with
+access to your files can read or change the bus. Review the [trust model](../SECURITY.md)
+before adding a teammate.
 
-## File ownership map (operative surfaces)
+## Where to change things
 
-The runtime is Bun/TypeScript under `runtime/bun/`; `runtime/bun/main.ts` routes each verb to its handler. The shell dispatcher, verb scripts, shell library and Python helpers that earlier versions of this map listed no longer exist.
+TAP ships as one checkout. The three names below describe responsibilities
+within it. Start at the [Bun command router](../runtime/bun/main.ts) to find
+the handler for a particular command.
 
-- **core:** `runtime/bun/src/` outside `launcher/`: the verbs in `verbs/`; delivery in `courier.ts` and `submit-frame.ts`; the bus and registries in `bus.ts`, `registry.ts` and `index-home.ts`; spool redelivery in `spool-*.ts`; pane and tmux primitives in `tmux.ts`; watch machinery in `watch-*.ts`, except the evaluator files listed under orchestrate; `skills/tap/scripts/watch-templates/{probe,continue,notice}.md`; `skills/tap/SKILL.md`, `GUIDE.md`, `QUICK-REFERENCE.md`, and compatibility `USAGE.md`; the one-page CONTRACT plus detailed `skills/tap/protocol/`; the transport, liveness and watch smokes under `skills/tap/scripts/smoke/`.
-- **launcher:** `runtime/bun/src/launcher/`, and the native session dispatcher in `runtime/bun/main.ts`. Coverage lives in `runtime/bun/test/launcher-*.test.ts`, the native session/completion suites, and session-* smokes. The launcher adapts acting-registry rows into its in-memory value object; it owns no state-reader library of its own.
-- **orchestrate:** the role skills under `skills/`, such as `skills/lead/`, `skills/drive/` and `skills/conduct/`; the evaluator in `runtime/bun/src/watch-evaluator.ts` and `watch-evaluate.ts`; `watch-templates/evaluate-prompt.md` + `evaluator-verdict.schema.json`; `runtime/bun/test/watch-evaluator.test.ts`.
-- **neither (meta/harness-local):** `bin/tap` + `scripts/tap.sh` shims, `install.sh` (single installer stays), `.claude-plugin/`, `hooks/`, `skills/self/` (harness-local).
+| What you want to change | Where to start |
+|---|---|
+| How agents divide work or review it | [Lead](../skills/lead/SKILL.md), [pair](../skills/pair/SKILL.md) and [discuss](../skills/discuss/SKILL.md) skills |
+| How a CLI starts or resumes | [Launcher](../runtime/bun/src/launcher/), [launch reference](attach-launch-reference.md) |
+| How a seat is identified | [Registry](../runtime/bun/src/registry.ts), [machine index](../runtime/bun/src/index-home.ts), [registration](../runtime/bun/src/verbs/register.ts) |
+| How a request becomes a message | [Send](../runtime/bun/src/verbs/send.ts), [envelope](../runtime/bun/src/envelope.ts), [bus](../runtime/bun/src/bus.ts) |
+| When it's safe to type into a pane | [Courier](../runtime/bun/src/courier.ts), [submission checks](../runtime/bun/src/submit-frame.ts), [parked mail](../runtime/bun/src/spool-drain.ts) |
+| What counts as a read or a reply | [Read](../runtime/bun/src/verbs/read.ts), [reply](../runtime/bun/src/verbs/reply.ts) |
 
-## Arrow violations found (tap-bfb inventory) and remedies
+### The three packages
 
-1. **The watch tick (core, `watch-tick-run.ts`) calls the evaluator (`watch-evaluator.ts`) → evaluator model in-process** — the structural violation, and the evaluator's verdict path also *executes* `done:disarm`, so a JSON-only seam would leave that action unowned. **Parked,** with this recommendation: core keeps the mechanical pre-check + budget (unsettled-payload gate, ≤2 evaluations/episode) and executes an **allowlisted action opcode** returned in the verdict schema (`advance | notify_human | disarm`); orchestrate owns only prompt construction, model invocation, and verdict normalization, invoked as a subprocess/command resolved from the arm record. Absent evaluator ⇒ skip to the probe ladder (current `--evaluator none`). Explicitly rejected: sourcing an orchestrate `.inc` into the tick (packaging theater, not a seam); orchestrate deleting the lease or shelling into watch internals (wrong owner / arrow muddle).
-2. **Historical core reads of the launcher store** — resolved by the v0.20 acting-registry cutover. Admin, doctor, lifecycle, and routing no longer consult a launcher-owned session file; the migration command is the sole legacy reader.
-3. **Historical launcher helper group in `lib.sh`** — retired with the same cutover. Current state helpers are registry-owned, and the former shell library no longer exists.
+**tap-core** owns message delivery, receipts, the registry and pane checks.
+**tap-launcher** starts and resumes sessions. **tap-orchestrate** is where
+agents decide who should work on a problem and how to judge the result.
+For example, adding a review role usually takes a skill. The courier doesn't
+need to know what a good review looks like.
 
-## Current boundary status
+The [ownership rules](../skills/tap/protocol/transport/ownership.md) put core
+beneath the other two layers. The following details matter when changing code.
 
-The v0.20 acting-registry cutover discharged the launcher-store boundary debt: runtime has one current-seat authority, and old stores are refused as `old_store` rather than migrated. The evaluator seam (violation 1), dispatcher sub-dispatch, separate install targets, and any physical directory re-homing remain separate boundary decisions rather than incidental cleanup in session lifecycle work.
+* **Registry reads (D-arch-1).** The team registry is the source of current
+  seat state. Diagnostics use that registry too. There is no second launcher
+  store to reconcile. TAP refuses incompatible stores with `old_store`.
+* **Reservations (D-arch-2).** The launcher can reserve a name before
+  registration finishes. Core owns the pending state. Keep the distinct
+  expiry rules in [registry refresh](../runtime/bun/src/pending-reservation.ts)
+  and [boot-aware reservations](../runtime/bun/src/reservation.ts).
+* **Watch (D-arch-3).** A timer can detect a quiet pane. Deciding whether the
+  work is complete takes judgment. The [watch tick](../runtime/bun/src/watch-tick-run.ts)
+  currently calls the [evaluator](../runtime/bun/src/watch-evaluator.ts) directly,
+  an exception to the intended separation. The evaluator can disarm the watch.
+  Keep the evaluation prompt and verdict schema separate from routine notifications.
+* **Session identity (D-arch-4).** A TAP name, a tmux pane and a CLI's native
+  conversation ID identify different things. Harness integration supplies
+  the native ID when available. Don't infer it from a shared working directory.
 
-## Lane choreography (pointer)
-
-Multi-driver runs record scope and custody transfers explicitly in TAP work orders. The `tap lane` CLI is retired; retain its old manifests and collaboration ledger as historical evidence. See [worktrees and handoffs](../skills/tap/references/worktrees-and-handoffs.md) for current coordination rules.
+For exact behavior, follow the [protocol index](../skills/tap/protocol/README.md).
+For why these choices matter, see the [design principles](PHILOSOPHY.md).

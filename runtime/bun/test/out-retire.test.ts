@@ -62,7 +62,8 @@ fld() { printf '%s\n' "$1" | cut -f"$2"; }
 while [ "$1" = "-L" ] || [ "$1" = "-S" ]; do shift 2; done
 if [ -f "$S/no-server" ]; then echo "$(cat "$S/no-server")" >&2; exit 1; fi
 if [ "$1" = "$FAKE_LAST_READ" ] || { [ "$FAKE_LAST_READ" = socket ] && case "$*" in *socket_path*) true ;; *) false ;; esac; }; then
-  if [ "$FAKE_LAST_FAILURE" = timeout ]; then sleep 1; else echo 'fork failed: Device not configured' >&2; exit 1; fi
+  # Keep the delay in the process the timeout kills so no child holds the scratch directory.
+  if [ "$FAKE_LAST_FAILURE" = timeout ]; then exec sleep 1; else echo 'fork failed: Device not configured' >&2; exit 1; fi
 fi
 case "$1" in
   display-message)

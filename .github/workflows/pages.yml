@@ -27,6 +27,7 @@ on:
       - "docs/setup.md"
       - "docs/cheatsheet*.html"
       - "docs/assets/theme.css"
+      - "docs/assets/tap.png"
       - "docs/assets/theme.js"
       - ".github/workflows/pages.yml"
 
@@ -67,7 +68,7 @@ jobs:
           cp docs/cheatsheet-level-1.html docs/cheatsheet-level-2.html docs/cheatsheet-level-3.html _site/
           cp docs/cheatsheet-level-4.html docs/cheatsheet-level-5.html _site/
           mkdir -p _site/assets
-          cp docs/assets/theme.css docs/assets/theme.js _site/assets/
+          cp docs/assets/theme.css docs/assets/theme.js docs/assets/tap.png _site/assets/
           touch _site/.nojekyll
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
