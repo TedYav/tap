@@ -18,7 +18,7 @@ const KEY_SEGMENT = /^[A-Za-z0-9_-]+$/;
  * census test in config.test.ts fails when the two lists drift. */
 export const EFFECTS: Record<string, string> = {
   debug: "capture and fidelity apply on the next debug start; always_on is checked on the next command",
-  advanced: "takes effect on the next roster read",
+  advanced: "cache settings apply on the next report and tmux recorder settings on the next debug start",
   experimental: "takes effect on the next fresh launch; existing seats keep their recorded mode",
   calibration: "takes effect on the next tap calibrate",
   sentinel: "takes effect on the next delivery",
@@ -69,7 +69,7 @@ const USAGE = [
   "  unset in the file prints its default marked '(default)'; --json adds source.",
   "tap config set <dotted.key> <value>",
   "  Round-trip-safe edit of the target table only; comments and unrelated tables survive.",
-  "  Values parse as TOML scalars: true/false, integer, or string.",
+  "  Values accept true/false, integers and strings. Advanced timing settings also accept decimal seconds.",
   "  notifications.command takes a TOML string array of literal argv tokens.",
   "tap config path",
   "  Print the resolved config file.",
@@ -99,14 +99,12 @@ function scalarValue(literal: string): unknown {
   return (Bun.TOML.parse(`v = ${literal}\n`) as Record<string, unknown>).v;
 }
 
-/** TOML literal for a CLI value: booleans and canonical integers pass
- * through, anything else is written as a quoted string (JSON string escaping
- * is TOML-compatible). Leading zeros are NOT integers here: Bun accepts `03`
- * as an integer while Python 3.11 tomllib — the launcher's parser — rejects
- * it, so the pass-through is restricted to forms both parsers accept. */
-function scalarLiteral(text: string): string {
+/** Only advanced timings opt in to decimals. Other tables may use "1.2" as
+ * a string. Require canonical digits because tomllib rejects Bun's `03`. */
+function scalarLiteral(text: string, advanced: boolean): string {
   if (text === "true" || text === "false") return text;
   if (/^[+-]?(0|[1-9][0-9]*)$/.test(text)) return text;
+  if (advanced && /^[+-]?(0|[1-9][0-9]*)\.[0-9]+$/.test(text)) return text;
   return JSON.stringify(text);
 }
 
@@ -558,7 +556,8 @@ export function cmdConfig(argv: string[], env: NodeJS.ProcessEnv = process.env):
       return answer(value, "file");
     }
 
-    let literal = scalarLiteral(rest[1]!);
+    const advanced = segments[0] === "advanced";
+    let literal = scalarLiteral(rest[1]!, advanced);
     if (key === "notifications.command") {
       try {
         const value = scalarValue(rest[1]!);
@@ -637,6 +636,14 @@ export function cmdConfig(argv: string[], env: NodeJS.ProcessEnv = process.env):
       if (JSON.stringify(walk(candidate, segments)) !== JSON.stringify(expected)) {
         process.stderr.write(`tap config: the edit for '${key}' would not re-parse to ${literal}; nothing written\n`);
         return 1;
+      }
+      // A quoted number round-trips as TOML but breaks the next catalog read.
+      if (advanced) {
+        try { parseAdvancedSettings(candidate, path); }
+        catch (error) {
+          process.stderr.write(`tap config: ${(error as Error).message}; nothing written\n`);
+          return 1;
+        }
       }
       if (edited !== source) {
         const mode = existsSync(readPath) ? statSync(readPath).mode & 0o777 : undefined;

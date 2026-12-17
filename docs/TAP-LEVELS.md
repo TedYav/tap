@@ -58,7 +58,7 @@ A role describes the job; a preset saves a harness, model and tuning. These
 quoted excerpts from one operator’s configuration show how to record
 strengths and staffing preferences. They are examples, not defaults or model
 benchmarks. Check the models available to your account and revise the notes as
-you learn. Ask `tap:config-wizard` to help adapt them to your configuration;
+you learn. Ask `tap:setup` to help adapt them to your configuration;
 do not replace your config with this excerpt. Only a private skill reference,
 a TODO comment and two typos have been removed or corrected. The quoted
 `/drive` and `/lead` shorthand refers to `tap:drive` and `tap:lead`.

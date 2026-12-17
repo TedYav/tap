@@ -31,6 +31,7 @@ export function seatStateFindings(seats: Record<string, Seat>, team: string): Se
     const unchecked = row.status !== "active" || state === "unknown";
     const attention = state === "blocked" || state === "error";
     const next = unchecked ? "re-run tap team doctor --only seat-state"
+      : row.agentStateReason === "context_limit" ? `tap compact ${row.handle}`
       : state === "error" ? `tap nudge ${team}/${row.handle}`
       : state === "blocked" ? `tap attach ${team}/${row.handle}` : undefined;
     return {

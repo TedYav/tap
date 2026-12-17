@@ -165,8 +165,7 @@ export function registryState(cwd: string, allowUnenrolled = false): RegistrySta
 // ---- tmux bootstrap ----
 
 export async function bootstrapTmux(ensure: typeof ensureTmuxServer = ensureTmuxServer): Promise<void> {
-  // A successful bootstrap may still warn (an unreadable config defaults to enabled).
-  try { await ensure(process.env, { warn: line => process.stderr.write(`${line}\n`) }); }
+  try { await ensure(process.env); }
   catch (error) { throw new Refusal(tmuxBootstrapFailure(error)); }
 }
 

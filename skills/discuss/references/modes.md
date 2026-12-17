@@ -6,7 +6,7 @@ Loaded just-in-time. All three modes share the deterministic loop (`loop-contrac
 
 Co-author or converge a plan/design with the peers.
 
-- **Ledger items** = open questions, objections, and unresolved decisions. Seed first with the question, source material and current state for each peer's independent position; send the driver's draft candidates only after every reply lands (`loop-contract.md` § Round 0).
+- **Ledger items** = open questions, objections, and unresolved decisions. Use the [chosen opening](loop-contract.md#round-0--choose-the-opening) for the first exchange.
 - **Disposition** = `accepted` (agreed answer, fold into the plan), `rejected_with_reason` (objection declined, reason recorded), `human_decision` (needs the human), `deferred` (out of scope for this pass).
 - **Converged** = every item dispositioned and every `accepted` item folded into the artifact (`resolved_by_revision`). Send `converged` with `--ref <plan>` for the plan.
 - Editing the artifact after `converged` is allowed — the terminal names the specific version it covered, and there is no re-attestation step; a later edit is simply outside what the terminal attested.

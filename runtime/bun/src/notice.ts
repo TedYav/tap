@@ -37,6 +37,7 @@ export type NoticeMode =
   | "park-expired"
   | "shell-mode"
   | "feedback-draft"
+  | "urgent-draft"
   | "stuck-readiness"
   | "lock-park"
   | "failed"
@@ -51,7 +52,7 @@ export function classifyNotice(outcome: string, settled: boolean, delivered = fa
   switch (outcome) {
     case "possible": return "unconfirmed";
     case "failed": return "failed";
-    case "park-expired": case "shell-mode": case "feedback-draft": case "stuck-readiness": case "unconfirmed": case "unrouted": case "lock-park": return outcome;
+    case "park-expired": case "shell-mode": case "feedback-draft": case "urgent-draft": case "stuck-readiness": case "unconfirmed": case "unrouted": case "lock-park": return outcome;
     default: throw new Error(`unknown notice outcome: ${outcome}`);
   }
 }
@@ -130,6 +131,9 @@ export const FEEDBACK_DRAFT_HELD = (id: string, target: string): string =>
 export const STUCK_READINESS_HELD = (id: string, target: string): string =>
   `DELIVERY STALLED: ${id} to ${target} is held with no harness activity.`;
 
+export const URGENT_DRAFT_HELD = (id: string, target: string) =>
+  `DELIVERY STOPPED: urgent message ${id} to ${target} stayed parked at the draft deadline.`;
+
 export function noticeBody(mode: NoticeMode, id: string, target: string, canon: string, detail: string, noticeId: string): string {
   if (mode === "sender_gone") throw new Error("sender_gone renders no notice");
   if (mode === "park-expired") return `PARK EXPIRED: ${id} to ${target} reached its retention limit.\n\n`
@@ -149,6 +153,9 @@ export function noticeBody(mode: NoticeMode, id: string, target: string, canon: 
     + `The payloads remain queued. The courier sends nothing extra and this alarm does not repeat for this hold.\n`
     + `Inspect ${target}'s pane; list the held mail with tap spool list, and this delivery with tap show ${id}.\n`;
   if (mode === "lock-park") return `${lockParkBody(id, target, detail)}\n`;
+  if (mode === "urgent-draft") return `${URGENT_DRAFT_HELD(id, target)}\n\n`
+    + `Automatic delivery stopped. Check the message with tap show ${id}.\n`
+    + `${detail}\nTo withdraw it while it is still parked, run tap cancel ${id} --spooled.\n`;
   let out = "";
   if (mode === "unrouted") {
     out += `NOT DELIVERED: ${id} to ${target} was never attempted.\n\n`;

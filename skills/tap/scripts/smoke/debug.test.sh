@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix='debug-', dir=os.environ['TMUX_TMPDIR'])
         return subprocess.run(['tmux','-S',socket,*args], env=env, cwd=p, capture_output=True, text=True, timeout=5)
     def tap(*args):
         return subprocess.run([str(root/'bin/tap'),'debug',*args], env=env, cwd=p, capture_output=True, text=True, timeout=15)
-    def tty_command(argv):
+    def tty_command(argv, expected=0):
         master, slave = pty.openpty()
         child = subprocess.Popen(argv, env=env, cwd=p, stdin=slave, stdout=slave, stderr=slave)
         os.close(slave)
@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(prefix='debug-', dir=os.environ['TMUX_TMPDIR'])
                         if error.errno == errno.EIO: break
                         raise
                 if child.poll() is not None: break
-            assert child.wait(timeout=2) == 0, output
+            assert child.wait(timeout=2) == expected, output
             return output.decode()
         finally:
             if child.poll() is None: child.kill(); child.wait()
@@ -88,6 +88,10 @@ exec "$REAL_BUN" "$@"
         tty_command(['bun',str(root/'runtime/bun/src/debug.ts'),'status','--json'])
         state = json.loads(tty_command(['bash','-c','exec 9>&2; export TAP_VERBOSE_FD=9; exec "$@"','_',str(root/'bin/tap'),'debug','on','--socket',socket,'--json']))
         assert (p/'fd-record').read_text().splitlines() == ['1110','0000'], 'public Bun inherited a TTY'
+        # Replay accepts redirected frames only. A TTY must refuse without waiting for input.
+        refused = tty_command([str(root/'bin/tap'),'debug','frame','codex','--json'], expected=2)
+        assert json.loads(refused)['error_class'] == 'usage_error', refused
+        assert (p/'fd-record').read_text().splitlines()[-1] == '0000', 'frame inherited a TTY'
         assert state['recording'] and not state['tmux_logging'] and state['mode']=='basic', state
         assert state['fidelity']=='best-effort' and state['sources']['tmux']['state']=='unmanaged', state
         run = pathlib.Path(state['directory'])

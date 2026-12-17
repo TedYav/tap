@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { approvalPrompt, detectAgentState } from "../src/agent-state";
+import { agentAtRest, approvalPrompt, detectAgentState } from "../src/agent-state";
+import { stripAnsi } from "../src/pane/geometry";
+import { classifyPane } from "../src/pane-state";
 import { keysAnswerPrompt } from "../src/recovery/effect";
-import { readFrame, sentinelSubmitDecision } from "../src/submit-frame";
+import { classifySubmitFrame, readFrame, sentinelSubmitDecision } from "../src/submit-frame";
 import { heldBlocker } from "../src/verbs/nudge-ladder";
 import { codexComposerIdle, opencodeComposerIdle } from "../src/launcher/readiness";
 import { teamStatus } from "../src/routing";
@@ -19,6 +21,67 @@ const cases = [
   { harness: "codex", file: "errors/codex-capacity.ansi", reason: "model_capacity", hold: false },
   { harness: "opencode", file: "errors/opencode-rate-limit.txt", reason: "rate_limit", hold: false },
 ] as const;
+
+describe("Claude context exhaustion", () => {
+  const frame = read("errors/claude-context-limit.ansi");
+  const plain = stripAnsi(frame);
+  const [notice, warning, ...composer] = plain.split("\n");
+  const band = composer.join("\n");
+  const pair = `${notice}\n${warning}`;
+  const compact = "/compact [[sv:fixture]]";
+
+  test("the refusal is an error in both captures and leaves the composer available for compact", () => {
+    for (const screen of [frame, plain, plain.replace(/ · auto-compact is off.+/, ""), `${notice}\n\n${warning}\n\n${band}`]) {
+      const state = detectAgentState("claude", screen);
+      expect(state).toEqual({ agentState: "error", reason: "context_limit" });
+      expect(agentAtRest(state.agentState)).toBe(true);
+      expect(approvalPrompt("claude", screen)).toBe(false);
+    }
+    expect(classifyPane(frame, "claude", false).kind).toBe("ready");
+    expect(classifyPane(plain, "claude", false).kind).toBe("draft");
+    const staged = plain.replace("Once fixed, resend your message", compact);
+    expect(classifySubmitFrame(staged, "claude", compact, "237", true)).toMatchObject({ state: "staged", busy: false });
+  });
+
+  test("a refusal newly visible at the key boundary holds nudge only", () => {
+    for (const keys of [["Escape"], ["-l", "[[TAP v0.23 nudge]]"], ["Enter"]]) {
+      expect(keysAnswerPrompt("claude", frame, keys, true)).toContain("context is full");
+    }
+    expect(keysAnswerPrompt("claude", frame, ["-l", "/compact"], false)).toBeNull();
+  });
+
+  test("an older API or quota error cannot authorize a nudge over the current refusal", () => {
+    for (const file of ["claude-api-disconnected.txt", "claude-quota-footer.txt"]) {
+      const previous = read(`errors/${file}`).split("\n─")[0];
+      const screen = `${previous}\n${plain}`;
+      expect(detectAgentState("claude", screen).reason).toBe("context_limit");
+      expect(heldBlocker("claude", screen)).toContain("context is full");
+    }
+  });
+
+  test("partial, stale and quoted warnings leave a usable prompt idle", () => {
+    for (const screen of [
+      `${notice}\n${band}`, `${warning}\n${band}`, plain.replace("0% remaining", "5% remaining"),
+      `${pair}\n⏺ Compacted.\n${band}`, `${plain}\n${read("claude/done-real.txt")}`,
+      `${plain}\n⏺ Newer output`, `${plain}\n❯ Newer prompt`,
+      `⏺ Bash(example)\n${notice}\n     ${warning!.trim()}\n${band}`,
+      `❯ ${pair}\n${band}`, band.replace("Once fixed, resend your message", pair),
+      `${notice}\n ${warning}\n${band}`,
+    ]) expect(detectAgentState("claude", screen).agentState).toBe("idle");
+    expect(detectAgentState("claude", pair).agentState).toBe("unknown");
+  });
+
+  test("live work and permission gates take precedence", () => {
+    for (const screen of [`✶ Thinking… (5s · ↓ 1.2k tokens)\n${plain}`, plain + "\n  esc to interrupt"]) {
+      expect(detectAgentState("claude", screen).agentState).toBe("working");
+    }
+    const modal = `${pair}\n${read("claude/blocked-real.txt")}`;
+    expect(approvalPrompt("claude", modal)).toBe(true);
+    expect(classifyPane(modal, "claude", false).kind).toBe("no-band");
+    expect(classifySubmitFrame(modal, "claude", compact, "237", true).held).toBe("approval");
+    expect(keysAnswerPrompt("claude", modal, ["-l", "/compact"], false)).not.toBeNull();
+  });
+});
 
 describe("captured blocked screens", () => {
   test("a compact OpenCode error frame is launch-ready even inside the generic alert tail", () => {

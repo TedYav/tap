@@ -29,6 +29,11 @@ Crew dismissal is pane-scoped. `tap out <crew>` (including --hard/--kill), `tap 
 
 The retirement leaf in `out-retire.ts` acquires reset mutation custody before the acting-registry lock, revalidates selection and the expected row identity, runs the existing local obligation gate, and publishes through the shared lossless row/tombstone codec. Callers hold no lock; the leaf never calls a public lifecycle entry. A replacement instance refuses before retirement or pane effects. The hard-removal transaction owns its own custody and shares the inner codec rather than acquiring the leaf's locks again.
 
+After the guarded stop, a missing or dead pane confirms dismissal (exit 0)
+even if the recorded process generation cannot be read. An unanswerable tmux
+query or a live pane with unreadable process evidence leaves the stop unknown
+(exit 1). Inspect the pane before retrying.
+
 Receipts distinguish the requested action from the mechanism. JSON uses `lifecycle_action`, `mechanism`, `registry_fate` and `outcome`; crew out and crew shutdown share `mechanism=crew-dismiss`. Registry events keep their fixed fields: ordinary out uses `action=unregistered`, crew shutdown uses `action=shutdown`, and `detail=lifecycle_action=<action>;mechanism=<id>` carries the requested spelling and shared mechanism without changing the event line grammar. A retained pane reports `outcome=retired_pane_retained` and its reason.
 
 **Crew acting registry (tap-dduzi):** Before creating a crew window, `tap crew add` resolves the acting registry through the existing team authority helper. Post-registration recipe persistence uses that registry, including the enrolled post-flip location; the retired bus `registry.json` is not a fallback. An unavailable acting registry refuses before window creation. Registration can MOVE authority (the born-live first-entry fold creates the acting store mid-flight), so after the register child succeeds, `tap crew add` re-resolves the acting registry fresh and persists the recipe there. A failed or empty fresh re-resolution fails closed — best-effort unregister, cleanup of the crew-owned window, and a typed `registry_unreachable` refusal before launch — never a fallback to an ambient or retired store.

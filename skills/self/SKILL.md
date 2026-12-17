@@ -1,6 +1,6 @@
 ---
 name: self
-description: "When invoking compact, rebrief, goal, loop, or clear on this seat, inject a supported harness control into its pane. Free text after compact or rebrief guides the summary and tells the resumed seat where to pick up; it is not work to do first."
+description: "Compact, rebrief, clear, set a goal, or start a loop. Text after compact or rebrief guides the resumed seat."
 argument-hint: 'compact|rebrief|clear [--notify <seat>] [--model <name>] [--effort <level>] [<what to keep, and what to do after the reset>]|goal|loop'
 allowed-tools: 'Bash, Read, Grep, Glob, Write'
 role: maker

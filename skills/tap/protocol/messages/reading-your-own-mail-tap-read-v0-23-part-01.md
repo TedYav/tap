@@ -6,6 +6,12 @@
 <!-- TAP_SOURCE_BYTES_BEGIN -->
 ## Reading your own mail (`tap read`) (v0.23)
 
+When the recipient first reads a new item found in `tap poll` before seeing its
+doorbell, the agent acknowledges it in one visible line. Name the sender's team
+and handle. Quote the poll preview as text when present. An absent preview stays
+absent. Repeat reads, inspection and failed reads need no notice. The notice
+belongs in the agent's output and has no effect on receipts or reply obligations.
+
 `tap read <id|team/id|12hex> [--force] [--by <me>] [--team <name>]` is the RECIPIENT's verb and the
 other half of the side-effect split. The discriminator is the side effect, not the name: an ack that
 is not required is worse than useless, but if an agent reads its payloads through the CLI anyway the

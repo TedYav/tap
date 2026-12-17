@@ -27,6 +27,16 @@ passed.
 
 **Grace deadline after a pre-effect refusal (tap-2m079):** Authorized grace-expiry backup/clear/submit remains unchanged. If a standard grace-window park's deadline probe refuses delivery while the recipient is present (for example, a live clear fence), and no possible-attempt marker exists, it stays eligible for later probes under the existing waiter lease and positive cadence. A marker is rechecked under the entry claim before solo or digest delivery. Marker presence, including empty or torn evidence, forbids this recovery; historical possible-effect residue is never retried merely because its probe history looks pre-effect.
 
+**Urgent mail behind a draft.** With `injection.behavior=wait` (including
+legacy `warn`), an urgent `pending-input` park in the busy class also keeps
+its waiter after the grace window if there is no possible-attempt marker.
+The warning deadline cannot authorize a draft clear. A later probe still
+checks the live policy, recipient, cancellation and input holds. Before the
+draft deadline, the original interrupt can run. At or after that deadline,
+an urgent draft still governed by `wait` delivers as ordinary mail, keeping
+the sender's urgency but sending no interrupt key into a later turn. This does not
+change ordinary mail, watcher probe deadlines or other urgent park reasons.
+
 **Grace deadline after a possible attempt (tap-2d6h2):** A grace-window entry
 with an `.attempted` marker cannot enter another recipient injection or digest.
 At its deadline, including recovery of an already-escalated entry, the courier
@@ -42,6 +52,17 @@ records observation and remains open). `cancel --spooled` accepts retained
 unconfirmed custody and records `unconfirmed_withdrawn`, without asserting
 non-delivery. Repeated drains preserve
 the notice identity and do not repeat its possible pane effect.
+
+**Urgent draft stopped under clobber.** If a live pane still blocks an
+urgent draft at its deadline before any possible attempt, the first escalation
+tries to publish one `<id>-draft-held` sender notice. This applies to a
+bypass seat under `clobber`, outside the watcher's own probe. The notice
+does not renew permission to interrupt, clear input or submit. The original
+stays parked. The addressee can use `tap read <id>` (across teams,
+`tap read <sender-team>/<id>`). The sender can check `tap show <id>` or
+withdraw with `tap cancel <id> --spooled`. A resend coalesces with the park.
+The escalation precedes publication. A crash between them can leave the
+message parked without a notice. Later drains do not repeat the wake.
 
 **Terminal solo redelivery after a possible attempt (tap-67y3s):** A solo spool
 redelivery that ends submit-unverified (rc 5) or rate-refused with attempt evidence

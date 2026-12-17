@@ -136,6 +136,23 @@ test("a malformed cancellation stays in the observed denominator", () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("a confirmed draft clear leaves the first retry as the first ring, including in older rolling cohorts", () => {
+  const root = mkdtempSync(join(tmpdir(), "tap-stats-clear-"));
+  try {
+    const bus = newBus(root, "team");
+    placed(bus, "a", "2026-10-10T00:00:00Z");
+    put(bus, "a", "attempted", { effect: "possible" });
+    history(bus, "a", [{ retry: uuid(1), event: "request", actor: "courier", trigger: "draft-clear" }]);
+    marker(bus, "a", 1, "2026-10-10T00:00:30Z");
+    const stats = (days: number) => deliveryStats({ [bus]: "team" }, { days, now: NOW, env: { TAP_INDEX_HOME: root } });
+    expect(stats(7).total).toMatchObject({ retry_first_rings: 1, extra_rings: 0 });
+    expect(stats(1).rolling.extra_rings).toBe(0);
+    marker(bus, "a", 2, "2026-10-10T00:01:00Z");
+    expect(stats(7).total).toMatchObject({ retry_first_rings: 1, extra_rings: 1 });
+    expect(stats(1).rolling.extra_rings).toBe(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("retry idle-submit licenses are neither extra rings nor invalid attempt markers", () => {
   const f = fixture();
   try {

@@ -251,6 +251,20 @@ function add(into: Counts, from: Counts): void {
   for (const key of ["under_1h", "from_1h_to_24h", "over_24h"] as const) into.unobserved[key] += from.unobserved[key];
 }
 
+function historyFor(listing: Listing, id: string): ReturnType<typeof retryHistory> {
+  // An archived retry history lives beside that month's receipts.
+  try { return retryHistory(dirname(listing.dir.get(`${id}.retries.jsonl`)!), id); }
+  catch { return { rows: [], malformed: 0, unreadable: true }; }
+}
+
+function originalRing(listing: Listing, id: string, history?: ReturnType<typeof retryHistory>): boolean {
+  if (!listing.attempted.has(id)) return false;
+  // The clear consumed .attempted before the courier could paste anything.
+  // Only a positive receipt for that transition discounts the original.
+  return !listing.retries.has(id) || !(history ?? historyFor(listing, id)).rows.some(r =>
+    r.event === "request" && r.trigger === "draft-clear" && r.actor === "courier");
+}
+
 /** Count one cohort message into its night. Returns its admitted retry count. */
 function count(n: Counts, m: Message, ctx: Context): number {
   const { bus, team, id, listing } = m;
@@ -270,11 +284,8 @@ function count(n: Counts, m: Message, ctx: Context): number {
   const invalidMarkers = admitted.length - markers.length;
   const spooled = rowRetry(join(bus, "spool"), id)?.retry;
   const requested = new Set<string>(), closed = new Set<string>();
-  if (listing.retries.has(id)) {
-    // retryHistory reads `<home>/receipts/<id>.retries.jsonl`: home is the parent of whichever receipts directory holds it.
-    let history: ReturnType<typeof retryHistory>;
-    try { history = retryHistory(dirname(listing.dir.get(`${id}.retries.jsonl`)!), id); }
-    catch { history = { rows: [], malformed: 0, unreadable: true }; /* an id retry.ts refuses has no readable history */ }
+  const history = listing.retries.has(id) ? historyFor(listing, id) : undefined;
+  if (history) {
     if (history.malformed || history.unreadable || invalidMarkers) ctx.malformed.push({ team, bus, id, malformed_lines: history.malformed,
       unreadable: history.unreadable, ...(invalidMarkers ? { invalid_markers: invalidMarkers } : {}) });
     for (const r of history.rows) {
@@ -296,7 +307,7 @@ function count(n: Counts, m: Message, ctx: Context): number {
   }
   const times = admitted.flatMap(a => a.at === undefined ? [] : [a.at]).sort((a, b) => a - b);
   // A ring is extra only after an evidenced pane attempt: the original's, or an earlier retry's.
-  let prior = listing.attempted.has(id);
+  let prior = originalRing(listing, id, history);
   for (const at of times) {
     if (!prior) { n.retry_first_rings++; prior = true; continue; }
     n.extra_rings++;
@@ -372,7 +383,7 @@ export function deliveryStats(buses: Record<string, string>, options: { days: nu
     messages++; since = m.ms;
     // The same validity rule as the nightly count: a marker that does not parse or names another id is no ring.
     const admitted = (m.listing.markers.get(m.id) ?? []).filter(marker => admittedAt(m.listing, m.id, marker) !== undefined).length;
-    rings += m.listing.attempted.has(m.id) ? admitted : Math.max(0, admitted - 1);
+    if (admitted) rings += originalRing(m.listing, m.id) ? admitted : admitted - 1;
   }
   const rate = ratio(rings, messages);
   return {

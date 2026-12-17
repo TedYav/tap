@@ -23,8 +23,17 @@ tap_hook_run() {
   [ -z "$err" ] || printf '%s\n' "$err" >&2
 }
 # A release artifact has no Bun on PATH; its libexec/tap/bun runs the compiled router as Bun.
+# In a checkout with no bun on PATH, try Bun's own installer locations (absolute paths only).
 bun="$REPO/libexec/tap/bun"
-if [ ! -x "$bun" ] && ! bun="$(command -v bun 2>/dev/null)"; then
+if [ ! -f "$bun" ] || [ ! -x "$bun" ]; then
+  bun="$(command -v bun 2>/dev/null || true)"
+  if [ -z "$bun" ]; then
+    for _bun in "${BUN_INSTALL:+$BUN_INSTALL/bin/bun}" "${HOME:+$HOME/.bun/bin/bun}"; do
+      case "$_bun" in /*) [ -f "$_bun" ] && [ -x "$_bun" ] && { bun="$_bun"; break; } ;; esac
+    done
+  fi
+fi
+if [ -z "$bun" ]; then
   echo "tap: shell guard skipped: Bun is not on this agent's PATH, so the command ran unchecked. Fix: put Bun on that PATH, or rerun $REPO/install.sh" >&2
   exit 0
 fi

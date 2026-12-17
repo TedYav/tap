@@ -1031,6 +1031,8 @@ test("same-pane residue does not turn an idempotent rebind into a new identity",
     const d = f.door(["scout", "--pane", f.addr]);
     expect(d.code, d.out + d.err).toBe(0);
     expect(f.seats().scout?.instance).toBe("scout|kept");
+    expect(d.out).toContain("you have re-joined as repo/scout");
+    expect(d.out).not.toContain("a fresh instance");
     // A `tap role` label rides the row through a rebind.
     expect(f.seats().scout?.role).toBe("leader");
     expect(f.seats().residue).toBeUndefined();
@@ -1976,10 +1978,11 @@ test.each(["parent-one", "parent-two", undefined])("crew add preserves a retaine
   } finally { removeScratchTree(f.root); }
 });
 
-test.each(["claude", "codex"])("post-add %s capture uses the observed child subdirectory for native process identity", harness => {
+test.each([["claude", false], ["codex", false], ["claude", true], ["codex", true]] as const)(
+  "post-add %s capture uses the verified child workdir (outside team root=%p)", (harness, outside) => {
   const f = fixture();
   try {
-    const subdir = join(f.repo, "nested"); mkdirSync(subdir);
+    const subdir = join(outside ? f.root : f.repo, "nested"); mkdirSync(subdir);
     const sid = "55555555-5555-4555-8555-555555555555";
     const store = harness === "claude" ? join(f.home, ".claude/projects", subdir.replaceAll("/", "-"))
       : join(f.home, ".codex/sessions/2026/10/23");
@@ -2003,11 +2006,23 @@ printf '%s\\n' 'p4242' 'fcwd' 'n${subdir}' 'n${transcript}'
     chmodSync(join(f.bin, "ps"), 0o755); chmodSync(join(f.bin, "lsof"), 0o755);
     f.writeRegistry({ team: { name: "repo", worktree_root: f.repo }, seats: {
       child: { status: "active", delivery: "pane", crew: true, instance: "child-one", pane: f.addr, pane_id: "%2",
-        harness, session: "repo/seat", server_epoch: f.epoch, server_socket: "/fake/socket" },
+        harness, cwd: subdir, session: "repo/seat", server_epoch: f.epoch, server_socket: "/fake/socket" },
     } });
-    const result = f.door(["child", "--pane", f.addr, "--crew"], {
-      TAP_REGISTER_CREW_CAPTURE_ONLY: "1", TAP_CALLER_SELECTED_INSTANCE: "child-one", TAP_TMUX_SOCKET_PATH: "/fake/socket",
-    });
+    const capture = { TAP_REGISTER_CREW_CAPTURE_ONLY: "1", TAP_CALLER_SELECTED_INSTANCE: "child-one", TAP_TMUX_SOCKET_PATH: "/fake/socket" };
+    const args = ["child", "--pane", f.addr, "--crew"];
+    if (outside) {
+      expect(f.door(args, capture).code).not.toBe(0);
+      args.push("--override-worktree");
+      const doc = readFileSync(f.registry, "utf8");
+      const moved = JSON.parse(doc);
+      moved.seats.child.cwd = f.repo;
+      f.writeRegistry(moved);
+      const before = readFileSync(f.registry, "utf8");
+      expect(f.door(args, capture).code).not.toBe(0);
+      expect(readFileSync(f.registry, "utf8")).toBe(before);
+      writeFileSync(f.registry, doc);
+    }
+    const result = f.door(args, capture);
     expect({ code: result.code, err: result.err }).toMatchObject({ code: 0 });
     expect(f.seats().child).toMatchObject({ harness_session_id: sid, session_attribution_trust: "process",
       crew_identity_capture: { decision: "accepted", observed_harness_session_id: sid } });

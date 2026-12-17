@@ -43,13 +43,17 @@ else { if(args.includes("cancel")) rmSync(root+"/state/copy", {force:true}); app
   const env = { ...process.env, HOME: root, XDG_CONFIG_HOME: join(root, "config"), TAP_HOME: join(root, "bus"),
     TAP_INDEX_HOME: join(root, "index"), TAP_SERVER_EPOCH: "srv:900:100", TAP_BOOT_ID: "boot:1",
     PATH: join(root, "bin") + ":" + process.env.PATH, FAKE_ROOT: root, TAP_TUI_SETTLE_SCALE: "0.01" };
-  const detective = (...args: string[]) => {
+  const enroll = () => {
     mkdirSync(join(root, ".tap"), { recursive: true });
     if (!readdirSync(join(root, ".tap")).includes("bus")) symlinkSync(join(root, "bus"), join(root, ".tap/bus"));
     writeFileSync(join(root, "index/global-registry.json"), JSON.stringify({ schema: "0.20", teams: { testteam: { root, registry_location: join(root, "bus/registry.json") } } }));
+  };
+  const detective = (...args: string[]) => {
+    enroll();
     return spawnSync("bash", [resolve(import.meta.dir, "../../../scripts/tap.sh"), "detective", ...args], { cwd: root, env, encoding: "utf8", timeout: 40000 });
   };
-  return { root, env, detective, run: (...args: string[]) => spawnSync("bash", [resolve(import.meta.dir, "../../../bin/tap"), "nudge", "peer", ...args], { cwd: root, env, encoding: "utf8", timeout: 25000 }), effects: () => readFileSync(join(root, "state/effects"), "utf8") };
+  const nudge = (...args: string[]) => spawnSync("bash", [resolve(import.meta.dir, "../../../bin/tap"), "nudge", ...args], { cwd: root, env, encoding: "utf8", timeout: 25000 });
+  return { root, env, detective, enroll, nudge, run: (...args: string[]) => nudge("peer", ...args), effects: () => readFileSync(join(root, "state/effects"), "utf8") };
 }
 
 test("public nudge report-only config preserves a staged sentinel and copy mode", () => {
@@ -62,6 +66,29 @@ test("public nudge report-only config preserves a staged sentinel and copy mode"
   expect(f.effects()).toBe("");
   expect(readFileSync(join(f.root, "state/frame"), "utf8")).toBe(before);
 }, 20000);
+
+test("Claude context exhaustion holds single and fan-out nudges before any key, even with a staged wire", () => {
+  const f = fixture();
+  const registry = join(f.root, "bus/registry.json");
+  const doc = JSON.parse(readFileSync(registry, "utf8"));
+  Object.assign(doc.seats.peer, { harness: "claude", instance: "peer-i1" });
+  writeFileSync(registry, JSON.stringify(doc));
+  f.enroll();
+  for (const file of ["harness", "list-harness"]) writeFileSync(join(f.root, "state", file), "claude");
+  const frame = readFileSync(join(import.meta.dir, "fixtures/agent-state/errors/claude-context-limit.ansi"), "utf8");
+  writeFileSync(join(f.root, "state/frame"), frame);
+  const dry = f.run("--dry-run");
+  expect(dry.status, dry.stderr).toBe(0);
+  expect(dry.stdout).toContain("would hold: Claude context is full");
+  const fan = f.nudge("--harness", "claude", "--team", "testteam");
+  expect(fan.status, fan.stderr).toBe(1);
+  expect(fan.stdout).toContain("testteam/peer  held (blocker_held: Claude context is full");
+  writeFileSync(join(f.root, "state/frame"), frame.replace(/^❯.*$/m, "❯ [[TAP v0.23 nudge]]"));
+  const single = f.run("--no-interrupt");
+  expect(single.status, single.stderr).toBe(1);
+  expect(single.stderr).toContain("Claude context is full");
+  expect(f.effects()).toBe("");
+}, 30000);
 
 test("--dry-run wins over aggressive config, even with obstructed composer", () => {
   const f = fixture('[recovery]\naggressiveness = "aggressive"\n');

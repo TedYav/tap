@@ -4,6 +4,7 @@ const US = "\x1f";
 function str(value: unknown): string { return typeof value === "string" ? value : ""; }
 
 export interface RegistryRow {
+  instance?: string;
   /** The seat's `tap role` label, carried to the roster. */
   role?: unknown;
   model?: unknown;

@@ -16,9 +16,9 @@ export interface SentinelFields {
   kind: string;
   reply: string;
   urgency?: string;
-  /** The direct send that may press the interrupt key; spool redelivery never does. */
+  /** Direct interrupt intent. Parked wires add attribution only after the key. */
   interrupt?: boolean;
-  /** A sender's explicit same-id retry (`tap resend`): this doorbell may have rung before. */
+  /** Same-id retry after a draft clear or explicit resend. */
   retry?: boolean;
   path: string;
   /** Cross-team callers must supply affirmative index evidence to omit path=. */
@@ -91,8 +91,7 @@ export function renderSentinel(f: SentinelFields): string {
   if (f.kind !== "digest" && f.urgency) out += ` ${f.urgency}`;
   // tap-1i81h: Claude renders the cancelled tool call as "interrupted by user",
   // so the line right after it says who pressed the key. The envelope's
-  // `urgency` survives into plain spool redelivery; this tag rides only the
-  // send that may interrupt.
+  // A deferred delivery adds its attribution only if it sends the key.
   if (f.interrupt && f.urgency === "urgent") out += " agent-interrupt";
   // A retry re-rings the same id; it grants no authority and never interrupts.
   if (f.retry) out += " retry";
@@ -182,28 +181,63 @@ const JSON_TEXT = /^"(?:[^"\\]|\\.)*"/u;
 const WIRE_HEAD = new RegExp(`^\\[\\[TAP v0\\.23 (ask|note) ((?:${WIRE_TOKEN}/)?${WIRE_TOKEN})(?= |: |\\]\\])`);
 const PREVIEW_HEAD = new RegExp(`^ preview(?:\\(${WIRE_TOKEN}\\))?=`);
 
+/** A parked first delivery can still interrupt. Insert the tag only at the
+ * producer's urgent slot, never in the id, a preview, a path or inline text.
+ * A direct interrupt already has its tag. Retries have none of these rights. */
+export function attributeInterrupt(wire: string): string {
+  const head = WIRE_HEAD.exec(wire)?.[0];
+  if (!head) return wire;
+  return head + wire.slice(head.length).replace(
+    /^(?: escalate)? urgent(?= preview=| path=|: |\]\]$)/, "$& agent-interrupt");
+}
+
 /** Strict producer grammar; unlike pane readers this never repairs visual wraps. */
 export function assertSentinelWire(text: string): void {
+  checkedWire(text, false);
+}
+
+/** Omit only parsed display fields after rendering. Rendering again with
+ * previews disabled could put an inline note body in their place. */
+export function fitClaudeSentinel(text: string, columns: number, rows: number): string {
+  if (!text.includes(" preview") || columns < 1 || rows < 1) return text;
+  const cells = Bun.stringWidth(text);
+  if (cells <= columns) return text;
+  if (cells > columns * rows) return checkedWire(text, true);
+  // A long token can leave the previous row partly empty. Estimate a break
+  // before it and full-width splits within it. Only the frame proves landing.
+  let used = 0;
+  for (const word of text.split(" ")) {
+    const width = Bun.stringWidth(word);
+    if (used && used + 1 + width > columns) { rows--; used = 0; }
+    used += (used ? 1 : 0) + width;
+    while (used > columns) { rows--; used -= columns; }
+    if (rows < 1) return checkedWire(text, true);
+  }
+  return text;
+}
+
+function checkedWire(text: string, omitPreviews: boolean): string {
   const refuse = (): never => { throw new InvalidSentinelWire(); };
   if (CONTROL.test(text) || !text.endsWith("]]")) refuse();
   // An early closer would leave bytes outside the one delivery sentinel.
   if (text.slice(0, -2).includes("]]")) refuse();
-  if (text === "[[TAP v0.23 nudge]]") return;
+  if (text === "[[TAP v0.23 nudge]]") return text;
   if (text.startsWith('[[TAP v0.23 nudge message=')) {
     const quoted = text.slice('[[TAP v0.23 nudge message='.length, -2);
     let value: unknown;
     try { value = JSON.parse(quoted); } catch { refuse(); }
     if (typeof value !== "string" || !sentinelBodyInlineable(value) || CONTROL.test(value) || value.includes("[[")) refuse();
-    return;
+    return text;
   }
   const head = WIRE_HEAD.exec(text);
   if (!head) refuse();
+  let kept = head![0];
   let rest = text.slice(head![0].length, -2);
   while (rest) {
     if (rest.startsWith(": ")) {
       const body = rest.slice(2);
       if (head![1] !== "note" || !sentinelBodyInlineable(body) || CONTROL.test(body)) refuse();
-      return;
+      break;
     }
     const preview = PREVIEW_HEAD.exec(rest);
     if (preview) {
@@ -219,12 +253,15 @@ export function assertSentinelWire(text: string): void {
     if (rest.startsWith(" path=")) {
       const path = rest.slice(6);
       if (!path.startsWith("/")) refuse();
-      return;
+      break;
     }
     const tag = /^ (urgent|critical|escalate|digest|agent-interrupt|retry)(?= |: |$)/.exec(rest);
     if (!tag) refuse();
+    if (omitPreviews) kept += tag![0];
     rest = rest.slice(tag![0].length);
   }
+  // Inline text and paths consume the entire remainder, including lookalikes.
+  return omitPreviews ? kept + rest + "]]" : text;
 }
 
 /** One gate at the delivery typing seam, including effect adapters used by tests. */

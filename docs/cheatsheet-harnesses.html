@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TAP — Choose a harness. Save a preset.</title>
+<title>Agent CLIs and starter presets | TAP</title>
 <script src="assets/theme.js"></script>
 <script>initTheme();</script>
 <style>
@@ -178,6 +178,10 @@ a {
 
 
 table {width:100%;border-collapse:collapse} th,td {text-align:left;padding:10px;border-bottom:1px solid var(--line);vertical-align:top} .table-wrap {overflow-x:auto} li {margin-bottom:8px}
+#starter-presets table { min-width: 0 }
+@media (max-width: 480px) {
+  #starter-presets th, #starter-presets td { padding: 8px 5px; font-size: .92rem }
+}
 </style>
 <link rel="stylesheet" href="assets/theme.css">
 </head>
@@ -185,15 +189,66 @@ table {width:100%;border-collapse:collapse} th,td {text-align:left;padding:10px;
 <main>
 <header>
 <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Light theme" disabled>Light theme</button>
-<p class="eyebrow">TAP · Guide</p><h1>Choose a harness. Save a preset.</h1><p class="intro">A harness is the agent CLI. A preset saves its model and tuning. Run <code>tap presets</code> to see the choices configured on your machine.</p><nav class="nav" aria-label="Documentation"><a href="index.html">Home</a><a href="cheatsheet.html">Get started</a><a href="cheatsheet-install.html">Install</a><a href="cheatsheet-first-team.html">First team</a><a href="cheatsheet-harnesses.html" aria-current="page">Harnesses &amp; presets</a><a href="cheatsheet-collaboration.html">Collaboration</a><a href="cheatsheet-skills.html">Skills</a></nav></header>
-<section><h2>Supported harnesses</h2><p class="scroll-hint">On a narrow screen, scroll sideways to see every column.</p><div class="table-wrap" tabindex="0" role="region" aria-label="Supported harnesses"><table><thead><tr><th scope="col">Harness key</th><th scope="col">Executable</th><th scope="col">Wizard detection</th><th scope="col">Permission policy</th></tr></thead><tbody>
-<tr><th scope="row">claude</th><td><code>claude</code></td><td>Yes</td><td>bypass / auto</td></tr>
-<tr><th scope="row">codex</th><td><code>codex</code></td><td>Yes</td><td>bypass / auto</td></tr>
-<tr><th scope="row">cursor</th><td><code>cursor-agent</code></td><td>Yes</td><td>bypass / auto</td></tr>
-<tr><th scope="row">opencode</th><td><code>opencode</code></td><td>Yes</td><td>No TAP auto selector; native permission configuration applies</td></tr>
-<tr><th scope="row">agy</th><td><code>agy</code></td><td>Yes</td><td>bypass / auto</td></tr>
-<tr><th scope="row">hermes</th><td><code>hermes</code></td><td>Yes; no simple starter. Choose a catalog preset or add your own</td><td>Native permission configuration applies</td></tr>
-</tbody></table></div><p>The wizard finds commands on PATH. Sign-in, model access and provider configuration still belong to each CLI.</p><p><strong>Bypass</strong> removes Claude, Codex, Cursor and Antigravity permission checks. <strong>Codex auto</strong> uses a workspace sandbox and automatic approval review, with no human approval dialog. Claude auto uses its harness approval policy; Cursor auto uses its automatic review; Antigravity auto stops for every permission request. Choose the mode in <code>tap setup --machine</code>; do not hide conflicting bypass flags in a preset.</p></section>
+<p class="eyebrow">TAP · Guide</p>
+<h1>Choose a CLI. Save a preset.</h1>
+<p class="intro">A harness is the CLI your agent runs in. A preset saves the model and settings you like. Start with <code>tap launch claude</code> to use Claude Code without a preset.</p>
+<nav class="nav" aria-label="Documentation"><a href="index.html">Home</a><a href="cheatsheet.html">Get started</a><a href="cheatsheet-install.html">Install</a><a href="cheatsheet-first-team.html">First team</a><a href="cheatsheet-harnesses.html" aria-current="page">Harnesses &amp; presets</a><a href="cheatsheet-collaboration.html">Collaboration</a><a href="cheatsheet-skills.html">Skills</a></nav>
+</header>
+
+<section aria-labelledby="harnesses">
+<h2 id="harnesses">Launch an agent</h2>
+<p>Open the CLI and sign in once before launching it through TAP. The setup wizard finds installed CLIs on your <code>PATH</code>.</p>
+<p class="scroll-hint">Scroll sideways to see all three columns.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Agent CLIs and launch commands">
+<table>
+<thead><tr><th scope="col">CLI</th><th scope="col">Launch command</th><th scope="col">Default permissions</th></tr></thead>
+<tbody>
+<tr><th scope="row">Claude Code</th><td><code>tap launch claude</code></td><td>Claude can approve routine actions.</td></tr>
+<tr><th scope="row">Codex</th><td><code>tap launch codex</code></td><td>Workspace sandbox with automatic approval review.</td></tr>
+<tr><th scope="row">Cursor (<code>cursor-agent</code>)</th><td><code>tap launch cursor</code></td><td>Cursor reviews actions automatically.</td></tr>
+<tr><th scope="row">Antigravity (<code>agy</code>)</th><td><code>tap launch agy</code></td><td>Waits for you at each permission prompt.</td></tr>
+<tr><th scope="row">OpenCode 2.x</th><td><code>tap launch opencode</code></td><td>Uses your OpenCode configuration.</td></tr>
+</tbody>
+</table>
+</div>
+<p>For Gemini, use Antigravity. The separate <code>gemini</code> CLI isn’t supported.</p>
+<p>Run <code>tap setup --machine</code> to change permission modes. <a href="https://github.com/TedYav/tap/blob/main/docs/GETTING-STARTED.md#choose-bypass-mode">Bypass mode</a> lets agents act with your permissions. Choose it only for agents you trust.</p>
+</section>
+
+<section class="section" id="starter-presets">
+<h2>Starter presets</h2>
+<p>Setup skips presets by default. Run <code>tap setup --machine</code> and choose <strong>keep it simple</strong> for a CLI to add its starters. For Claude Code and Codex, you also choose the effort level.</p>
+<p>Claude Code resolves its model aliases at launch. For other starters, “Latest” means the version in <a href="https://github.com/TedYav/tap/blob/main/skills/tap/config/config.v3.toml">TAP’s catalog</a> when you add the preset. Updating TAP leaves saved presets alone. Run <code>tap presets</code> to see your model IDs and aliases.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Starter presets">
+<table>
+<thead><tr><th scope="col">Preset</th><th scope="col">Harness</th><th scope="col">Model</th></tr></thead>
+<tbody>
+<!-- Regenerate with TAP_UPDATE_FIXTURES=1 bash runtime/bun/test/run.sh runtime/bun/test/starter-guide.test.ts -->
+<!-- starter rows -->
+<tr><th scope="row"><code>opus</code></th><td>claude</td><td>Latest Opus</td></tr>
+<tr><th scope="row"><code>fable</code></th><td>claude</td><td>Latest Fable</td></tr>
+<tr><th scope="row"><code>sonnet</code></th><td>claude</td><td>Latest Sonnet</td></tr>
+<tr><th scope="row"><code>astra</code></th><td>codex</td><td>Latest Astra</td></tr>
+<tr><th scope="row"><code>sol</code></th><td>codex</td><td>Latest Sol</td></tr>
+<tr><th scope="row"><code>luna</code></th><td>codex</td><td>Latest Luna</td></tr>
+<tr><th scope="row"><code>grok</code></th><td>cursor</td><td>Latest Grok</td></tr>
+<tr><th scope="row"><code>gemini</code></th><td>agy</td><td>Latest Gemini Flash</td></tr>
+<!-- starter rows -->
+</tbody>
+</table>
+</div>
+<p>OpenCode models depend on your providers. Run <code>opencode models</code> to see what you can use.</p>
+</section>
+
+<section class="section">
+<h2>Launch with a preset</h2>
+<p>Once you’ve saved <code>astra</code>, start a Codex session named <code>reviewer</code>.</p>
+<pre><code>tap launch astra reviewer</code></pre>
+<p>Here <code>astra</code> selects the model and settings. Ask a teammate to “reach out to <code>reviewer</code>” to contact that session. Run <code>tap team</code> to see who’s already there.</p>
+<p>If you enabled Bash or Zsh aliases during setup, open a new terminal and try <code>astra review</code>. That shortcut names the session <code>astra-review</code>.</p>
+<p>To save another model or change the effort, ask your agent to use the <a href="https://github.com/TedYav/tap/blob/main/skills/setup/SKILL.md">configuration wizard</a>. TAP keeps your choices in <code>~/.config/tap/config.toml</code> by default.</p>
+</section>
+
 <section class="section" id="add-a-cli">
 <h2>Add a CLI</h2>
 <p>If your CLI is missing, ask your agent to build an integration in your fork. This takes a code change. A preset only saves options for a CLI that TAP already supports.</p>
@@ -201,44 +256,6 @@ table {width:100%;border-collapse:collapse} th,td {text-align:left;padding:10px;
 <blockquote class="quote">Add support for <code>my-cli</code> to TAP. Show me how you’ll start it in tmux, tell an empty prompt from a draft or permission dialog, and verify that a message went through. Test it in a throwaway project before using it on my team.</blockquote>
 <p>The <a href="https://github.com/TedYav/tap/blob/main/skills/extend/SKILL.md">extension skill</a> lists the files to change. Working integrations are welcome as <a href="https://github.com/TedYav/tap/blob/main/CONTRIBUTING.md">pull requests</a>.</p>
 </section>
-<section class="section"><h2>Reference presets</h2><p>★ marks the wizard’s simple starter choices. For Claude/Codex starters, the wizard replaces the reference effort below with your chosen default. “Choose myself” keeps the selected catalog entries. Hermes has reference entries but no wizard starter.</p><p class="scroll-hint">On a narrow screen, scroll sideways to see every column.</p><div class="table-wrap" tabindex="0" role="region" aria-label="Reference presets"><table><thead><tr><th scope="col">Preset</th><th scope="col">Harness</th><th scope="col">Model</th><th scope="col">Reference effort</th></tr></thead><tbody>
-<tr data-preset="opus"><th scope="row"><code>opus</code> ★</th><td>claude</td><td><code>opus[1m]</code></td><td>medium</td></tr>
-<tr data-preset="opus-high"><th scope="row"><code>opus-high</code></th><td>claude</td><td><code>opus[1m]</code></td><td>high</td></tr>
-<tr data-preset="opus-xhigh"><th scope="row"><code>opus-xhigh</code></th><td>claude</td><td><code>opus[1m]</code></td><td>xhigh</td></tr>
-<tr data-preset="fable"><th scope="row"><code>fable</code> ★</th><td>claude</td><td><code>fable</code></td><td>medium</td></tr>
-<tr data-preset="fable-high"><th scope="row"><code>fable-high</code></th><td>claude</td><td><code>fable</code></td><td>high</td></tr>
-<tr data-preset="fable-xhigh"><th scope="row"><code>fable-xhigh</code></th><td>claude</td><td><code>fable</code></td><td>xhigh</td></tr>
-<tr data-preset="sonnet"><th scope="row"><code>sonnet</code> ★</th><td>claude</td><td><code>sonnet</code></td><td>high</td></tr>
-<tr data-preset="astra-med"><th scope="row"><code>astra-med</code></th><td>codex</td><td><code>gpt-6.2-astra</code></td><td>medium</td></tr>
-<tr data-preset="astra-fast"><th scope="row"><code>astra-fast</code></th><td>codex</td><td><code>gpt-6.2-astra</code></td><td>medium</td></tr>
-<tr data-preset="astra"><th scope="row"><code>astra</code> ★</th><td>codex</td><td><code>gpt-6.2-astra</code></td><td>high</td></tr>
-<tr data-preset="astra-ponytail"><th scope="row"><code>astra-ponytail</code></th><td>codex</td><td><code>gpt-6.2-astra</code></td><td>xhigh</td></tr>
-<tr data-preset="astra-xhigh"><th scope="row"><code>astra-xhigh</code></th><td>codex</td><td><code>gpt-6.2-astra</code></td><td>xhigh</td></tr>
-<tr data-preset="astra-max"><th scope="row"><code>astra-max</code></th><td>codex</td><td><code>gpt-6.2-astra</code></td><td>max</td></tr>
-<tr data-preset="gpt-spark"><th scope="row"><code>gpt-spark</code></th><td>codex</td><td><code>gpt-5.3-codex-spark</code></td><td>high</td></tr>
-<tr data-preset="sol"><th scope="row"><code>sol</code> ★</th><td>codex</td><td><code>gpt-6.2-sol</code></td><td>high</td></tr>
-<tr data-preset="sol-xhigh"><th scope="row"><code>sol-xhigh</code></th><td>codex</td><td><code>gpt-6.2-sol</code></td><td>xhigh</td></tr>
-<tr data-preset="sol-ponytail"><th scope="row"><code>sol-ponytail</code></th><td>codex</td><td><code>gpt-6.2-sol</code></td><td>xhigh</td></tr>
-<tr data-preset="sol-max"><th scope="row"><code>sol-max</code></th><td>codex</td><td><code>gpt-6.2-sol</code></td><td>max</td></tr>
-<tr data-preset="luna"><th scope="row"><code>luna</code> ★</th><td>codex</td><td><code>gpt-6-luna</code></td><td>high</td></tr>
-<tr data-preset="luna-fast"><th scope="row"><code>luna-fast</code></th><td>codex</td><td><code>gpt-6-luna</code></td><td>high</td></tr>
-<tr data-preset="grok"><th scope="row"><code>grok</code> ★</th><td>cursor</td><td><code>grok-4.7-high</code></td><td>in model name</td></tr>
-<tr data-preset="glm"><th scope="row"><code>glm</code></th><td>opencode</td><td><code>tokenrouter/z-ai/glm-5.2</code></td><td>—</td></tr>
-<tr data-preset="glm53"><th scope="row"><code>glm53</code></th><td>opencode</td><td><code>zai-coding-plan/glm-5.3</code></td><td>—</td></tr>
-<tr data-preset="glm53-flash"><th scope="row"><code>glm53-flash</code></th><td>opencode</td><td><code>zai-coding-plan/glm-5.3-flash</code></td><td>—</td></tr>
-<tr data-preset="kimi"><th scope="row"><code>kimi</code></th><td>opencode</td><td><code>synthetic/hf:moonshotai/Kimi-K3</code></td><td>—</td></tr>
-<tr data-preset="hermes-agent"><th scope="row"><code>hermes-agent</code></th><td>hermes</td><td><code>deepseek/deepseek-v4-pro</code></td><td>—</td></tr>
-<tr data-preset="hermes-goalie"><th scope="row"><code>hermes-goalie</code></th><td>hermes</td><td><code>deepseek/deepseek-v4-flash-0731</code></td><td>—</td></tr>
-<tr data-preset="gemini-low"><th scope="row"><code>gemini-low</code></th><td>agy</td><td><code>gemini-3.8-flash-low</code></td><td>in model name</td></tr>
-<tr data-preset="gemini"><th scope="row"><code>gemini</code> ★</th><td>agy</td><td><code>gemini-3.8-flash-high</code></td><td>in model name</td></tr>
-<tr data-preset="luna-xhigh"><th scope="row"><code>luna-xhigh</code></th><td>codex</td><td><code>gpt-6-luna</code></td><td>xhigh</td></tr>
-</tbody></table></div><p>This is the shipped catalog, not your active configuration. Source: <a href="https://github.com/TedYav/tap/blob/main/skills/tap/config/config.v3.toml">config.v3.toml</a>. Fast and Ponytail presets are optional. Ponytail is a third-party plugin that encourages simpler solutions. The OpenCode provider prefixes are examples. Run <code>opencode models</code> for the choices on your installation.</p></section>
-<section class="section"><h2>Add a preset</h2><p>Add a uniquely named table to <code>~/.config/tap/config.toml</code> (or your XDG config location). For example:</p><pre><code>[presets.my-astra]
-harness = "codex"
-params.model = "gpt-6.2-astra"
-params.config = ["model_reasoning_effort=medium", "service_tier=default"]</code></pre><p>Claude uses <code>params.effort = "medium"</code>. Cursor and agy encode effort in the model name; OpenCode and Hermes keep provider-specific tuning. A preset is complete: <code>tap session launch</code> refuses <code>--model</code> and <code>--effort</code> alongside one, so edit the preset or choose a different one. It still accepts <code>--env NAME=value</code> for environment variables. <code>tap crew add --preset</code> is stricter and also refuses <code>--env</code>; a crew seat on a bare harness needs an explicit <code>--model</code>.</p><pre><code>tap presets
-tap session launch my-astra writer</code></pre></section>
-<section class="section"><h2>Add a shell shortcut</h2><p>The setup wizard offers Bash/Zsh aliases for its selected presets. Open a new terminal to load them. For a custom preset, a manual shell alias can be:</p><pre><code>alias my-astra='tap session launch my-astra'</code></pre><p>Put it in your shell’s startup file to keep it. Then <code>my-astra writer</code> launches that preset as <code>writer</code>. Wizard aliases also support a name suffix: <code>astra review</code> creates <code>astra-review</code>.</p></section>
 <footer class="footer"><a href="index.html">All documentation</a> · <a href="https://github.com/TedYav/tap/blob/main/docs/GETTING-STARTED.md">Full guide</a> · <a href="https://github.com/TedYav/tap/blob/main/skills/tap/QUICK-REFERENCE.md">Command reference</a></footer>
 </main>
 </body>

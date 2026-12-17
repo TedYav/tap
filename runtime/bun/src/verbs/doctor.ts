@@ -843,7 +843,7 @@ function startupTmuxProbes(findings: Finding[], env: NodeJS.ProcessEnv, registry
       severity: "info",
       name: "tmux_persistent_server",
       detail: { pid, socket, exit_empty: "off", behavior: "server stays alive after its last session closes", next: "no action needed" },
-      problem: "tmux has exit-empty off: the server stays alive after its last session closes; TAP sets this when starting a server",
+      problem: "tmux has exit-empty off: the server stays alive after its last session closes",
       next: "no action needed",
     });
   }

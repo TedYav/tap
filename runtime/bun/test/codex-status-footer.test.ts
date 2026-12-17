@@ -52,6 +52,14 @@ test("the status row alone, without a warning row, is chrome as well", () => {
   expect(enter(frameWithoutWarning, "auto")).toBe("ready");
 });
 
+test("persistent effort is recognized with a directory and an optional title", () => {
+  for (const title of ["", " · Inspect project"]) {
+    const screen = edit({ status: `model persistent · ~/project${title}` });
+    expect(composerHoldsExactly(screen, "codex", wire)).toBe(true);
+    expect(readComposerFrame(screen.replace(wire, "/compact"), "codex")).toBe("/compact");
+  }
+});
+
 test("the reasoning label, a missing title and extra items all read as the same footer", () => {
   for (const status of ["GPT-6.1-Sol default · ~/project", "gpt-6-astra high · ~/project · Fix the bug", "GPT-6.1-Sol low fast · /work/tree · A · B", "x default · ~/p-1 · Ünïcode title"]) {
     expect(readComposerFrame(edit({ status }), "codex"), status).toBe(wire);
@@ -107,4 +115,80 @@ test("why bypass passed and AUTO did not: containment versus sole content on the
   // Bypass's composerMatches/sentinelSubmitDecision only needs the wire visible in the input tail.
   expect(composerMatches(unknown, "codex", wire, false, undefined, true)).toBe(true);
   expect(enter(unknown, "bypass")).toBe("ready");
+});
+
+// Synthetic 0.177.3 geometry. The visible draft ends above a colored
+// separator, then two status rows. Neither belongs in the retained text.
+test("bordered Codex backup excludes the model row and right-aligned F2 warning", () => {
+  const draft = "sample text for the meeting";
+  const edge = "\x1b[38;2;112;112;112m" + "─".repeat(200);
+  const prompt = "\x1b[1m\x1b[39m›\x1b[0m " + draft.padEnd(198);
+  const status = "\x1b[39m  \x1b[38;2;120;203;215mModel medium fast\x1b[39m · Context 89% left · sample";
+  const warning = " ".repeat(175) + "⚠ \x1b[38;2;217;200;12m2 warnings\x1b[39m · \x1b[1mf2\x1b[0m to view";
+  const view = [edge, prompt, " ".repeat(200), edge, status, warning].join("\n");
+  expect(readComposerFrame(view, "codex")).toBe(draft);
+  expect(classifyPane(view, "codex", false)).toMatchObject({text:draft});
+  expect(readComposerFrame(view.replace(prompt, prompt + "\n  keep this line"), "codex")).toContain("keep this line");
+  const staged = view.replace(draft, wire);
+  expect(composerHoldsExactly(staged, "codex", wire)).toBe(true);
+  for (const changed of [
+    staged + "\n  more to type", staged.replace(wire, wire + "x"),
+    staged.replace(wire, wire + "\n  extra line"), staged.replace(edge, ""),
+    staged.replace(status, "  plain text"), staged.replace(edge, edge.slice(0, -1)),
+  ]) expect(composerHoldsExactly(changed, "codex", wire)).toBe(false);
+});
+
+test("bordered Codex keeps the model and warning out across a painted status wrap", () => {
+  const edge = "\x1b[38;2;99;99;99m" + "─".repeat(42);
+  const color = "\x1b[38;2;171;133;240m", end = "\x1b[39m";
+  const short = "\x1b[49m  " + color + "model high" + end + " · " + color + "Context 90%" + end;
+  const page = [edge, "› /compact", edge, short, "  " + color + "left · 22K window · app ·" + end,
+    "  " + color + "weekly 80% left" + end, "  ⚠ 1 warning · f2 to view"].join("\n");
+  expect(readComposerFrame(page, "codex")).toBe("/compact");
+  expect(readComposerFrame(page.replace("  " + color + "left", "  left"), "codex")).not.toBe("/compact");
+  expect(readComposerFrame(page + "\n  extra", "codex")).not.toBe("/compact");
+});
+
+test("bordered Codex ignores Braille paint but retains edits on the staged row", () => {
+  const edge = "\x1b[38;5;243m" + "─".repeat(100);
+  const page = [edge, "› " + wire + " ⡀", "  ⠂", edge, "  \x1b[38;5;123mmodel high\x1b[39m · Context 97% left"].join("\n");
+  expect(readComposerFrame(page, "codex")).toBe(wire);
+  expect(enter(page, "auto")).toBe("ready");
+  expect(enter(page.replace("⡀", "⡀X"), "auto")).not.toBe("ready");
+});
+
+test("bordered Codex accepts the shortcuts hint only after a painted status", () => {
+  const edge = "\x1b[38;5;243m" + "─".repeat(100);
+  const hint = "  \x1b[1m?\x1b[0m for shortcuts";
+  const status = "  \x1b[38;5;123mmodel high\x1b[39m · Context 97% left";
+  const page = [edge, "› " + wire, edge, status, hint].join("\n");
+  expect(readComposerFrame(page, "codex")).toBe(wire);
+  expect(enter(page, "auto")).toBe("ready");
+  expect(readComposerFrame(page.replace(status, "  unknown"), "codex")).not.toBe(wire);
+  expect(readComposerFrame(page.replace(wire, wire + "\n  ? for shortcuts"), "codex")).toContain("? for shortcuts");
+});
+
+test("only proven Codex borders distinguish a mixed wire from unknown chrome", () => {
+  const edge = "\x1b[38;5;243m" + "─".repeat(100);
+  const view = (input: string) => [edge, "› " + input, edge, "  \x1b[38;5;123mmodel high\x1b[39m · Context 97% left"].join("\n");
+  for (const extra of ["x" + wire, wire + "xy", wire + "\n  still typing"]) {
+    expect(classifySubmitFrame(view(extra), "codex", wire, "100", true)).toMatchObject({ state: "changed", fused: true });
+    expect(enter(view(extra), "bypass")).toBe("withhold");
+  }
+  const wrapped = view(wire.slice(0, 38) + "\n  " + wire.slice(38));
+  expect(classifySubmitFrame(wrapped, "codex", wire, "100", true).state).toBe("staged");
+  expect(enter(wrapped, "bypass")).toBe("ready");
+  expect(classifySubmitFrame("› " + wire + "\n  unrecognized footer", "codex", wire, "100", true).state).toBe("staged");
+});
+
+test("a bordered Codex preview quoting spinner paint can land but a new edit still withholds Enter", () => {
+  const note = wire.replace("]]", ' preview="⠋ Codex is working"]]');
+  const edge = "\x1b[38;5;243m" + "─".repeat(132);
+  const view = (input: string) => [edge, "› " + input, edge, "  \x1b[38;5;123mmodel high\x1b[39m · Context 97% left"].join("\n");
+  expect(classifySubmitFrame(view(note), "codex", note, "132", true).state).toBe("staged");
+  expect(classifySubmitFrame(view(note), "codex", note, "132", true, true).state).toBe("staged");
+  expect(composerHoldsExactly(view(note), "codex", note)).toBe(true);
+  expect(sentinelSubmitDecision(view(note), "codex", note, true).action).toBe("submit");
+  expect(classifySubmitFrame(view(note + "e"), "codex", note, "132", true)).toMatchObject({ state: "changed", fused: true });
+  expect(classifySubmitFrame(view(note.replace("working", "typing")), "codex", note, "132", true).state).not.toBe("staged");
 });

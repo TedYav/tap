@@ -49,7 +49,7 @@ import { buildChain, evaluate, realSeams as realEvaluatorSeams, testInt } from "
 import { armPath, noticeOrNotify, notifyHuman } from "./watch-notice";
 import { loadRegistry, seatMap, type RegistryDoc } from "./registry";
 import { teamRegistryRefusal } from "./register-authority";
-import { clearPause, fieldValue, isFile, readLoose, set as leaseSet, snapshotLines } from "./watch-lease";
+import { clearPause, fieldValue, isFile, readLoose, set as leaseSet, snapshotLines, withLock } from "./watch-lease";
 import { activeSeatRows, activityFloor, blockedKeysJson, courierDisposition, isExempt, parseResetEpoch, probeReceipt, readRegistryText, realWedge, skipSetJson } from "./watch-tick";
 // TODO(C): import the hoisted roster door once the roster door is exported out of the verb layer
 // (leader reply); until then the batch classifier is
@@ -100,7 +100,7 @@ export interface TickSeams {
   /** `_watch_clear_pause`. */
   clearPause(now: string, armedAt: string, pausedAt: string, pausedUntil: string): boolean;
   /** `_watch_lease_current <armed_at>`. */
-  leaseCurrent(armedAt: string): boolean;
+  leaseCurrent(armedAt: string, episode?: string): boolean;
   /** `watch/reminders.json` exists. */
   remindersPresent(): boolean;
   /** `remind.ts fire <arm_at>`: 0, or nonzero when it failed (the tick returns 1). */
@@ -408,8 +408,8 @@ export async function runTick(s: TickSeams, env: NodeJS.ProcessEnv = process.env
       carriedProbeSeat = ""; carriedProbeAt = "0";
       consecutiveDefers = "0"; deferSeat = "";
     } else {
-      s.set(["episode_started_at", now, "current_rung", "0", "consecutive_defers", "0", "last_probe_at", "0", "notified_at", "0", "evaluator_calls", "0",
-        "probed_seats", "[]", "defer_seat", "", "queued_probe_id", "", "queued_probe_seat", ""]);
+      if (!s.set(["episode_started_at", now, "current_rung", "0", "consecutive_defers", "0", "last_probe_at", "0", "notified_at", "0", "evaluator_calls", "0",
+        "probed_seats", "[]", "defer_seat", "", "queued_probe_id", "", "queued_probe_seat", ""])) return 0;
       currentRung = "0"; consecutiveDefers = "0"; lastProbeAt = "0"; probedJson = "[]"; deferSeat = "";
     }
   } else if (carriedProbeSeat !== "") {
@@ -427,7 +427,7 @@ export async function runTick(s: TickSeams, env: NodeJS.ProcessEnv = process.env
     }
     if (cmp(s, String(elapsed), "elapsed", probeTimeout, "probe_timeout_seconds", "-ge")) {
       lastProbeAt = "0"; consecutiveDefers = "0"; deferSeat = "";
-      s.set(["last_probe_at", "0", "consecutive_defers", "0", "defer_seat", ""]);
+      if (!s.set(["last_probe_at", "0", "consecutive_defers", "0", "defer_seat", ""])) return 0;
     }
   }
   void consecutiveDefers; void deferSeat; // the incumbent tracked them locally past this point without reading them
@@ -450,6 +450,7 @@ export async function runTick(s: TickSeams, env: NodeJS.ProcessEnv = process.env
       }
       if (cmp(s, String(elapsed), "elapsed", probeTimeout, "probe_timeout_seconds", "-lt")) return 0;
     }
+    if (!s.leaseCurrent(armedAt, episodeStartedAt)) return 0;
     s.evaluate(roster);                              // ambiguity-resolution seam (U7); advisory
     if (!s.leaseCurrent(armedAt)) return 0;
     s.notifyHuman("chain exhausted (all eligible seats probed)");
@@ -482,12 +483,13 @@ export async function runTick(s: TickSeams, env: NodeJS.ProcessEnv = process.env
       }
     }
 
+    if (!s.leaseCurrent(armedAt, episodeStartedAt)) return 0;
     const probeArmer = armedBy || terminal || rung;
     const sent = sendProbe(s, rung, probeArmer, notDoneReason, probeTimeout);
     const tuple = `${sent.rc}:${sent.status}:${sent.delivery}`;
-    const advance = (extra: string[]): void => {
+    const advance = (extra: string[]): boolean => {
       probedJson = s.probedAppend(probedJson, rung);
-      s.set(["probed_seats", probedJson, "current_rung", String(arith(currentRung, "current_rung") + 1n), ...extra, "defer_seat", "", "consecutive_defers", "0"]);
+      return s.set(["probed_seats", probedJson, "current_rung", String(arith(currentRung, "current_rung") + 1n), ...extra, "defer_seat", "", "consecutive_defers", "0"]);
     };
     // A harness- or poll-queued probe's payload is already canonical: probe_timeout starts
     // now, and the deadline path owns its unconfirmed turn. Unrecorded, the rung would be
@@ -500,7 +502,7 @@ export async function runTick(s: TickSeams, env: NodeJS.ProcessEnv = process.env
     } else if (sent.rc === 3) {
       advance(["last_probe_at", "0"]);
     } else if (sent.rc === 1 && (sent.errorClass === "unsafe_target" || sent.errorClass === "unsupported_harness")) {
-      advance(["last_probe_at", "0"]);
+      if (!advance(["last_probe_at", "0"])) return 0;
       s.notifyHuman(`probe to '${rung}' refused (${sent.errorClass}): ${sent.detail || "terminal refusal"}; next: ${sent.action || "tap doctor"}`);
     }
   }
@@ -596,18 +598,55 @@ export function realTickSeams(a: RealTickArgs): TickSeams {
       snapshot: { seats: seatMap(doc), roster: out, panes: observed.panes ?? new Map(), at: testInt(tickNow) ?? 0n } });
     return (rosterCache = out);
   };
+  // The lease is replaced on every write. Compare the logical arm and
+  // episode, not the file inode: a heartbeat is harmless, but even a
+  // same-second rearm clears the episode. Follow our own episode writes.
+  const expected = new Map<string, string>();
+  const current = (rec: unknown) => {
+    for (const [key, value] of expected) if (fieldValue(rec, key) !== value) return false;
+    return true;
+  };
   return {
     now,
     // `tap_reset_fence_present`: `[ -f "$TAP_HOME/reset.fence.json" ]` (tap-reset-fence.sh) -- the RESET fence, a regular file
     fencePresent: () => isFile(join(bus, "reset.fence.json")),
     // `tap_watch_is_armed`: `[ -f arm.json ]` -- a directory or a fifo where the lease should be is not a lease
     armed: () => isFile(arm),
-    snapshot: () => { try { return snapshotLines(readLoose(arm)); } catch { return []; } },
+    snapshot: () => {
+      const rec = readLoose(arm);
+      for (const key of ["armed_at", "armed_by", "mode", "done_when", "silence_floor_at", "paused_at", "paused_until", "episode_started_at"]) {
+        expected.set(key, fieldValue(rec, key));
+      }
+      return snapshotLines(rec);
+    },
     field: (key) => { try { return cmdSubst(fieldValue(readLoose(arm), key)); } catch { return ""; } },
-    set: (pairs, expect) => { try { return leaseSet(arm, pairs, { ...env, ...(expect ?? {}) }) === 0; } catch { return false; } },
+    set: (pairs, expect) => {
+      try {
+        if (leaseSet(arm, pairs, { ...env, ...expect }, current) !== 0) return false;
+        for (let i = 0; i < pairs.length; i += 2) {
+          if (pairs[i] === "episode_started_at") expected.set("episode_started_at", pairs[i + 1]!);
+        }
+        return true;
+      } catch (error) {
+        process.stderr.write(`tap watch: could not save tick state: ${(error as Error).message}\n`);
+        return false;
+      }
+    },
     clearPause: (n, at, pa, pu) => { try { return clearPause(arm, n, at, pa, pu, env) === 0; } catch { return false; } },
-    // `_watch_lease_current`: `tap_watch_is_armed || return 1`, then the live record's armed_at
-    leaseCurrent: (armedAt) => { if (!isFile(arm)) return false; try { return cmdSubst(fieldValue(readLoose(arm), "armed_at")) === armedAt; } catch { return false; } },
+    leaseCurrent: (armedAt, episode) => {
+      // Check the snapshot again after slow pane reads. The lock protects the
+      // decision only: never hold it across the courier or an evaluator.
+      const check = () => {
+        const rec = readLoose(arm);
+        return current(rec) && fieldValue(rec, "armed_at") === armedAt
+          && (episode === undefined || fieldValue(rec, "episode_started_at") === episode);
+      };
+      try { return episode === undefined ? check() : withLock(arm, check); }
+      catch (error) {
+        process.stderr.write(`tap watch: could not verify the current episode: ${(error as Error).message}\n`);
+        return false;
+      }
+    },
     remindersPresent: () => isFile(join(bus, "watch", "reminders.json")),
     remindFire: (armAt) => { try { remindFire(join(bus, "watch", "reminders.json"), a.scripts, armAt, Number(now())); return 0; } catch (error) { process.stderr.write(`tap watch: reminders: ${(error as Error).message}\n`); return 1; } },
     remindFinish: (armAt) => { try { remindFinish(join(bus, "watch", "reminders.json"), armAt, false); return 0; } catch (error) { process.stderr.write(`tap watch: reminders: ${(error as Error).message}\n`); return 1; } },

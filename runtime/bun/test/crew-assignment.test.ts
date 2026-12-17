@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { assignCreatedCrew, type CreatedCrew } from "../src/crew-assignment";
-import { resolveContext } from "../src/context";
+import { resolveContext, TapError } from "../src/context";
 import { removeScratchTree } from "./support/scratch";
 
 const saved = new Map<string, string | undefined>();
@@ -57,17 +57,59 @@ test("verified creation assigns a tracked order to the exact crew with a durable
   expect(process.env.TAP_ASSIGN_VERB).toBeUndefined();
 });
 
+function refused(f: ReturnType<typeof fixture>): string {
+  try { f.assign(); } catch (error) {
+    if (!(error instanceof TapError)) throw error;
+    expect(error.code).toBe(1);
+    expect(error.errorClass).toBe("crew_assignment_unverified");
+    expect(error.detail).toContain("started t/child, not assigned");
+    expect(error.detail).toContain("do not rerun crew add");
+    expect(f.payloads()).toEqual([]);
+    return error.action;
+  }
+  throw new Error("unverified crew received the brief");
+}
+
+test("missing first-turn evidence points to the original crew and preserves the conditional retry", () => {
+  const f = fixture(), row = f.document.seats.child;
+  delete row.harness_session_id;
+  row.crew_identity_capture = { decision: "unavailable", reason: "no authoritative native identity: derived_ambiguous" };
+  f.save();
+  const before = readFileSync(f.registry, "utf8");
+  const action = refused(f);
+  expect(action).toContain(`(cd ${scratch} && tap doctor child)`);
+  expect(action).toContain("identity-only");
+  expect(action).toContain("tap help crew");
+  expect(action).toMatch(/crew_identity_capture is accepted.*child-one.*%1.*tap assign t\/child -f .*brief\.md --reply-to lane/);
+  expect(readFileSync(f.registry, "utf8")).toBe(before);
+});
+
+test("a pending exact resume can finish later without suggesting a first turn", () => {
+  const f = fixture(), row = f.document.seats.child;
+  row.identity_capture = { mode: "exact_resume", expected_harness_session_id: "native-one" };
+  row.crew_identity_capture = { decision: "unavailable" };
+  f.save();
+  const action = refused(f);
+  expect(action).toContain("tap doctor child");
+  expect(action).not.toContain("identity-only");
+  expect(action).toMatch(/accepted.*tap assign/);
+});
+
 for (const [name, change] of Object.entries({
   instance: { instance: "replacement" }, pane: { pane_id: "%2" }, parent: { crew_owner_instance: "replacement" }, status: { status: "suspended" }, crew: { crew: false },
   harness: { harness: "claude" }, model: { model: "another" }, preset: { preset: { name: "another", config_digest: "digest" } },
   digest: { preset: { name: "fixture", config_digest: "changed" } },
-  unavailable: { crew_identity_capture: { decision: "unavailable" } },
   quarantined: { crew_identity_capture: { decision: "quarantined", observed_harness_session_id: "native-one" } },
+  quarantineReason: { identity_quarantine_reason: "unexpected id", crew_identity_capture: { decision: "unavailable" } },
+  contradictory: { identity_capture_result: { decision: "quarantined" } },
   capture: { crew_identity_capture: { decision: "accepted", observed_harness_session_id: "another" } },
+  missingId: { crew_identity_capture: { decision: "accepted" } },
+  unknown: { crew_identity_capture: { decision: "unknown" } },
 })) test(`created crew ${name} mismatch refuses without assigning`, () => {
   const f = fixture(); Object.assign(f.document.seats.child, change); f.save();
-  expect(f.assign).toThrow("not assigned");
-  expect(f.payloads()).toEqual([]);
+  const action = refused(f);
+  expect(action).toContain("tap doctor child");
+  expect(action).not.toMatch(/tap (assign|send)|identity-only|--fix/);
 });
 
 test("an assignment refusal after creation retains the crew and names the partial outcome", () => {

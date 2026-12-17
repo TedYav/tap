@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { TapError, observeCallerIdentity, type ResolvedContext } from "./context";
-import { parseTarget, seats, teamContext } from "./crew-lifecycle";
+import { inferOwner, parseTarget, seats, teamContext } from "./crew-lifecycle";
 import { isCrew } from "./crew-ownership";
 import { assertCrewOwnerLink, captureCrewProcess, captureParentHarnessLifetime, fenceCrewLifetime, validateCrewProcess, type CrewProcess } from "./crew-lifetime";
 import { acquirePathLock, acquireRegistryLockAsync } from "./panelock";
@@ -53,8 +53,8 @@ export function parseCrewResume(argv: string[], replace = false): CrewResumeOpti
     } else if (arg.startsWith("-") || options.target) fail("usage_error", `unexpected argument '${arg}'`, "tap help crew");
     else { parseTarget(arg); options.target = arg; }
   }
-  if (options.target ? options.owners.length > 0 : options.owners.length === 0) fail("usage_error", "name one crew or one or more --owner handles", "tap help crew");
-  if (replace && options.owners.length) fail("usage_error", "relaunch --resume takes one crew", "tap help crew");
+  if (options.target && options.owners.length) fail("usage_error", "name one crew or one or more --owner handles", "tap help crew");
+  if (replace && !options.target) fail("usage_error", "relaunch --resume takes one crew", "tap help crew");
   return options;
 }
 
@@ -78,8 +78,7 @@ function ownerFor(all: Record<string, Row>, row: Row, expected?: Row): Row {
   return owner;
 }
 
-function activeHarness(proof: CrewProcess, row: Row): boolean {
-  const table = readProcessTable();
+export function activeHarness(proof: CrewProcess, row: Row, table = readProcessTable()): boolean {
   const actual = observeProcessHarness(proof.child.pid, table.table, table.ok, agentFamilies());
   return actual.state === "observed" && actual.family === row.harness;
 }
@@ -138,7 +137,11 @@ async function createPane(ctx: ResolvedContext, handle: string, row: Row, owner:
 }
 
 async function resumeOne(ctx: ResolvedContext, handle: string, expected: Row, options: CrewResumeOptions, scripts: string,
-  signal: AbortSignal): Promise<CrewResumeReceipt> {
+  interrupt: AbortSignal): Promise<CrewResumeReceipt> {
+  // The configured server command and readiness wait have independent bounds.
+  // Give the actual crew launch its normal deadline even after a slow cold start.
+  const phaseSignal = () => AbortSignal.any([interrupt, AbortSignal.timeout(30000)]);
+  let signal = phaseSignal();
   let pane = "", attempted = false;
   let operation: ReturnType<typeof acquirePathLock> = null;
   let reset: ReturnType<typeof acquireResetMutationLock> | undefined;
@@ -150,6 +153,11 @@ async function resumeOne(ctx: ResolvedContext, handle: string, expected: Row, op
     if (!row || !isCrew(row) || !sameRow(row, expected)) fail("crew_row_changed", `crew '${handle}' changed since selection`);
     const owner = ownerFor(all, row);
     const id = str(row.harness_session_id);
+    const capture = row.crew_identity_capture as Row | undefined;
+    if (row.identity_quarantine_reason || row.quarantined_harness_session_id || row.quarantined_transcript_path
+      || (row.identity_capture_result as Row | undefined)?.decision === "quarantined" || capture?.decision === "quarantined"
+      || (capture?.decision === "accepted" && capture.observed_harness_session_id !== id))
+      fail("no_exact_resume_identity", "crew conversation identity is quarantined or inconsistent", "inspect the crew before resuming");
     if (!NATIVE_CONVERSATION_ID.test(id)) fail("no_exact_resume_identity", `crew '${handle}' has no saved exact native conversation id`);
     const token = randomUUID();
     const recipe = await crewRecipeInvocation(ctx.team, handle, { ...row, launch_id: token }, process.env, false, signal, id, ctx.root);
@@ -178,7 +186,10 @@ async function resumeOne(ctx: ResolvedContext, handle: string, expected: Row, op
       return { handle, ok: true, outcome: "would_resume", harness_session_id: id };
     }
     reset = acquireResetMutationLock(ctx.bus.home, "crew resume", 1000, "shared");
+    signal.throwIfAborted();
+    signal = interrupt;
     await ensureTmuxServer(process.env, { signal });
+    signal = phaseSignal();
     fenceTestBarrier("crew-resume-before-create");
     await Bun.sleep(1); signal.throwIfAborted();
     let launchedProof: CrewProcess | null = null;
@@ -230,12 +241,25 @@ async function resumeOne(ctx: ResolvedContext, handle: string, expected: Row, op
   } finally { reset?.release(); operation?.release(); }
 }
 
+export { resumeOne as resumeRetainedCrew };
+
 export async function cmdCrewResume(argv: string[], scripts: string, replace = false): Promise<number> {
-  const options = parseCrewResume(argv, replace), targets = [options.target ?? options.owners[0]!].map(parseTarget);
-  const ctx = teamContext(targets[0]!.team), all = seats(ctx);
+  const options = parseCrewResume(argv, replace);
+  const spec = options.target ?? options.owners[0];
+  const target = spec ? parseTarget(spec) : undefined;
+  const ctx = teamContext(target?.team ?? ""), all = seats(ctx);
+  if (!target) {
+    const action = "tap crew resume --owner <handle>";
+    const owner = inferOwner(ctx, all, action);
+    const parent = all[owner]!;
+    if (parent.status !== "active" || !str(parent.instance) || parent.status_reason || parent.launch_id
+      || captureParentHarnessLifetime(ctx, owner).instance !== parent.instance)
+      fail("crew_owner_unidentified", "caller is not a ready parent", action);
+    options.owners.push(owner);
+  }
   const selected = new Set<string>();
   if (options.target) {
-    const handle = targets[0]!.handle;
+    const handle = target!.handle;
     if (!all[handle] || !isCrew(all[handle])) fail("not_found", `'${handle}' is not a retained crew`);
     selected.add(handle);
   } else for (const spec of options.owners) {
@@ -254,10 +278,7 @@ export async function cmdCrewResume(argv: string[], scripts: string, replace = f
         if (!options.json) process.stdout.write(`tap crew resume: ${ctx.team}/${handle}: untouched after interruption\n`);
         continue;
       }
-      const deadline = new AbortController(), timer = setTimeout(() => deadline.abort(new Error("crew launch deadline exceeded (30 seconds)")), 30000);
-      let result: CrewResumeReceipt;
-      try { result = await resumeOne(ctx, handle, all[handle]!, options, scripts, AbortSignal.any([signal, deadline.signal])); }
-      finally { clearTimeout(timer); }
+      const result = await resumeOne(ctx, handle, all[handle]!, options, scripts, signal);
       results.push(result);
       if (!options.json) process.stdout.write(`tap crew ${replace ? "relaunch --resume" : "resume"}: ${ctx.team}/${handle}: ${result.outcome}${result.pane_id ? ` in ${result.pane_id}` : ""}${result.detail ? ` — ${result.detail}; next: ${result.action}` : ""}\n`);
     }

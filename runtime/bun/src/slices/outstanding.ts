@@ -10,7 +10,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Context } from "../context";
 import { Bus } from "../bus";
-import { envelopeField, validateEnvelope } from "../envelope";
+import { envelopeField, readEnvelopeHeader, validateEnvelope } from "../envelope";
 import { ageNowEpoch, idAgeSeconds, parseIdStampEpoch } from "../ids";
 import { incomingForwarding, mailForwardingGrant } from "../forwarding-teams";
 import { loadRegistry, seatMap, type RegistryDoc } from "../registry";
@@ -25,6 +25,7 @@ function seatPresent(value: unknown): boolean {
   if (value && typeof value === "object") return Object.keys(value).length > 0;
   return Boolean(value);
 }
+function header(path: string): string { try { return readEnvelopeHeader(path); } catch { return ""; } }
 function text(path: string): string { try { return readFileSync(path, "utf8"); } catch { return ""; } }
 
 /**
@@ -148,7 +149,7 @@ function scanOutstanding(ctx: Pick<Context, "bus" | "team" | "registryPath">, me
       if (!receipts.has(`${id}.done`) || receipts.has(`${id}.cancelled`)) continue;
       const minted = parseIdStampEpoch(id);
       if (answerFloor !== null && minted !== null && minted < answerFloor) continue;
-      const raw = text(ctx.bus.payloadPath(id));
+      const raw = header(ctx.bus.payloadPath(id));
       const field = (key: string) => envelopeField(raw, key) ?? "";
       const parent = field("in_reply_to"), done = json(ctx.bus.donePath(id));
       if (!parent || !validateEnvelope(raw).ok || field("id") !== id || field("reply") !== "settle-only"
@@ -162,12 +163,12 @@ function scanOutstanding(ctx: Pick<Context, "bus" | "team" | "registryPath">, me
   type Row = { item: Record<string, any>; human: string; spool: boolean; held: boolean };
   const rows: Row[] = [];
   const openAsks: { id: string; row: Row; answered: () => string[] }[] = [];
-  const openIds: string[] = [], nudgeTarget = new Map<string, string>(), ages: number[] = [], targets = new Set<string>();
+  const openIds: string[] = [], nudgeTarget = new Map<string, string>(), targets = new Set<string>();
   let quarantined = 0, degraded = 0;
   const ladder = (id: string) => `Delivery not confirmed. Inspect with tap show ${id}; if it is still unread, tap resend ${id} rings it again under the same id.`;
   const add = (id: string, path: string, parked: boolean) => {
     if (settled(id)) return;
-    const raw = text(path);
+    const raw = header(path);
     // Bash's field reader stops at a closing fence OR EOF. Preserve that
     // legacy observation shape without changing the shared envelope validator.
     const observed = raw.startsWith("---\n") && !raw.split("\n").slice(1).includes("---")
@@ -194,22 +195,29 @@ function scanOutstanding(ctx: Pick<Context, "bus" | "team" | "registryPath">, me
     const age = idAgeSeconds(ageId, ageNowEpoch(), message => { stderr += message.replace(ageId, id); });
     if (age === null && !parked) writeErr(`tap outstanding: warning: could not parse send timestamp from id '${id}' -- including in results\n`);
     if (stale && age !== null && age < Number(stale)) return;
-    if (age !== null) ages.push(age);
     const to = field("to"), team = field("to_team"), display = team ? `${team}/${to}` : to;
-    let note = team && team !== ctx.team ? " [cross-team: settles on their bus]" : "";
-    if (!parked && !team && (field("cross_worktree") === "true" || (seats && !seatPresent(seats[to])))) note = " cross-worktree";
+    // A successor can view another team's outbound mail. Compare the
+    // addressee with the bus carrying the message, not the viewer's team.
+    const relay = !!team && team !== busTeam;
+    const crossWorktree = !parked && !team && (field("cross_worktree") === "true" || (seats && !seatPresent(seats[to])));
+    const note = relay ? " [cross-team: receipt on sender bus]" : crossWorktree ? " cross-worktree" : "";
     const item: Record<string, any> = { id, to, kind: field("kind"), path,
       ...(adopted ? { from: field("from"), sender_instance: field("sender_instance"), adopted_from: adopted } : {}) };
     const unconfirmed = !parked && receipts.has(`${id}.placed`) && !receipts.has(`${id}.sent`);
     if (unconfirmed) item.ladder = ladder(id);
     if (!parked && receipts.has(`${id}.sent`)) item.turn = "unconfirmed";
-    if (team) { item.to_team = team; if (note.includes("cross-team")) { item.outbound_relay = true; item.addressed_team = team; item.settles_on = "peer_bus"; } }
-    else if (note.includes("cross-worktree")) item.cross_worktree = true;
+    if (team) item.to_team = team;
+    if (relay) {
+      item.outbound_relay = true;
+      item.addressed_team = team;
+      item.settles_on = "peer_bus"; // Legacy relay marker, never a receipt locator.
+      item.receipt_team = busTeam || null;
+    }
+    if (crossWorktree) item.cross_worktree = true;
     const reply = field("reply");
-    let obligation = !reply || reply === "expected" ? "ask" : reply === "settle-only" ? "note" : `unsanctioned reply:${reply}`;
+    const obligation = !reply || reply === "expected" ? "ask" : reply === "settle-only" ? "note" : `unsanctioned reply:${reply}`;
     let suffix = "", held = false;
     if (parked) {
-      if (reply && reply !== "expected") obligation = "note";
       const meta = json(join(spool, `${id}.meta.json`));
       held = meta.policy === "autosettle";
       const reason = meta.reason || (held ? "auto-settle" : "unknown");
@@ -227,7 +235,7 @@ function scanOutstanding(ctx: Pick<Context, "bus" | "team" | "registryPath">, me
         if (obligation === "ask") suffix += ", unanswered";
       }
       if (unconfirmed) suffix += `  [${ladder(id)}]`;
-      if (obligation === "note") suffix += "  [recipient-settled note; tap read by the recipient settles it]";
+      if (obligation === "note") suffix += "  [open until the recipient runs tap read]";
     }
     const orphan = unverifiedCanonical(ctx.bus.home, id);
     const injection = orphan ? null : unresolvedInjection(ctx.bus.home, id);
@@ -300,7 +308,9 @@ function scanOutstanding(ctx: Pick<Context, "bus" | "team" | "registryPath">, me
   const visible = rows.filter(r => !(r.spool && !r.held && collapse.has(r.item.to)));
   let footer = "";
   if (openIds.some(id => receipts.has(`${id}.sent`) && json(ctx.bus.sentPath(id)).delivery !== "poll")) footer += "tap outstanding: turn unconfirmed on injected sends — submitted to pane; recipient seat-side processing unverified. The courier verified the sentinel left the input band, not that a turn began.\n";
-  if (!foreign && (stale || ages.some(age => age >= 3600))) footer += "tap outstanding: a send whose addressee can never settle it (seat gone, or its team retired) is cleared from HERE: tap cancel <id>\n";
+  if (!foreign && rows.some(({ item }) => !item.adopted_from && (stale || item.age_seconds >= 3600))) {
+    footer += "tap outstanding: Age alone says nothing about availability. If you confirm the recipient is permanently gone, the sender can use tap cancel <id>.\n";
+  }
   return { visible, conditions, stdout, stderr, footer };
 }
 

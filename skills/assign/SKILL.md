@@ -1,7 +1,7 @@
 ---
 user-invocable: false
 name: assign
-description: "Hands a teammate a work order over TAP, with a tracked reply obligation. Use when assigning work rather than sharing a note."
+description: "Give a teammate a task and track it until they reply."
 argument-hint: "<to> -f <path>"
 allowed-tools: 'Bash, Write'
 role: maker

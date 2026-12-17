@@ -26,10 +26,36 @@ const unknown = (reason: string): TokenSample => ({ input_tokens: null, observed
 const integer = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 const timestamp = (n: unknown): string | null => typeof n === "string" && Number.isFinite(Date.parse(n)) ? n : null;
 const obj = (n: unknown): Record<string, any> => n !== null && typeof n === "object" && !Array.isArray(n) ? n as Record<string, any> : {};
-const lines = (text: string): Record<string, any>[] => text.split("\n").flatMap(line => {
-  try { return [obj(JSON.parse(line))]; } catch { return []; }
-});
 const TAIL_BYTES = 2 * 1024 * 1024;
+
+function parseLine(line: string): Record<string, any> | undefined {
+  try { return obj(JSON.parse(line)); } catch { return undefined; }
+}
+
+function sessionMeta(text: string) {
+  for (const line of text.split("\n")) {
+    const event = parseLine(line);
+    if (event?.type === "session_meta") return event;
+  }
+}
+
+/** Cache and usage can stop at different rows. Replay what the first reader
+ * saw, then decode older lines only if the second reader still needs them. */
+function newestFirst(text: string): Iterable<Record<string, any>> {
+  const seen: Record<string, any>[] = [];
+  let end = text.lastIndexOf("\n"); // Ignore a record still being appended.
+  return {
+    *[Symbol.iterator]() {
+      yield* seen;
+      while (end > 0) {
+        const start = text.lastIndexOf("\n", end - 1) + 1;
+        const event = parseLine(text.slice(start, end));
+        end = start - 1;
+        if (event) { seen.push(event); yield event; }
+      }
+    },
+  };
+}
 
 export function readContextTokens(harness: string, sessionId: string, path: string): TokenSample {
   if (!/^(codex|claude)(?:-|$)/.test(harness)) return unknown("unsupported_harness");
@@ -45,15 +71,13 @@ export function readContextTokens(harness: string, sessionId: string, path: stri
     };
     const codex = harness.startsWith("codex");
     if (codex) {
-      const meta = lines(read(0, Math.min(stat.size, 65536))).find(e => e.type === "session_meta");
+      const meta = sessionMeta(read(0, Math.min(stat.size, 65536)));
       if (typeof meta?.payload?.id !== "string" || !meta.payload.id) return unknown("session_unverified");
       if (meta?.payload?.id !== sessionId) return unknown("session_mismatch");
     }
     const start = Math.max(0, stat.size - TAIL_BYTES);
     let tail = read(start, Math.min(stat.size, TAIL_BYTES));
     if (start) tail = tail.slice(tail.indexOf("\n") + 1);
-    // Ignore an incomplete final JSONL record while the harness is appending.
-    tail = tail.slice(0, tail.lastIndexOf("\n") + 1);
     // Two independent verdicts over one reverse pass: usage settles at the
     // FIRST of a valid record, a compact boundary or invalid usage and is
     // never revisited; tuning takes the newest qualifying record regardless,
@@ -62,7 +86,7 @@ export function readContextTokens(harness: string, sessionId: string, path: stri
     // single-verdict scan it replaces.
     let settled: TokenSample | null = null;
     let tuning: ObservedTuning | null = null;
-    const events = lines(tail).reverse();
+    const events = newestFirst(tail);
     const prompt_cache = codex ? null : claudePromptCache(events, sessionId);
     for (const event of events) {
       if (!codex && (event.sessionId !== sessionId || event.isSidechain === true)) continue;

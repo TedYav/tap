@@ -23,7 +23,7 @@ function recorder(state = "idle-at-prompt") {
   return { calls, deps };
 }
 
-test.each(["working", "blocked-on-approval", "rate-limited-error", "alert", "unknown"])("restart refuses %s before transaction", async state => {
+test.each(["working", "blocked-on-approval", "blocked-on-menu", "rate-limited-error", "alert", "unknown"])("restart refuses %s before transaction", async state => {
   const f = world(), r = recorder(state);
   let error: unknown;
   try { await restartSession(opts(), f.root, r.deps); } catch (e) { error = e; }

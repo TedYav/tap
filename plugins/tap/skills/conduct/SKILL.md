@@ -1,6 +1,6 @@
 ---
 name: conduct
-description: "When chartered by a skip-level TAP leader, run the lane round-loop for staffing, dispatch, review routing, and escalation."
+description: "Coordinate teammates, triage updates, and flag what needs the leader’s attention."
 argument-hint: '[charter-payload-id]'
 allowed-tools: 'Bash, Read, Grep, Glob, Edit, Write'
 ---

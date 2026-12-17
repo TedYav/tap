@@ -3,12 +3,11 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { artifactBun } from "./scripts-dir";
 import { bunBinary } from "./courier-argv";
-import { ownBunArgv } from "./own-bun";
+import { ownBunArgv, ownBunPath } from "./own-bun";
 
 export function spoolEngineCommand(scriptsDir: string, ...args: string[]): string[] {
-  const bun = artifactBun() ?? Bun.which("bun");
+  const bun = ownBunPath();
   if (!bun) throw new Error("tap: runtime_missing id=- slice=spool-drain: install bun");
   return [...ownBunArgv(bun), join(scriptsDir, "../../../runtime/bun/src/spool-engine.ts"), scriptsDir, ...args];
 }

@@ -44,6 +44,11 @@ case "$cmd" in
   display-message)
     fmt="${@: -1}"
     case "$fmt" in
+      *pane_id*session_name*pane_pid*pane_current_command*pane_in_mode*start_time*)
+        mode=0
+        [ ! -f "$state/copy_mode" ] || mode=1
+        echo probe >> "$state/mode-probes"
+        printf '%s\tsess\t4242\t%s\t0\t%s\t4242:100\n' "${FAKE_PANE_ID:-%401}" "${FAKE_TMUX_CMD:-codex}" "$mode" ;;
       *pane_id*session_name*pane_pid*pane_current_command*) printf '%s\tsess\t4242\t%s\t0\n' "${FAKE_PANE_ID:-%401}" "${FAKE_TMUX_CMD:-codex}" ;;
       '#{pid}:#{start_time}') printf '4242:100\n' ;;
       *pane_id*pane_tty*session_name*) printf '%s\t/dev/faketty\tsess\t4242:100\n' "${FAKE_PANE_ID:-%401}" ;;

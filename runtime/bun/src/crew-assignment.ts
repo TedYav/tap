@@ -1,4 +1,5 @@
 import { TapError, type ResolvedContext } from "./context";
+import { crewCaptureStatus } from "./crew-ownership";
 import { AGENT_FAMILIES } from "./harness-families";
 import { loadRegistry, seatMap, type RegistryDoc } from "./registry";
 import { cmdSend } from "./verbs/send";
@@ -10,11 +11,14 @@ export interface CreatedCrew {
 }
 
 /** Recheck the created row at send's authorization and publication boundaries. */
-function verifyCreatedCrew(doc: RegistryDoc, expected: CreatedCrew, team: string, recovery: string): void {
+function verifyCreatedCrew(doc: RegistryDoc, expected: CreatedCrew, ctx: ResolvedContext, retry: string): void {
   const row = seatMap(doc)[expected.handle];
-  const fail = (detail: string): never => {
-    throw new TapError(1, "crew_assignment_unverified", recovery,
-      `started ${team}/${expected.handle}, not assigned: ${detail}; do not rerun crew add`);
+  // Named doctor resolves by cwd. Crew creation can instead use a pane in a sibling worktree.
+  const doctor = `tap doctor ${expected.handle}`;
+  const check = process.cwd() === ctx.root ? doctor : `(cd ${shellQuote(ctx.root)} && ${doctor})`;
+  const fail = (detail: string, action = `hold the brief and inspect the binding with ${check}`): never => {
+    throw new TapError(1, "crew_assignment_unverified", action,
+      `started ${ctx.team}/${expected.handle}, not assigned: ${detail}; do not rerun crew add`);
   };
   if (!row) return fail("the created crew row disappeared");
   if ((row.crew !== true && row.crew !== 1) || row.instance !== expected.instance
@@ -25,17 +29,19 @@ function verifyCreatedCrew(doc: RegistryDoc, expected: CreatedCrew, team: string
   const preset = row.preset as Record<string, unknown> | null | undefined;
   if (expected.preset ? !preset || preset.name !== expected.preset || preset.config_digest !== expected.configDigest : preset != null)
     fail("the recorded preset differs from the launch");
-  const capture = row.crew_identity_capture as Record<string, unknown> | undefined;
-  if (capture?.decision !== "accepted" || !capture.observed_harness_session_id
-    || capture.observed_harness_session_id !== row.harness_session_id)
-    fail(`native identity capture is ${String(capture?.decision ?? "not_started")}, not a matching accepted identity`);
+  const capture = crewCaptureStatus(row);
+  if (capture === "accepted") return;
+  const detail = `native identity capture is ${capture}`;
+  if (capture !== "unavailable" && capture !== "not_started") fail(detail);
+  const hint = capture === "unavailable" && !row.identity_capture && !row.identity_capture_result && !row.harness_session_id
+    ? " (optional identity-only check: tap help crew)" : "";
+  fail(detail, `${check}${hint}; only after crew_identity_capture is accepted for ${expected.instance} in ${expected.pane} with the same owner and launch settings, run ${retry}`);
 }
 
 export function assignCreatedCrew(ctx: ResolvedContext, expected: CreatedCrew, brief: string,
   replyTo: string, scriptsDir: string): number {
-  const retry = `tap assign ${expected.handle} -f ${shellQuote(brief)}${replyTo ? ` --reply-to ${shellQuote(replyTo)}` : ""}`;
-  const verify = (doc: RegistryDoc) => verifyCreatedCrew(doc, expected, ctx.team,
-    `inspect the existing crew with tap team; after its identity is verified and capture accepted, run ${retry}`);
+  const retry = `tap assign ${ctx.team}/${expected.handle} -f ${shellQuote(brief)}${replyTo ? ` --reply-to ${shellQuote(replyTo)}` : ""}`;
+  const verify = (doc: RegistryDoc) => verifyCreatedCrew(doc, expected, ctx, retry);
   verify(loadRegistry(ctx.registryPath));
   const previous = process.env.TAP_ASSIGN_VERB;
   process.env.TAP_ASSIGN_VERB = "1";

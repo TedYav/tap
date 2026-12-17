@@ -30,6 +30,8 @@ const FLAGS: Record<string, string[]> = {
   "team list": ["--json", "--all", "--details", "--recent", "-n", "--seats", "--wide", ...SEAT_FILTER_FLAGS],
   "team calibration": ["--strongest", ...SEAT_FILTER_FLAGS],
   "crew list": ["--no-state", "--no-cache", ...SEAT_FILTER_FLAGS],
+  "admin down": ["--dry-run", "--json", "--yes"],
+  "admin up": ["--dry-run", "--json", "--yes"],
   "admin ps": ["--json", "--no-state", ...SEAT_FILTER_FLAGS],
   "session list": ["--cwd", "--all", "--live", "--machine", "--json", "--names-only", "--include-tmux", "--harness", "--model"],
   "team attach": ["--only", "--except", "--dry-run", "--tabs", "--all", "--yes"],
@@ -137,7 +139,7 @@ export function completionCandidates(words: string[], cursor: number, env: NodeJ
   if (before[0]?.split("/").at(-1) === "tap") before.shift();
   else if (before[0] === "tap") before.shift();
   const verb = before[0] ?? "";
-  const sub = ["team", "session", "crew", "keybinding", "tmux-defaults"].includes(verb) || (verb === "teams" && before[1] === "roster") || (verb === "admin" && before[1] === "ps") ? before[1] ?? "" : "";
+  const sub = ["team", "session", "crew", "keybinding", "tmux-defaults"].includes(verb) || (verb === "teams" && before[1] === "roster") || (verb === "admin" && ["ps", "down", "up"].includes(before[1] ?? "")) ? before[1] ?? "" : "";
   const command = sub ? `${verb} ${sub}` : verb;
   const crewTarget = verb === "crew" && ["resume", "relaunch", "shutdown", "remove"].includes(sub);
   const previous = before.at(-1) ?? "";
@@ -153,6 +155,9 @@ export function completionCandidates(words: string[], cursor: number, env: NodeJ
     return result;
   }
   if (!verb) for (const name of TOP) add(name, "command");
+  else if (verb === "admin" && before.length === 1 && !prefix.startsWith("-")) {
+    for (const name of HELP_COMPOSITES.admin ?? []) if (!HELP_TOMBSTONES[`admin ${name}`]) add(name, "machine command");
+  }
   else if (verb === "team" && !sub && !prefix.startsWith("-")) for (const name of TEAM) add(name, "team command");
   else if (verb === "teams" && !sub && before.length === 1 && !prefix.startsWith("-")) add("roster", "teams command");
   else if (verb === "session" && !sub && !prefix.startsWith("-")) for (const name of SESSION) add(name, "session command");

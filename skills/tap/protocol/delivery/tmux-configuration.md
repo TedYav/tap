@@ -18,6 +18,19 @@ reports `live_changed` options set by TAP and `live_reasserted` options changed
 back by the user config. The managed history default preserves a larger live
 limit. Removal cannot undo already loaded values.
 
-When TAP starts a server it sets `exit-empty off`, keeping the server alive
-after its last session closes; existing servers retain their value. Doctor
-reports an observed `off` value as informational, without recommending repair.
+## Server startup
+
+**On-demand tmux bootstrap (tap-7r3fn.149):** Session creation requires an
+answering server on the selected socket. Only confirmed absence permits the
+machine `[tmux] launch_command` argv to run, after a second probe under the
+socket lock. It runs directly from `$HOME` with a stable PATH and scrubbed
+harness, TAP and Git identity. `launch_wait_seconds` (integer 1–300, default 15)
+bounds the command and then a separate wait for the server. With no command,
+a failed command or no answering server, launch refuses with the stable
+`tmux_server_unavailable` marker. Existing `bootstrap = false` disables the
+command. True alone grants no startup. An unknown socket state refuses.
+Session creation uses `tmux -N` even after a positive probe. No fallback,
+server reconfiguration or automatic start during init, setup or dry runs.
+
+The command owns settings such as `exit-empty off`, which keeps the server
+alive after its last session closes. Doctor reports this as informational.

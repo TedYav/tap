@@ -22,19 +22,22 @@ still drops unsafe hints before placement and continues delivery.
 **The one id-less form is the nudge doorbell** (tap-xe42x): `[[TAP v0.23 nudge]]` or `[[TAP v0.23 nudge message="<json string>"]]`, typed only by `tap nudge` ([nudge](./nudge.md)). It identifies no payload, so slot 3 is absent; the payload parser refuses it (`a nudge doorbell names no payload id`) and `runtime/bun/src/nudge-wire.ts` owns its strict grammar. It carries no sender, reply or task: the seat continues its work and checks `tap poll`.
 
 **Optional previews (2026-09-08; amends the protocol-diet ruling).**
-`[sentinel] preview = false` is the machine-config default. Toggle it with
-`tap config set sentinel.preview true|false` (a round-trip-safe edit of the machine
-config; the render reads the file per delivery, so the new value takes effect on
-the next delivery). With it enabled,
-`send`, `assign` and `reply` display a preview as
-`preview="text"` before any `path=`. The value is JSON-quoted. A digest carries
-`preview(<item-id>)="text"` for each item that has a hint; it never presents one
-item's hint as the digest's own. Explicit `--preview` overrides the derived preview.
-Without it, rendering derives the first non-empty body line after the envelope,
-trimmed and cut at a word boundary within `[sentinel] preview_chars` UTF-8 bytes
-(default 120; positive integer). Derived text is never stored in the envelope or
-digest index; `sentinel_preview:` continues to mean an explicit hint. With the toggle off,
-sentinels retain their existing bytes even when the caller passes the flag.
+`tap config set sentinel.preview true|false` safely edits the machine config.
+The default is off, preserving wire bytes even with `--preview`. When enabled,
+`send`, `assign` and `reply` render JSON-quoted `preview="text"` before any
+`path=`. Digests use only per-item `preview(<item-id>)="text"` fields.
+Explicit `--preview` overrides derivation. Otherwise the renderer trims the
+first non-empty body line and cuts at a word boundary within `[sentinel] preview_chars`
+UTF-8 bytes (positive integer, default 120). Neither envelope nor digest index
+stores derived text.
+
+Before a fresh paste into a ready Claude composer, omit all previews (including
+digest hints) only if the line is estimated to exceed the composer row cap.
+Use measured box width minus four, wrapping at spaces and splitting long
+tokens across rows. Keep every other byte. Never add an inline
+body or change storage or `tap poll`. Wrapping or long pointers can still hide
+rows. Enlarge the pane and check that only the complete sentinel is staged
+before running `tap nudge <seat>` once.
 
 **Picker-safe hints (tap-7r3fn.208).** A rendered hint never carries a token-initial
 `@` or `/`: every whitespace-delimited token loses its leading `@` and `/` run
@@ -78,7 +81,7 @@ lossless `: body` form and suppress that form when present. They grant no read,
 reply or settlement authority: **read the payload before acting**. Existing
 v0.22/v0.23 sentinels without a preview remain readable.
 
-**Tags are bare words from a closed set:** `urgent`, `critical`, `escalate`, `digest`, `agent-interrupt`, `retry`. `agent-interrupt` follows `urgent` only on the direct send that may press the recipient's interrupt key (tap-1i81h): Claude renders the cancelled tool call as "interrupted by user", so the next line names an agent as the source. SessionStart defines this as TAP delivery rather than a user stop: read the payload and resume prior work unless it or the user says stop. Spool redelivery never interrupts and never carries it. `escalate` describes content and grants no interrupt authority. An explicitly interrupting escalation carries both `escalate urgent`; an ordinary escalation carries only `escalate`. Both forms use the existing closed-set tag parser. Old `escalate`-only wires remain readable and never license pane effects. `retry` marks the sender's explicit [same-ID retry](./reliability.md#explicit-same-id-retry): this doorbell may have rung before. It grants no authority, does not claim the duplicate is proven, and comes last, after any `agent-interrupt`; a retry rings as ordinary delivery, so in practice the two never co-occur and an urgent original re-rings without `urgent`. Attempt number, actor and timing stay in the durable records, not on the wire. `critical` is reserved parse-side and has no producer. Every other `kind` leaves the wire and stays in the envelope; delivery mode never rides the wire, because the recipient already received the message however it landed.
+**Tags are bare words from a closed set:** `urgent`, `critical`, `escalate`, `digest`, `agent-interrupt`, `retry`. `agent-interrupt` follows `urgent` on a direct interrupt or a parked first delivery that sends the interrupt key (tap-1i81h). Claude renders the cancelled tool call as "interrupted by user", so the next line names an agent as the source. SessionStart defines this as TAP delivery rather than a user stop: read the payload and resume prior work unless it or the user says stop. `escalate` describes content and grants no interrupt authority. An explicitly interrupting escalation carries both `escalate urgent`; an ordinary escalation carries only `escalate`. Both forms use the existing closed-set tag parser. Old `escalate`-only wires remain readable and never license pane effects. `retry` comes last. A [resend](./reliability.md#explicit-same-id-retry) or [draft retry](./reliability.md#first-paste-after-a-draft-clear) carries the same ID. It grants no authority and proves no duplicate. Retries omit `urgent` and `agent-interrupt`. Only the records carry attempt number, actor and timing. `critical` is reserved parse-side and has no producer. Every other `kind` leaves the wire and stays in the envelope; delivery mode never rides the wire, because the recipient already received the message however it landed.
 
 **A `<team>/` prefix on the id slot is a BUS LOCATOR, not a label naming who spoke.** The canonical payload lives on the SENDER's bus: split the first `/` to locate that bus and use the remainder as the file id. Verified delivery separately advances the recipient’s bound delivery clock. Ids on disk are never qualified.
 

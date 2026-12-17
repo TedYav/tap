@@ -1,6 +1,6 @@
 ---
 name: collab
-description: "Collaborate with one or more named TAP peers on a task: agree on roles, challenge claims with evidence, and produce a bounded result."
+description: "Work with the teammates you name. Agree on roles and build a result together."
 argument-hint: '<peer>... <task…>'
 allowed-tools: 'Bash, Read, Grep, Glob, Edit, Write, Skill'
 ---

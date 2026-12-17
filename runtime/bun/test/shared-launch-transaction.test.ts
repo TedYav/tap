@@ -1,3 +1,4 @@
+import { tmuxLaunchConfig } from "./support/tmux-launch";
 import { startupTrace, withStartupTrace } from "../src/startup-trace";
 import { destructiveTarget } from "../src/launcher/observation";
 import { afterEach, expect, spyOn, test } from "bun:test";
@@ -27,7 +28,7 @@ function fixture(harness: string, binary = "/bin/sleep") {
   // The pinned pre-cut rows were recorded when an unsaved choice fell back to
   // bypass; the fixture saves bypass so those oracles stay their subject. The
   // auto default is pinned in launcher-permissions.test.ts.
-  writeFileSync(join(root, "config/tap/config.toml"), "version = 3\n" + ["claude", "codex", "cursor", "agy"].map(h => `[harness.${h}]\npermissions = "bypass"\n`).join(""));
+  writeFileSync(join(root, "config/tap/config.toml"), "version = 3\n" + tmuxLaunchConfig(socket) + ["claude", "codex", "cursor", "agy"].map(h => `[harness.${h}]\npermissions = "bypass"\n`).join(""));
   writeFileSync(registry, JSON.stringify({ schema: "0.20", team: { name: "fixture", worktree_root: root }, seats: {} }));
   writeFileSync(join(root, "index/global-registry.json"), JSON.stringify({ schema: "0.20", teams: { fixture: { root, registry_location: registry } } }));
   const env: NodeJS.ProcessEnv = { ...original, HOME: root, XDG_CONFIG_HOME: join(root, "config"), TAP_INDEX_HOME: join(root, "index"), TAP_HOME: join(root, ".tap/bus"),
@@ -164,6 +165,43 @@ function incumbent(f: ReturnType<typeof fixture>, extra: Record<string, unknown>
   writeFileSync(f.registry, JSON.stringify(doc));
   return row;
 }
+
+test("team down followed by reboot selects the stopped parents over same-server stragglers, just once", async () => {
+  const f = fixture("claude");
+  const row = incumbent(f, { boot_id: bootId(f.env), server_socket: f.socket, registered_at: "2026-01-01T01:00:00Z" });
+  const doc = JSON.parse(readFileSync(f.registry, "utf8"));
+  delete doc.seats.sibling;
+  doc.seats.stale = { ...row, instance: "stale", tag: "stale", session: "fixture/stale", pane: "fixture/stale:0.0",
+    pane_id: "%999", registered_at: "2026-02-01T01:00:00Z" };
+  writeFileSync(f.registry, JSON.stringify(doc));
+  const before = readFileSync(f.registry, "utf8");
+  // The team-stop door also calls tmux without -S. Bind those calls to this fixture.
+  writeFileSync(join(f.root, "bin/tmux"), `#!/bin/sh
+if [ "$1" = "-S" ]; then exec '${tmux}' "$@"; fi
+exec '${tmux}' -S '${f.socket}' "$@"
+`, { mode: 0o755 });
+  const down = ["down", "fixture", "--only", "seat"];
+  expect(await cmdTeam([...down, "--dry-run"], tapScriptsDir())).toBe(0);
+  expect(readFileSync(f.registry, "utf8")).toBe(before);
+  expect(await cmdTeam(down, tapScriptsDir())).toBe(0);
+  const stopped = readFileSync(f.registry, "utf8");
+  expect(JSON.parse(stopped).seats.seat.status_reason).toBe("session_stopped");
+  let output = "";
+  const stdout = spyOn(process.stdout, "write").mockImplementation(chunk => { output += String(chunk); return true; });
+  try {
+    expect(await cmdTeam(["up", "fixture", "--last", "--dry-run"], tapScriptsDir())).toBe(0);
+    expect(output).toContain("would resume fixture/seat");
+    expect(output).not.toContain("would resume fixture/stale");
+    expect(readFileSync(f.registry, "utf8")).toBe(stopped);
+    expect(await cmdTeam(["up", "fixture", "-", "--yes"], tapScriptsDir())).toBe(0);
+    const after = JSON.parse(readFileSync(f.registry, "utf8"));
+    expect(after.seats.seat.status).toBe("active");
+    expect(after.seats.stale).toEqual(doc.seats.stale);
+    output = "";
+    expect(await cmdTeam(["up", "fixture", "--last", "--dry-run"], tapScriptsDir())).toBe(0);
+    expect(output).toContain("no restart cohort");
+  } finally { stdout.mockRestore(); }
+}, 30_000);
 
 test.each([false, true])("team up --last --yes recreates the pinned parent after private-server loss (json=%p)", async json => {
   const f = fixture("claude");
@@ -488,6 +526,7 @@ test.each(["owned", "changed-token", "changed-instance", "ready", "launching-bin
 import {reserveTransaction,bindTransaction,parseVessel} from ${modulePath("launcher/transaction")};
 import {selectCaller} from ${modulePath("selector")};
 import {launchTmux} from ${modulePath("launcher/process")};
+import {ensureTmuxServer} from ${modulePath("launcher/tmux-bootstrap")};
 import {paneFacts} from ${modulePath("launcher/readiness")};
 import {jsonDumpBytes} from ${modulePath("spool-publication")};
 import {writeFileSync} from "node:fs";
@@ -495,6 +534,7 @@ const record = JSON.parse(process.argv[2]);
 const selection = selectCaller({cwd: record.cwd, env: process.env, verbClass: "lifecycle"});
 const evidence = { selection, handle: "seat", token: "", instance: null, record, vessel: null, backup: {status:"not-needed"}, reason:"restart_failed", output_path:${JSON.stringify(report)} };
 await reserveTransaction(selection, {kind:"new",record}, evidence, process.env);
+await ensureTmuxServer();
 const created = await launchTmux(["new-session","-d","-s",record.name,"-P","-F","#{pid}:#{start_time}\\t#{session_id}\\t#{window_id}\\t#{pane_id}\\t#{pane_pid}\\t#{socket_path}","/bin/sleep 600"],process.env);
 evidence.vessel = parseVessel(created.stdout);
 await bindTransaction(evidence,await paneFacts(evidence.vessel.pane),false,process.env);

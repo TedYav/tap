@@ -321,6 +321,7 @@ for (const phase of ["climb-row", "holder-ancestry", "holder-table"] as const)
 test(`timed-out held-terminal ${phase} without kernel evidence stays unobservable`, () => {
   const nativeSpawn = childProcess.spawnSync;
   const missingKernel = spyOn(procRow, "libprocRow").mockReturnValue(null);
+  const missingParent = spyOn(procRow, "libprocParentPid").mockReturnValue(null);
   const spawn = spyOn(childProcess, "spawnSync").mockImplementation(((command: string, args: string[], options: childProcess.SpawnSyncOptions) => {
     const victim = phase === "climb-row" ? ZSH : HOLDER;
     const spelling = phase === "climb-row" ? args.includes("tty=") : !args.includes("tty=") && args[0] === "-o";
@@ -333,5 +334,5 @@ test(`timed-out held-terminal ${phase} without kernel evidence stays unobservabl
   try {
     const seen = observeCallingPane(envFor(agyTree(), agyTable));
     expect(seen.state).toBe("unobservable");
-  } finally { spawn.mockRestore(); missingKernel.mockRestore(); }
+  } finally { spawn.mockRestore(); missingParent.mockRestore(); missingKernel.mockRestore(); }
 });

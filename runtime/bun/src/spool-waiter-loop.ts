@@ -18,15 +18,15 @@ import { pendingReprobe } from "./submit-phase";
 import { atLeast, BUN_FLOOR } from "./watch-run";
 import { spoolEngineCommand } from "./spool-engine";
 import { seatMap, loadCurrentRegistry } from "./registry";
-import { capturePane, tmuxReadOnly } from "./tmux";
+import { observeDraftPane } from "./tmux";
 import { acquirePaneLock } from "./panelock";
-import { observePaneResult } from "./tmux";
 import { paneState } from "./pane-state";
-import { updateInputProtection, readInputProtection, protectionUntil, observeUntilDraftEnds, composerControlWord } from "./input-protection";
+import { updateInputProtection, readInputProtection, protectionUntil, observeUntilDraftEnds, composerControlWord, draftEditSampler } from "./input-protection";
+import { injectionBehavior } from "./injection-behavior";
 import { emitWaitCue } from "./wait-cues";
 import { envelopeField } from "./envelope";
 import { observedBand } from "./spool-readiness";
-import { currentAttemptMarker } from "./retry";
+import { currentAttemptMarker, isDraftRetry } from "./retry";
 
 type Meta = Record<string, unknown>;
 function readMeta(path: string): Meta | null {
@@ -135,10 +135,16 @@ export async function runWaiter(input: {
     };
     const held = (): boolean => {
       const current = readMeta(meta);
-      return current !== null && heldSpoolClass(current, possibleAttempt(), typeof current.id === "string" && !!current.id && pendingReprobe(home, current.id));
+      return current !== null && heldSpoolClass(current, possibleAttempt(), typeof current.id === "string" && !!current.id && pendingReprobe(home, current.id), env);
     };
     let protectionDeadline = 0;
-    const draftProbe = input.draftProbe ?? (() => {
+    const edits = draftEditSampler();
+    const tracksEdits = (row: Meta | null) => {
+      if (row?.reason !== "pending-input" || row.retry) return false;
+      try { return injectionBehavior(env) === "clobber"; }
+      catch { return false; } // Configuration refusals still allow WAIT and STOP observations.
+    };
+    const readDraft = input.draftProbe ?? (() => {
       const current = readMeta(meta);
       try {
         const row = seatMap(loadCurrentRegistry(scope.targetRegistry))[scope.target];
@@ -148,15 +154,14 @@ export async function runWaiter(input: {
         const lock = acquirePaneLock(pane, 0, env);
         if (!lock) return null;
         try {
-          const observed = observePaneResult(pane, env);
+          const observed = observeDraftPane(pane, env);
           if (observed.status !== "ok" || observed.observation.serverEpoch !== row.server_epoch) return null;
-          const mode = tmuxReadOnly(["display-message", "-p", "-t", pane, "#{pane_in_mode}"], env).stdout.trim();
-          if (mode !== "0" && mode !== "1") return null;
-          const band = mode === "1" ? { state: "unobservable" as const, reason: "copy-mode" }
+          const band = observed.mode === "1" ? { state: "unobservable" as const, reason: "copy-mode" }
             : paneState(pane, harness, observed.observation.currentCommand);
           let raw = ""; try { raw = readFileSync(payload, "utf8"); } catch { /* disappearing mail */ }
           protectedPane = pane; protectedEpoch = observed.observation.serverEpoch;
           const state = updateInputProtection(observed.observation, band, { env, harness,
+            sample: tracksEdits(current) ? edits : undefined,
             urgent: envelopeField(raw, "urgency") === "urgent", sender: envelopeField(raw, "from") ?? "",
             message: raw ? { home, id, sender: envelopeField(raw, "from") ?? "" } : undefined });
           // The waiter's own poll carries the snooze cues: BLUE at the latch, then
@@ -170,6 +175,31 @@ export async function runWaiter(input: {
         } finally { lock.release(); }
       } catch { return null; }
     });
+    let lastClear: string | null = null;
+    const draftProbe = () => lastClear = readDraft();
+    // Keep watching through the ordinary backoff after an expired, refused drain.
+    // A new edit then puts the next wake back on the shorter shared clock.
+    const sampleUntil = async (until: number, phase: "grace" | "expired" | "retry") => {
+      // An unrelated hold can refuse an already empty composer indefinitely.
+      // Seeing that same clear binding again must not shorten every backoff.
+      const clearAtRefusal = phase === "expired" ? lastClear : null;
+      let previous: string | null = null;
+      while (Date.now() < until) {
+        if (stopping || !live() || possibleAttempt()) return false;
+        if (readMeta(meta)?.reason !== "pending-input") {
+          await Bun.sleep(Math.max(0, until - Date.now()));
+          break;
+        }
+        const sampledAt = Date.now();
+        const clear = draftProbe();
+        if (phase === "grace" && protectionDeadline > 0 && Date.now() >= protectionDeadline) break;
+        if (phase === "expired" && protectionDeadline > Date.now()) break;
+        if (clear !== null && clear === previous && clear !== clearAtRefusal) break;
+        previous = clear;
+        await Bun.sleep(Math.max(0, Math.min(sampledAt + 250, until) - Date.now()));
+      }
+      return true;
+    };
     const helperNow = () => env.TAP_SPOOL_NOW && /^[0-9]+$/.test(env.TAP_SPOOL_NOW) ? Number(env.TAP_SPOOL_NOW) : Date.now() / 1000;
     if (held()) {
       if (token) { if (!reownRefresh(spool, id, token, helperNow(), env)) return 0; }
@@ -204,29 +234,33 @@ export async function runWaiter(input: {
       const delay = number(delayText);
       if (!input.draftProbe && !possibleAttempt()) draftProbe();
       const parkedMeta = readMeta(meta);
-      const wait = resume ? 0 : deliveryWait(delay, protectionDeadline > 0
+      // A replacement draft gets a short fast wake. Its absolute bound
+      // survives restarts. Then the ordinary drain cadence takes over.
+      const afterClear = isDraftRetry(parkedMeta) && !possibleAttempt();
+      const fastUntil = afterClear && typeof parkedMeta?.draft_retry_until_epoch === "number" && Number.isFinite(parkedMeta.draft_retry_until_epoch)
+        ? parkedMeta.draft_retry_until_epoch * 1000 : 0;
+      const wait = resume ? 0 : afterClear ? delay : deliveryWait(delay, protectionDeadline > 0
         ? { ...parkedMeta, deadline_epoch: protectionDeadline / 1000 } : parkedMeta, Date.now() / 1000);
       resume = false;
       try { scheduleProbe(spool, id, String(wait), helperNow(), env); } catch { /* best effort, as before */ }
       if (wait > 0) {
         const parked = readMeta(meta);
-        if (parked?.reason === "pending-input" && (waiterDeadline(parked) > helperNow() || protectionDeadline > Date.now()) && !possibleAttempt()) {
-          const until = Date.now() + wait * 1000;
-          let previous: string | null = null;
-          while (Date.now() < until) {
-            if (stopping || !live() || possibleAttempt()) return 0;
-            if (readMeta(meta)?.reason !== "pending-input") {
-              await Bun.sleep(Math.max(0, until - Date.now()));
-              break;
-            }
-            const sampledAt = Date.now();
-            const clear = draftProbe();
-            if (protectionDeadline > 0 && Date.now() >= protectionDeadline) break;
-            if (clear !== null && clear === previous) break;
-            previous = clear;
-            await Bun.sleep(Math.max(0, Math.min(sampledAt + 250, until) - Date.now()));
-          }
+        const sample = afterClear ? Date.now() < fastUntil : waiterDeadline(parked) > helperNow() || protectionDeadline > Date.now();
+        if (parked?.reason === "pending-input" && sample && !possibleAttempt()) {
+          const until = Math.min(Date.now() + wait * 1000, afterClear ? fastUntil : Infinity);
+          if (!await sampleUntil(until, afterClear ? "retry" : "grace")) return 0;
         } else await Bun.sleep(wait * 1000);
+      }
+      // A restart or long drain can exhaust the whole quiet interval. At
+      // expiry take a fresh pair even on the zero-delay resume path. A static
+      // draft costs one sample interval and never renews its own protection.
+      const boundary = protectionDeadline || waiterDeadline(parkedMeta) * 1000;
+      if (boundary > 0 && boundary <= Date.now() && tracksEdits(parkedMeta) && !possibleAttempt() && live()) {
+        draftProbe();
+        if (protectionDeadline <= Date.now()) {
+          await Bun.sleep(250);
+          if (!stopping && live() && !possibleAttempt()) draftProbe();
+        }
       }
       if (stopping || !live()) return 0;
       if (!isFile(payload)) continue;
@@ -247,12 +281,15 @@ export async function runWaiter(input: {
       if (!isFile(payload)) return rc === 5 ? 5 : 0;
       const current = readMeta(meta);
       if (current && pyTruthy(current.escalated_at)) return 0;
+      if (isDraftRetry(current) && !possibleAttempt()) continue;
       const deadline = protectionDeadline > 0 ? protectionDeadline / 1000 : waiterDeadline(current);
       if (deadline !== 0 && Math.floor(Date.now() / 1000) >= deadline && protectionDeadline <= Date.now()) {
         // A drain that crossed expiry still owes one post-expiry tick. Reuse this cadence
         // value, refresh again, and let that tick be the final boundary observation.
         if (started < deadline) { resume = true; continue; }
-        await Bun.sleep(delay * 1000);
+        if (tracksEdits(current) && !possibleAttempt()) {
+          if (!await sampleUntil(Date.now() + delay * 1000, "expired")) return 0;
+        } else await Bun.sleep(delay * 1000);
       }
       if (deadline === 0 && remaining.length === 0) return 0;
     }

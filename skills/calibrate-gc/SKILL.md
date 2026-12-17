@@ -1,6 +1,6 @@
 ---
 name: calibrate-gc
-description: "When a frontier seat is asked to consolidate calibration observations, or tap calibrate suggests GC for old rows or a large store."
+description: "Consolidate old model notes when tap calibrate recommends a cleanup."
 argument-hint: '[reason or evidence pointers]'
 allowed-tools: Bash, Read, Grep, Glob, Edit, Write
 ---

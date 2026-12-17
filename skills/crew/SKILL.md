@@ -1,6 +1,6 @@
 ---
 name: crew
-description: "For a consult, review, or discussion needing follow-up but no durable lane, manage a short-lived TAP crew seat in this tmux session."
+description: "Bring in a temporary teammate for a review or consultation, then dismiss them."
 argument-hint: 'add <preset|harness> [name] [--model <m>] [--assign <brief-file> [--reply-to <seat>]] [--env KEY=VALUE] [--unset-env KEY] [--cwd <path>] [-- harness-args] | list | shutdown [<crew>|--owner <handle>]'
 allowed-tools: 'Bash'
 role: maker
@@ -14,6 +14,8 @@ tap crew add <harness> [name] --model <model> [--env KEY=VALUE] [--unset-env KEY
 tap crew add <model-bearing-preset> <name> --assign <brief-file> [--reply-to <seat>]
 tap crew add <model-bearing-preset> <name> --resume <native-id> --cwd <original-cwd>
 tap crew list
+tap crew resume --dry-run             # preview your own crews from the parent pane
+tap crew resume                       # continue your own crews
 tap crew resume <crew>                # exact saved conversation
 tap crew resume --owner <handle>      # one receipt per retained crew
 tap crew shutdown <crew>              # one crew seat
@@ -37,6 +39,13 @@ working seat or authority to message another owner's crew.
 consumer. If verification or assignment fails after launch, the crew remains
 started and the receipt names that partial outcome. Inspect it before retrying
 `tap assign`; do not rerun `crew add` to recover an assignment.
+
+For late capture, run `tap doctor <crew>` in the launching team. Match the team,
+instance, pane, owner, harness, preset and model to the launch. If your own
+fresh, healthy crew still shows `unavailable`, `tap help crew` gives an optional
+identity-only ask. Require a matching reply if asked and recheck doctor. Send
+work only with `registry.crew_identity_capture: accepted` on that same crew.
+Stop on mismatch, quarantine or uncertainty.
 
 Do not export `TAP_REGISTER_SUPPRESS_IDENTITY_CAPTURE` — `tap crew add` already sets it in its own register child. Exporting it in this pane would skip harness-session capture on your next `tap in`.
 

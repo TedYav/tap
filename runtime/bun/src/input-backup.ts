@@ -101,6 +101,7 @@ export class DraftChain {
   private last: string[];
   private pendingSoft: { at: number; row: string } | null = null;
   private broken = false;
+  get intact(): boolean { return !this.broken; }
   /** The viewport's height, once a frame came in below it nothing remains hidden. */
   private readonly viewport: number;
   private shrunk = false;
@@ -159,6 +160,9 @@ export class DraftChain {
 export function restorePlainDraft(target: string, text: string, harness: string, command: string,
   fx: Pick<PaneEffects, "restoreInput" | "paneState" | "settle">, permitted: () => boolean): boolean {
   if (!fx.restoreInput || !hasInputText(text)) return false;
+  // Codex also wraps mid-word. Even without padding, a screen row break
+  // need not be a typed newline. Keep the snapshot for manual recovery.
+  if ((harness.startsWith("codex") || command.startsWith("codex")) && text.includes("\n")) return false;
   let expected = "";
   // Claude's viewport is proven full, and so scrolling, once a pasted newline
   // leaves its row count unchanged. Until then the rows must be the whole draft.
@@ -166,7 +170,9 @@ export function restorePlainDraft(target: string, text: string, harness: string,
   const matches = (exact = false, grewFrom?: number) => {
     const band = fx.paneState(target, harness, command);
     if (!(exact ? expected : expected.trim())) return band.state === "ready";
-    if (band.state !== "busy") return false;
+    // A marked viewport can hide input below the cursor. Matching visible
+    // rows alone cannot prove that another paste would append to our text.
+    if (band.state !== "busy" || band.scrolled) return false;
     // Claude reports its rows: prove the end, since a tall draft scrolls its head out of frame.
     if (band.rows && band.columns) {
       if (grewFrom !== undefined && band.rows.length <= grewFrom) scrolled = true;

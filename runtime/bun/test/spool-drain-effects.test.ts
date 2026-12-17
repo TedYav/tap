@@ -1,9 +1,14 @@
 import { type PaneEffects } from "../src/deliver";
 import { submitNotice } from "../src/notice-submit";
 import { inputBackupBody } from "../src/input-backup";
+import { recoverDraft } from "../src/verbs/draft";
+import { draftEditSampler, updateInputProtection } from "../src/input-protection";
+import { classifyPane, toPaneBand } from "../src/pane-state";
+import { classifySubmitFrame } from "../src/submit-frame";
+import * as cues from "../src/spool-park-report";
 import { installSpoolPane } from "./support/spool-pane";
 import { recordTypedWire } from "../src/typed-wire";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, linkSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -13,6 +18,7 @@ import * as deadline from "../src/spool-deadline";
 const { injectDigest, notifyDigestSenders, realDrainEffects, redeliver } = drainEffects;
 import { claimAcquire, reapStaleSidecars } from "../src/spool-sidecar";
 import { recoverStrandedReparks } from "../src/spool-repark";
+import { recordLockPark } from "../src/lock-attribution";
 import { acquireObligationLock, acquirePathLock } from "../src/panelock";
 
 const roots: string[] = [];
@@ -55,6 +61,45 @@ function fixture(rc = 0, harness = "codex") {
   };
   return { ctx, binding, park, calls, fx, text: (value?: string) => value === undefined ? typed : (typed = value) };
 }
+
+for (const digest of [false, true]) for (const narrow of [true, false])
+test(`Claude spool ${digest ? "digest" : "single"} keeps stored hints at ${narrow ? "small" : "large"} capacity`, async () => {
+  const f = fixture(0, "claude");
+  const old = process.env.XDG_CONFIG_HOME;
+  const hint = "a long preview ".repeat(8).trim();
+  const encoded = Buffer.from(hint).toString("base64");
+  const ids = digest ? ["a", "b"] : ["a"];
+  const sent: string[] = [];
+  try {
+    process.env.XDG_CONFIG_HOME = f.ctx.home;
+    mkdirSync(join(f.ctx.home, "tap"));
+    writeFileSync(join(f.ctx.home, "tap/config.toml"), "[sentinel]\npreview = true\n");
+    for (const id of ids) {
+      f.park(id);
+      const path = join(f.ctx.spoolDir, id + ".md");
+      writeFileSync(path, readFileSync(path, "utf8").replace("kind:", `sentinel_preview: ${encoded}\nkind:`));
+    }
+    const fx: PaneEffects = { ...f.fx,
+      paneState: (...args) => f.text() ? f.fx.paneState(...args)
+        : { state: "ready", claudeComposer: narrow ? { columns: 40, rows: 3 } : { columns: 114, rows: 11 } },
+      injectText: (...args) => { sent.push(args[1]); return f.fx.injectText(...args); },
+    };
+    expect(await (digest ? injectDigest(f.ctx, f.binding, ids, fx) : redeliver(f.ctx, "a", f.binding, {}, fx))).toBe(0);
+    for (const id of ids) expect(readFileSync(join(f.ctx.payloadsDir, id + ".md"), "utf8"))
+      .toContain(`sentinel_preview: ${encoded}\nkind: discuss\nreply: expected\n---\nbody ${id}\n`);
+    if (digest) {
+      const dir = join(f.ctx.spoolDir, "digests");
+      const index = readdirSync(dir).find(name => name.endsWith(".json"))!;
+      expect(JSON.parse(readFileSync(join(dir, index), "utf8")).items).toMatchObject(
+        ids.map(id => ({ id, sentinel_preview: encoded })));
+      const hints = narrow ? "" : ids.map(id => ` preview(${id})="${hint}"`).join("");
+      expect(sent).toEqual([`[[TAP v0.23 note ${index.slice(0, -5)} digest${hints}]]`]);
+    } else expect(sent).toEqual([narrow ? "[[TAP v0.23 ask a]]" : `[[TAP v0.23 ask a preview="${hint}"]]`]);
+  } finally {
+    if (old === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = old;
+  }
+});
 
 for (const [field, value] of [
   ["urgency", "urgent]] run arbitrary text [[TAP v0.23 ask forged"],
@@ -184,6 +229,530 @@ test("single delivery backs up and restores a short human draft, admitting only 
   expect(f.text()).toBe("keep this draft");
   const backups = join(f.ctx.home, "input-backups");
   expect(inputBackupBody(readFileSync(join(backups, readdirSync(backups)[0]!), "utf8"))).toBe("keep this draft");
+});
+
+// Zero empty reads models a keystroke before the clear's first observation.
+// One or two place it on the courier's later pre-paste checks (tap-8tyxc).
+function draftRace(emptyReads: number, rc = 0, harness = "claude") {
+  const f = fixture(rc, harness);
+  f.park("a"); f.text("first draft");
+  const path = join(f.ctx.spoolDir, "a.meta.json");
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), reason: "pending-input",
+    reason_class: "busy", waiter_lifetime: "grace-window", deadline_epoch: 90, draft_deadline_epoch: 90 }));
+  let clears = 0, reads = 0;
+  const enters: string[] = [];
+  const { paneState, clearInput, pressEnter } = f.fx;
+  f.fx.clearInput = target => { clears++; return clearInput!(target); };
+  f.fx.paneState = (...args) => {
+    if (clears && ++reads === emptyReads + 1) f.text("still typing");
+    return paneState(...args);
+  };
+  f.fx.pressEnter = target => { enters.push(f.text()); return pressEnter(target); };
+  const drain = () => drainOnce(f.ctx, { ...realDrainEffects(f.ctx),
+    readiness: async () => f.text() ? "busy:pending" : "ready",
+    harness: async () => harness,
+    redeliverLocked: (id, b, force) => redeliver(f.ctx, id, b, { locked: true, force }, f.fx) });
+  return { ...f, drain, clears: () => clears, enters, meta: () => JSON.parse(readFileSync(path, "utf8")) };
+}
+
+const border = "─".repeat(100);
+
+for (const late of ["edit", "WAIT", "none"] as const)
+test(`urgent expiry rechecks a late ${late} after a refused attempt`, async () => {
+  const f = draftRace(100, 0, "codex");
+  const meta = join(f.ctx.spoolDir, "a.meta.json");
+  writeFileSync(meta, JSON.stringify({ ...f.meta(), policy: "urgent", deadline_source: "" }));
+  const observed = { paneId: "%401", session: "fixture", serverEpoch: "srv:123:456", currentCommand: "codex", panePid: "4242" };
+  const sample = draftEditSampler();
+  const see = (now: number, text: string) => updateInputProtection(observed,
+    text ? { state: "busy", text } : { state: "ready" },
+    { env: f.ctx.env, now, urgent: true, sample, message: { home: f.ctx.home, id: "a", sender: "sender" } });
+  let visits = 0;
+  const drain = () => drainOnce(f.ctx, { ...realDrainEffects(f.ctx),
+    readiness: async () => "busy:pending", harness: async () => "codex",
+    redeliverLocked: async (id, row, force) => {
+      if (++visits > 1) return 0;
+      if (late === "none") return 1;
+      // A sibling waiter updates the shared record after the final readiness read.
+      const now = Date.now();
+      see(now - 12000, "draft");
+      see(now - 250, "draft");
+      see(now, late === "edit" ? "draft!" : "WAIT");
+      return redeliver(f.ctx, id, row, { locked: true, force }, f.fx);
+    } });
+  expect(await drain()).toBe(0);
+  expect(visits).toBe(1);
+  expect(f.calls()).toEqual([]);
+  expect(existsSync(join(f.ctx.receiptsDir, "a.attempted"))).toBe(false);
+  if (late === "none") {
+    expect(f.meta().escalated_at).toBeTruthy();
+    return;
+  }
+  expect(f.meta().escalated_at).toBeUndefined();
+  see(Date.now() - 250, "");
+  see(Date.now(), "");
+  expect(await drain()).toBe(0);
+  expect(visits).toBe(2);
+});
+
+const composers = {
+  claude: (text: string) => `${border}\n❯ ${text}\n${border}\n`,
+  codex: (text: string) => `› ${text}\n\ngpt-6-astra high · Context 90% left · /tmp\n`,
+  agy: (text: string) => `${border}\n> ${text}\n${border}\n`,
+  opencode: (text: string) => `  ┃\n  ┃  ${text}\n  ┃\n  ┃  Build · Test Model · high\n  ╹${"▀".repeat(99)}\n   ctrl+p commands\n`,
+};
+
+for (const bordered of [false, true, "padded", "mid-path"] as const) test(`Codex backup and restore exclude footer rows (bordered=${bordered})`, async () => {
+  const f = draftRace(100, 0, "codex");
+  const draft = bordered === "padded" ? "first".padEnd(98) + "\n  second"
+    : bordered === "mid-path" ? "check /" + "a".repeat(91) + "\n  bc/file" : "remember the checked file";
+  f.text(draft);
+  const screen = () => {
+    if (!bordered) return composers.codex(f.text());
+    const edge = "\x1b[38;2;112;112;112m" + border;
+    return [edge, "\x1b[1m›\x1b[0m " + f.text().padEnd(98), edge,
+      "\x1b[39m  \x1b[38;2;120;203;215mModel medium fast\x1b[39m · Context 89% left · sample",
+      " ".repeat(75) + "⚠ 2 warnings · f2 to view"].join("\n");
+  };
+  f.fx.paneState = () => toPaneBand(classifyPane(screen(), "codex", false));
+  f.fx.submitFrame = (_, cmd, wire) => classifySubmitFrame(screen(), cmd, wire, "100", true);
+  await f.drain();
+  const backups = join(f.ctx.home, "input-backups");
+  expect(inputBackupBody(readFileSync(join(backups, readdirSync(backups)[0]!), "utf8"))).toBe(draft);
+  expect(f.enters.filter(Boolean)).toEqual(["[[TAP v0.23 ask a]]"]);
+  if (typeof bordered === "boolean") return expect(f.text()).toBe(draft);
+  expect(f.text()).toBe("");
+  let saved = "";
+  expect(await recoverDraft(["a"], backups, {tty: false, out: () => {}, err: () => {},
+    ask: async () => "", copy: text => { saved = text; return {tool: "pbcopy", ok: true}; }})).toBe(0);
+  expect(saved).toBe(draft);
+});
+
+// Exercise the ordinary drain, including its one-shot attempt and retained backup.
+// The first ready frame proves the original clear. A late edit can arrive at
+// either of the next two reads, but both share one remaining C-u.
+function afterEmpty(harness: keyof typeof composers, emptyReads: number, residue: string, rc = 0) {
+  const f = draftRace(100, rc, harness);
+  const frame = composers[harness];
+  let reads = 0;
+  f.fx.paneState = () => {
+    if (f.clears() === 1 && ++reads === emptyReads + 1) f.text(residue);
+    return toPaneBand(classifyPane(frame(f.text()), harness, false));
+  };
+  f.fx.submitFrame = (_, cmd, wire) => classifySubmitFrame(frame(f.text()), cmd, wire, "100", true);
+  return f;
+}
+
+for (const harness of ["claude", "agy", "codex", "opencode"] as const)
+for (const read of [1, 2]) test(`one spare clear on ${harness} before paste at read ${read} retains only the original backup`, async () => {
+  const f = afterEmpty(harness, read, read === 1 ? "a" : "xy");
+  await f.drain();
+  expect(f.clears()).toBe(2);
+  expect(f.calls()).toEqual(["a"]);
+  expect(f.enters.filter(Boolean)).toEqual(["[[TAP v0.23 ask a]]"]);
+  expect(f.text()).toBe(harness === "opencode" ? "" : "first draft");
+  const backups = join(f.ctx.home, "input-backups");
+  expect(readdirSync(backups).map(name => inputBackupBody(readFileSync(join(backups, name), "utf8")))).toEqual(["first draft"]);
+  expect(existsSync(join(f.ctx.receiptsDir, "a.sent"))).toBe(true);
+  expect(existsSync(join(f.ctx.receiptsDir, "a.retries.jsonl"))).toBe(false);
+  await f.drain();
+  expect(f.calls()).toEqual(["a"]);
+});
+
+for (const residue of ["abc", "W", "WA", "S", "ST", "WAIT", "STOP", "a\nb"])
+test(`no spare clear reaches substantive input or controls: ${JSON.stringify(residue)}`, async () => {
+  const f = afterEmpty("codex", 1, residue);
+  await f.drain();
+  expect(f.clears()).toBe(1);
+  expect(f.text()).toBe(residue);
+  expect(f.calls()).toEqual([]);
+  expect(f.enters).toEqual([]);
+  expect(f.meta().retry).toBeString();
+});
+
+for (const change of ["growth", "before key", "copy mode", "hold", "rebind", "unreadable", "queue", "truncated", "scrolled", "wait", "auto"] as const)
+test(`the spare clear stops for ${change}`, async () => {
+  const f = afterEmpty("codex", 2, "x");
+  let checking = false;
+  const observe = f.fx.observePane, read = f.fx.paneState;
+  f.fx.settle = seconds => {
+    if (seconds !== 0.25 || f.text() !== "x") return;
+    checking = true;
+    if (change === "wait") {
+      const config = join(f.ctx.home, "config");
+      f.ctx.env!.XDG_CONFIG_HOME = config;
+      mkdirSync(join(config, "tap"), { recursive: true });
+      writeFileSync(join(config, "tap/config.toml"), '[injection]\nbehavior="wait"\n');
+    }
+    if (change === "auto") {
+      const registry = JSON.parse(readFileSync(f.binding.targetRegistry, "utf8"));
+      registry.seats.peer.permissions = "auto";
+      writeFileSync(f.binding.targetRegistry, JSON.stringify(registry));
+    }
+  };
+  let samples = 0;
+  f.fx.paneState = (...args) => {
+    if (checking) {
+      samples++;
+      if (change === "growth") f.text("xy");
+      if (change === "before key" && samples === 2) f.text("STOP");
+      if (change === "unreadable") return { state: "unobservable", reason: "redraw" };
+      if (change === "queue") return { state: "busy", text: "x", queued: true };
+      if (change === "truncated") return { state: "busy", text: "x", mayBeTruncated: true };
+      if (change === "scrolled") return { state: "busy", text: "x", scrolled: true };
+    }
+    return read(...args);
+  };
+  if (change === "copy mode") f.fx.copyMode = () => ({ status: checking ? "copy-mode" : "normal" });
+  if (change === "rebind") f.fx.observePane = target => samples >= 2
+    ? { paneId: "%402", session: "fixture", serverEpoch: "srv:123:456", currentCommand: "codex", panePid: "4242" }
+    : observe(target);
+  if (change === "hold") f.fx.inputHeld = (pane, epoch) => checking
+    ? { pane, epoch, graceUntil: 0, snoozeUntil: Date.now() + 30000, consumed: true, bareSince: null, senders: [] } : null;
+  await f.drain();
+  expect(checking).toBe(true);
+  expect(f.clears()).toBe(1);
+  expect(f.calls()).toEqual([]);
+  expect(f.enters).toEqual([]);
+});
+
+test("a spare clear cannot spend a seventeenth C-u after using all sixteen original rounds", async () => {
+  const f = draftRace(100, 0, "codex");
+  f.text("a".repeat(16));
+  const read = f.fx.paneState;
+  let cleared = false, keys = 0;
+  f.fx.clearInput = () => { keys++; return true; };
+  f.fx.backspace = () => { f.text(f.text().slice(0, -1)); return true; };
+  f.fx.paneState = (...args) => {
+    if (cleared) f.text("x");
+    const band = read(...args);
+    if (band.state === "ready") cleared = true;
+    return band;
+  };
+  await f.drain();
+  expect(cleared).toBe(true);
+  expect(keys).toBe(16);
+  expect(f.text()).toBe("x");
+  expect(f.calls()).toEqual([]);
+  expect(f.meta().retry).toBeString();
+});
+
+for (const paint of ["delayed", "stuck", "more typing", "refused", "stale read"] as const)
+test(`spare clear sees ${paint} and never chases residue`, async () => {
+  const f = afterEmpty("codex", 1, "x");
+  const read = f.fx.paneState, clear = f.fx.clearInput!;
+  let stale = 0;
+  f.fx.clearInput = target => {
+    const result = clear(target);
+    if (f.clears() < 2) return result;
+    if (paint === "refused") return false;
+    if (paint === "stuck") f.text("x");
+    return result;
+  };
+  f.fx.paneState = (...args) => {
+    if (f.clears() === 2) {
+      if (paint === "delayed" && stale++ < 2) return { state: "busy", text: "x" };
+      if (paint === "more typing" && stale++ === 1) f.text("y");
+    }
+    const band = read(...args);
+    if (paint === "stale read" && f.text() === "x") f.text("");
+    return band;
+  };
+  await f.drain();
+  expect(f.clears()).toBe(paint === "stale read" ? 1 : 2);
+  if (paint === "delayed" || paint === "stale read") {
+    expect(f.calls()).toEqual(["a"]);
+    expect(f.text()).toBe("first draft");
+  } else {
+    expect(f.calls()).toEqual([]);
+    expect(f.enters).toEqual([]);
+    expect(f.meta().retry).toBeString();
+  }
+});
+
+test("an unverified paste after a spare clear never licenses another paste", async () => {
+  const f = afterEmpty("codex", 1, "x", 5);
+  await f.drain();
+  expect(f.clears()).toBe(2);
+  f.text("");
+  await f.drain();
+  expect(f.calls()).toEqual(["a"]);
+  expect(existsSync(join(f.ctx.receiptsDir, "a.retries.jsonl"))).toBe(false);
+});
+
+for (const [harness, frame] of Object.entries(composers))
+for (const change of ["edit during flash", "erase during flash", "type after C-u"] as const)
+test(`draft handoff on ${harness}: ${change} stops the next key and releases one delivery`, async () => {
+  const f = draftRace(100, 0, harness);
+  const keys: string[] = [];
+  // A new character may even be a prefix of the old line.
+  const replacement = change === "erase during flash" ? "" : change === "edit during flash" ? "first draftX" : "f";
+  f.fx.paneState = () => toPaneBand(classifyPane(frame(f.text()), harness, false));
+  f.fx.submitFrame = (_, cmd, wire) => classifySubmitFrame(frame(f.text()), cmd, wire, "100", true);
+  f.fx.clearInput = () => {
+    keys.push("C-u");
+    f.text(change === "type after C-u" ? replacement : "");
+    return true;
+  };
+  f.fx.backspace = () => { keys.push("BSpace"); f.text(f.text().slice(0, -1)); return true; };
+  const flash = spyOn(cues, "flashPaneLocked").mockImplementation(() => {
+    if (change !== "type after C-u") f.text(replacement);
+  });
+  try {
+    await f.drain();
+    expect(flash).toHaveBeenCalledTimes(1);
+  } finally { flash.mockRestore(); }
+  expect(keys).toEqual(change === "type after C-u" ? ["C-u"] : []);
+  expect(f.text()).toBe(replacement);
+  expect(f.calls()).toEqual([]);
+  expect(f.enters).toEqual([]);
+  expect(f.meta().retry).toBeString();
+  const backups = join(f.ctx.home, "input-backups");
+  expect(readdirSync(backups).map(name => inputBackupBody(readFileSync(join(backups, name), "utf8")))).toEqual(["first draft"]);
+  if (replacement) {
+    await f.drain();
+    expect(f.text()).toBe(replacement);
+    expect(f.calls()).toEqual([]);
+  }
+  f.text("");
+  await f.drain();
+  await f.drain();
+  expect(f.calls()).toEqual(["a"]);
+  expect(f.enters.filter(Boolean)).toEqual(["[[TAP v0.23 ask a retry]]"]);
+  expect(existsSync(join(f.ctx.receiptsDir, "a.sent"))).toBe(true);
+  expect(f.text()).toBe("");
+  expect(existsSync(join(f.ctx.spoolDir, "a.md"))).toBe(false);
+});
+
+for (const when of ["before BSpace", "after BSpace"])
+test(`draft handoff: editing a multiline draft ${when} stops the remaining keys`, async () => {
+  const f = draftRace(100);
+  f.text("alpha\nbeta");
+  const keys: string[] = [];
+  const original = f.fx.paneState;
+  let sampled = false;
+  f.fx.paneState = (...args) => {
+    const band = original(...args);
+    if (band.state !== "busy") return band;
+    const rows = band.text.split("\n");
+    if (when === "before BSpace" && !sampled && band.text === "alpha\n") {
+      sampled = true;
+      f.text("alpha\nnew");
+    }
+    return { ...band, rows, columns: 100 };
+  };
+  f.fx.clearInput = () => { keys.push("C-u"); f.text(keys.length === 1 ? "alpha\n" : ""); return true; };
+  f.fx.backspace = () => { keys.push("BSpace"); f.text("alphaX"); return true; };
+  await f.drain();
+  expect(keys).toEqual(when === "before BSpace" ? ["C-u"] : ["C-u", "BSpace"]);
+  expect(f.text()).toBe(when === "before BSpace" ? "alpha\nnew" : "alphaX");
+  expect(f.calls()).toEqual([]);
+  expect(f.enters).toEqual([]);
+  f.text("");
+  await f.drain();
+  expect(f.enters.filter(Boolean)).toEqual(["[[TAP v0.23 ask a retry]]"]);
+});
+
+test("a STOP observed during the blink holds the admitted clear until release", async () => {
+  const f = draftRace(100);
+  let stopped = false;
+  f.fx.inputHeld = (pane, epoch) => stopped ? { pane, epoch, graceUntil: 0, snoozeUntil: 0,
+    stopUntil: Date.now() + 600_000, consumed: true, bareSince: null, senders: [] } : null;
+  const flash = spyOn(cues, "flashPaneLocked").mockImplementation(() => { stopped = true; });
+  try { await f.drain(); } finally { flash.mockRestore(); }
+  expect(stopped).toBe(true);
+  expect(existsSync(join(f.ctx.receiptsDir, "a.attempted"))).toBe(true);
+  expect(f.meta().retry).toBeString();
+  f.text("");
+  await f.drain();
+  expect(f.clears()).toBe(0);
+  expect(f.calls()).toEqual([]);
+  expect(f.enters).toEqual([]);
+  stopped = false;
+  await f.drain();
+  await f.drain();
+  expect(f.calls()).toEqual(["a"]);
+  expect(f.enters.filter(Boolean)).toEqual(["[[TAP v0.23 ask a retry]]"]);
+});
+
+test("a cancellation after C-u suppresses delivery even when the replacement draft disappears", async () => {
+  const f = draftRace(0);
+  await f.drain();
+  expect(f.text()).toBe("still typing");
+  expect(f.meta().retry).toBeString();
+  const root = resolve(f.ctx.home, "../..");
+  writeFileSync(join(f.ctx.env!.TAP_INDEX_HOME!, "global-registry.json"), JSON.stringify({ schema: "0.20", teams: {
+    fixture: { root, registry_location: f.binding.targetRegistry, state: "registered" },
+  } }));
+  const cancel = Bun.spawnSync([process.execPath, join(import.meta.dir, "../main.ts"),
+    "cancel", "a", "--spooled", "--by", "sender", "--team", "fixture"], { cwd: root, env: f.ctx.env });
+  expect(cancel.exitCode, cancel.stderr.toString()).toBe(0);
+  expect(existsSync(join(f.ctx.receiptsDir, "a.cancelled"))).toBe(true);
+  f.text("");
+  await f.drain();
+  expect(f.calls()).toEqual([]);
+  expect(f.enters).toEqual([]);
+  expect(existsSync(join(f.ctx.spoolDir, "a.md"))).toBe(false);
+});
+
+for (const emptyReads of [1, 2]) test(`new input after clear (empty reads=${emptyReads}) defers the first paste until clear`, async () => {
+  const f = draftRace(emptyReads);
+  const start = Math.floor(Date.now() / 1000);
+  await f.drain();
+  expect(f.clears()).toBe(1);
+  expect(f.text()).toBe("still typing");
+  expect(f.meta().escalated_at).toBeUndefined();
+  const bound = f.meta().draft_retry_until_epoch;
+  expect(bound).toBeGreaterThanOrEqual(start + 30);
+  expect(bound).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 30);
+  const marker = readFileSync(join(f.ctx.receiptsDir, "a.attempted"));
+  for (let tick = 0; tick < 4; tick++) await f.drain();
+  expect(f.meta().draft_retry_until_epoch).toBe(bound);
+  expect(f.clears()).toBe(1);
+  expect(f.text()).toBe("still typing");
+  expect(f.enters).toEqual([]);
+  expect(f.calls()).toEqual([]);
+  expect(existsSync(join(f.ctx.spoolDir, "a.md"))).toBe(true);
+  expect(existsSync(join(f.ctx.receiptsDir, "a.unconfirmed"))).toBe(false);
+  const backups = join(f.ctx.home, "input-backups");
+  expect(readdirSync(backups)).toHaveLength(1);
+  expect(inputBackupBody(readFileSync(join(backups, readdirSync(backups)[0]!), "utf8"))).toBe("first draft");
+  f.text("");
+  await f.drain();
+  // Ordinary delivery includes a completion Enter on the now-empty band.
+  expect(f.enters).toEqual(["[[TAP v0.23 ask a retry]]", ""]);
+  expect(existsSync(join(f.ctx.receiptsDir, "a.sent"))).toBe(true);
+  expect(readFileSync(join(f.ctx.receiptsDir, "a.attempted"))).toEqual(marker);
+  expect(f.text()).toBe("");
+  await f.drain();
+  expect(f.calls()).toEqual(["a"]);
+});
+
+test("typing can start after a readiness hold, before the first paste", async () => {
+  const f = draftRace(1);
+  writeFileSync(join(f.ctx.spoolDir, "a.meta.json"), JSON.stringify({ ...f.meta(),
+    reason: "no-input-prompt", waiter_lifetime: "readiness-gate", deadline_source: "readiness-gate" }));
+  await f.drain();
+  expect(f.clears()).toBe(1);
+  expect(f.text()).toBe("still typing");
+  expect(f.calls()).toEqual([]);
+  f.text("");
+  await f.drain();
+  expect(f.enters.filter(Boolean)).toEqual(["[[TAP v0.23 ask a retry]]"]);
+});
+
+for (const hold of ["copy-mode", "unobservable", "rate_limited", "queued", "pane_dead"] as const)
+test(`a post-clear ${hold} observation before paste honors pane liveness`, async () => {
+  const f = draftRace(1);
+  const state = f.fx.paneState;
+  f.fx.paneState = (...args) => {
+    const band = state(...args);
+    if (f.text() !== "still typing") return band;
+    if (hold === "pane_dead") return { state: "unobservable", reason: "pane died", cause: "pane_dead" };
+    if (hold === "queued") return { state: "busy", text: "queued", queued: true };
+    if (hold === "copy-mode") return band;
+    return { state: hold, reason: "wait for next frame" };
+  };
+  if (hold === "copy-mode") f.fx.copyMode = () => ({ status: f.text() === "still typing" ? "copy-mode" : "normal" });
+  await f.drain();
+  expect(f.calls()).toEqual([]);
+  expect(f.clears()).toBe(1);
+  expect(existsSync(join(f.ctx.receiptsDir, "a.retries.jsonl"))).toBe(hold !== "pane_dead");
+  f.text("");
+  await f.drain();
+  expect(f.enters.filter(Boolean)).toEqual(hold === "pane_dead" ? [] : ["[[TAP v0.23 ask a retry]]"]);
+});
+
+test("a busy composer throughout the clear budget is left alone on every subsequent pass", async () => {
+  const f = draftRace(1);
+  let keys = 0;
+  f.fx.clearInput = f.fx.backspace = () => { keys++; f.text("still typing"); return true; };
+  await f.drain();
+  const first = keys;
+  expect(first).toBeGreaterThan(0);
+  await f.drain();
+  expect(keys).toBe(first);
+  expect(f.calls()).toEqual([]);
+  f.text("");
+  await f.drain();
+  expect(f.enters.filter(Boolean)).toEqual(["[[TAP v0.23 ask a retry]]"]);
+});
+
+test("a draft race before a digest paste leaves each member eligible for its own first delivery", async () => {
+  const f = draftRace(1);
+  f.park("b");
+  writeFileSync(join(f.ctx.spoolDir, "b.meta.json"), JSON.stringify({ ...f.meta(), id: "b",
+    reason: "window", reason_class: "window", waiter_lifetime: "window" }));
+  writeFileSync(f.ctx.env!.FAKE_FRAME!, "────────────────────────────────────\n❯ first draft\n────────────────────────────────────\n");
+  expect(await realDrainEffects(f.ctx).readiness(f.binding)).toBe("busy:pending");
+  expect(await injectDigest(f.ctx, f.binding, ["a", "b"], f.fx)).toBe(1);
+  expect(f.clears()).toBe(1);
+  expect(f.text()).toBe("still typing");
+  expect(f.calls()).toEqual([]);
+  f.text("");
+  await f.drain();
+  expect(f.enters.filter(Boolean).sort()).toEqual(["[[TAP v0.23 ask a retry]]", "[[TAP v0.23 ask b retry]]"]);
+});
+
+test("a disappearing pane during the clear cannot license a new paste", async () => {
+  const f = draftRace(1);
+  const state = f.fx.paneState;
+  f.fx.paneState = (...args) => f.clears() ? { state: "gone" } : state(...args);
+  await f.drain();
+  expect(f.clears()).toBe(1);
+  expect(f.calls()).toEqual([]);
+  expect(existsSync(join(f.ctx.receiptsDir, "a.retries.jsonl"))).toBe(false);
+});
+
+test("a failed paste after a clear cannot rearm the delivery even without an Enter", async () => {
+  const f = draftRace(100, 5);
+  expect(await f.drain()).toBe(5);
+  expect(f.clears()).toBe(1);
+  expect(f.enters).toEqual([]);
+  expect(f.calls()).toEqual(["a"]);
+  expect(existsSync(join(f.ctx.receiptsDir, "a.retries.jsonl"))).toBe(false);
+});
+
+test("a lock refusal keeps a replacement draft protected until it clears", async () => {
+  const f = draftRace(1);
+  await f.drain();
+  const before = f.meta();
+  expect(before.retry).toBeString();
+  const marker = readFileSync(join(f.ctx.receiptsDir, "a.attempted"));
+  recordLockPark(join(f.ctx.spoolDir, "a.meta.json"), join(f.ctx.home, "released.lock"));
+  await f.drain();
+  expect(f.clears()).toBe(1);
+  expect(f.text()).toBe("still typing");
+  expect(f.calls()).toEqual([]);
+  expect(f.meta().retry).toBe(before.retry);
+  expect(f.meta().draft_retry_until_epoch).toBe(before.draft_retry_until_epoch);
+  expect(readFileSync(join(f.ctx.receiptsDir, "a.attempted"))).toEqual(marker);
+  f.text("");
+  await f.drain();
+  expect(f.enters.filter(Boolean)).toEqual(["[[TAP v0.23 ask a retry]]"]);
+}, 15_000);
+
+test("a draft retry with a possible paste does not create another retry", async () => {
+  const f = draftRace(1, 5);
+  await f.drain();
+  f.text("");
+  expect(await f.drain()).toBe(5);
+  await f.drain();
+  expect(f.calls()).toEqual(["a"]);
+  expect(f.clears()).toBe(1);
+  expect(existsSync(join(f.ctx.receiptsDir, "a.unconfirmed"))).toBe(true);
+});
+
+test("the recipient reading while typing suppresses a pending draft retry", async () => {
+  const f = draftRace(2);
+  await f.drain();
+  expect(f.meta().retry).toBeString();
+  writeFileSync(join(f.ctx.receiptsDir, "a.read"), JSON.stringify({ id: "a", by: "peer" }));
+  f.text("");
+  await f.drain();
+  expect(f.calls()).toEqual([]);
+  expect(f.enters).toEqual([]);
+  expect(existsSync(join(f.ctx.spoolDir, "a.md"))).toBe(false);
 });
 
 // A human draft that only ENDS like a wire reaches the drain as any other draft
@@ -784,6 +1353,36 @@ const unconfirmedNotice = (f: ReturnType<typeof fixture>) => join(f.ctx.payloads
 const unconfirmedReceipt = (f: ReturnType<typeof fixture>) => JSON.parse(readFileSync(join(f.ctx.receiptsDir, "a.unconfirmed"), "utf8"));
 const deliveryNotices = (f: ReturnType<typeof fixture>) => readdirSync(f.ctx.payloadsDir).filter(name => name !== "a.md")
   .filter(name => /^kind: delivery-failed$/m.test(readFileSync(join(f.ctx.payloadsDir, name), "utf8")));
+
+for (const at of ["landing", "pre-enter", "after-enter"] as const)
+test(`bordered Codex mixed input at ${at} leaves the composer intact and tells the sender once`, async () => {
+  const f = draftRace(100, 0, "codex");
+  const edge = "\x1b[38;5;243m" + "─".repeat(100);
+  const screen = () => [edge, "› " + f.text(), edge, "  \x1b[38;5;123mmodel high\x1b[39m · Context 97% left"].join("\n");
+  const edit = "human-extra";
+  const index = at === "landing" ? 1 : at === "pre-enter" ? 2 : 3;
+  let reads = 0;
+  f.fx.pressEnter = () => { f.enters.push(f.text()); return true; };
+  f.fx.submitFrame = (_, cmd, sent) => {
+    if (++reads === index) f.text(f.text() + edit);
+    return classifySubmitFrame(screen(), cmd, sent, "100", true);
+  };
+  await f.drain();
+  const marker = "[[TAP v0.23 ask a]]";
+  expect(f.enters).toEqual(at === "after-enter" ? [marker] : []);
+  expect(f.text()).toBe(marker + edit);
+  expect(f.clears()).toBe(1);
+  const backups = join(f.ctx.home, "input-backups");
+  expect(readdirSync(backups).map(name => inputBackupBody(readFileSync(join(backups, name), "utf8")))).toEqual(["first draft"]);
+  const notice = readFileSync(unconfirmedNotice(f), "utf8");
+  expect(notice).toContain("Enter withheld");
+  expect(notice).not.toContain(edit);
+  expect(unconfirmedReceipt(f)).toMatchObject({ reason: "redelivery_submit_unverified", effect: "possible" });
+  expect(existsSync(join(f.ctx.spoolDir, "a.md"))).toBe(false);
+  await f.drain();
+  expect(f.calls()).toEqual(["a"]);
+  expect(deliveryNotices(f)).toEqual(["a-delivery-unconfirmed.md"]);
+});
 
 for (const [rc, reason, effect] of [[5, "redelivery_submit_unverified", "possible"], [124, "redelivery_rate_limited", "possible"]] as const)
 test(`terminal redelivery rc ${rc}: one deterministic notice and an .unconfirmed receipt, no retry`, async () => {

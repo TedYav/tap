@@ -1,5 +1,5 @@
 import { CODEX_SIDEBAR_HOLD, codexMainPane } from "./codex-sidebar";
-import { OPENCODE_SHELL_MODE_REASON } from "./opencode-composer";
+import { OPENCODE_SEARCH_REASON, OPENCODE_SHELL_MODE_REASON } from "./opencode-composer";
 import { parseStuckSentinel } from "./stuck-sentinel";
 import { corroborateExistingSentinel } from "./existing-sentinel";
 import { recordHarnessQueued } from "./harness-queue";
@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { pendingReprobe, recordPhase, type SubmitPhase, type PhaseRecorder, type InterruptDetails, type InterruptFact } from "./submit-phase";
 import { inputHash, writeInputBackup } from "./pane/draft";
 import { deliveryBand, deliveryDisposition, type DeliveryFacts, type DeliveryDisposition } from "./slices/delivery-disposition";
-import { captureCourierFailure } from "./debug-capture";
+import { captureCourierFailure, rememberDebugSentinel } from "./debug-capture";
 import { beginDeliveryAttempts } from "./delivery-attempt";
 import { codexUpdateDismissed, codexUpdatePrompt, codexUpdateSkipReceipt } from "./codex-update";
 import { appendRegistryEventOrWarn } from "./events";
@@ -35,10 +35,10 @@ import { join } from "node:path";
 import type { Bus } from "./bus";
 import { stampEnvelope, stampEnvelopeBytes, validateEnvelope, type Routing } from "./envelope";
 import { atomicWrite, jsonObj, stagingPath } from "./fsatomic";
-import { assertSentinelWire, injectSentinel, InvalidSentinelWire, renderSentinel } from "./sentinel";
+import { assertSentinelWire, attributeInterrupt, fitClaudeSentinel, injectSentinel, InvalidSentinelWire, renderSentinel } from "./sentinel";
 import { acquireObligationLock, acquirePaneLock } from "./panelock";
 import { nativeClaudeCommand, observeProcessHarness, readProcessTable } from "./observe";
-import { APPROVAL_PROMPT_REASON, CLAUDE_FEEDBACK_DRAFT_REASON, CLAUDE_SCROLLED_DRAFT_REASON, observeCopyMode, observeInputId, paneState, claudeFeedbackCard, isPasteCollapse, type CopyModeObservation, type InputObservation, type PaneBand } from "./pane-state";
+import { APPROVAL_PROMPT_REASON, CLAUDE_FEEDBACK_DRAFT_REASON, CLAUDE_SCROLLED_DRAFT_REASON, observeCopyMode, observeInputId, paneState, claudeFeedbackCard, claudeScrolledViewport, isPasteCollapse, type CopyModeObservation, type InputObservation, type PaneBand } from "./pane-state";
 import { repaintPane, type RepaintGate, type RepaintResult } from "./pane/repaint";
 import { overprintRepaintGate, overprintRetryDue, readOverprintRecord, retireOverprintRecord } from "./overprint-marker";
 import { approvalPrompt, codexHookTrust, CODEX_HOOK_TRUST_REASON } from "./agent-state";
@@ -142,7 +142,7 @@ export type SubmitResult = (
   /** A recovery effect was ready, but its required attempt receipt could not be admitted. */
   | { status: "attempt_evidence_unwritable"; detail: string }
   | { status: "pane_gone"; detail: string }
-  | { status: "unverified"; detail: string; reprobePending?: boolean; cause?: "pane_dead" | "overprint" | "shell-mode" | "feedback-draft" | "staged_absent" }
+  | { status: "unverified"; detail: string; reprobePending?: boolean; cause?: "pane_dead" | "overprint" | "shell-mode" | "feedback-draft" | "staged_absent" | "mixed_input" }
   /** The per-socket client budget was exhausted before a pane effect. */
   | { status: "rate_limited"; detail: string }
   /** No sentinel was injected. A bounded survey Skip may precede this hold. */
@@ -349,6 +349,9 @@ export interface PaneEffects extends SurveyEffects {
   pressEnter: typeof pressEnter;
   /** The interrupt sequence (U4). Optional only so pre-U4 fakes keep type-checking. */
   pressKeys?: typeof pressKeys;
+  /** Admission precedes the warning. A hold during the blink can still prevent the first key. */
+  draftClearAdmitted?: () => void;
+  clearInput?: (target: string) => boolean | "rate_limited";
   clobber?: (target: string, command: string, bound: BoundRecipient | undefined, backup: ClobberBackupReq, beforeEffect?: () => boolean) => ClobberVerdict;
   restoreInput?: (target: string, text: string) => boolean | "rate_limited";
   protectInput?: typeof updateInputProtection;
@@ -781,6 +784,14 @@ function bandBlocksSubmit(band: PaneBand, pane: string): SubmitResult | null {
   return null;
 }
 
+/** Never finish clearing a hidden row, a queue, or the start of WAIT/STOP/START. */
+function tinyResidue(band: PaneBand): band is Extract<PaneBand, { state: "busy" }> {
+  return band.state === "busy" && !band.queued && !band.scrolled && !band.mayBeTruncated
+    && (!band.rows || band.rows.length === 1 && band.rows[0] === band.text)
+    && /^[^\s\p{C}]{1,2}$/u.test(band.text)
+    && !"WAIT".startsWith(band.text) && !"STOP".startsWith(band.text);
+}
+
 /** Called only while the normal submit lock is held, including the Bash bridge. */
 export function recoverSurveyLocked(pane: string, bound: BoundRecipient | undefined,
   authority: SubmitAuthority | undefined, fx: PaneEffects = REAL_EFFECTS, id = "") {
@@ -851,6 +862,10 @@ function endTypedEvidence(result: SubmitResult, target: string, submitted: { id?
   return result;
 }
 
+// Never quote the recipient's input in a sender-facing failure.
+const mixedCodexInput = (): SubmitResult => ({ status: "unverified", cause: "mixed_input",
+  detail: "Codex shows other text with the TAP marker. Enter withheld. Check the recipient’s composer before retrying" });
+
 /** One final key in this submit attempt, never a new delivery or a retype. */
 export function completionEnter(
   pane: string, sentinel: string, result: SubmitResult,
@@ -868,6 +883,7 @@ function completionEnterJudged(
   bound: BoundRecipient | undefined, fx: PaneEffects, authority: SubmitAuthority | undefined,
   phase: (name: SubmitPhase) => void, nextOrdinal: () => void, entered: () => void,
 ): SubmitResult {
+  if (result.status === "unverified" && result.cause === "mixed_input") return result;
   if ((result.status === "unverified" || result.status === "band_busy") && (result.cause === "pane_dead" || result.cause === "feedback-draft")) return result;
   const wire = sentinel.startsWith("/queue ") ? sentinel.slice(7) : sentinel;
   if (!facts.textAttempted || facts.pretypeDraft || !isOrdinarySentinel(wire)) return result;
@@ -877,7 +893,7 @@ function completionEnterJudged(
   const command = bound?.harness || check.observation.currentCommand;
   const band = fx.paneState(target, bound?.harness ?? "", command);
   if (band.state === "unobservable" && band.cause === "pane_dead") return { status: "unverified", cause: "pane_dead", detail: band.reason };
-  const ownedText = band.state === "busy" && normalizeInputMatch(band.text) === normalizeInputMatch(sentinel);
+  const ownedText = band.state === "busy" && !band.scrolled && normalizeInputMatch(band.text) === normalizeInputMatch(sentinel);
   // The operator may have started a new draft since our last Enter. Never
   // submit it, even if the ordinary verifier already proved our wire accepted.
   if (band.state !== "ready" && !ownedText) return result;
@@ -957,7 +973,7 @@ export function submitVerifyLocked(
     }
     return true;
   };
-  const facts = { textAttempted: false, pretypeDraft: false };
+  const facts = { textAttempted: false, pretypeDraft: false, wire: sentinel };
   const observed: PaneEffects = { ...fx,
     paneState: (...args) => {
       const band = fx.paneState(...args);
@@ -969,6 +985,10 @@ export function submitVerifyLocked(
       return band;
     },
     injectText: (...args) => {
+      if (deliveryWire && args[1] !== sentinel) {
+        facts.wire = args[1];
+        rememberDebugSentinel(facts.wire);
+      }
       const accepted = !deliveryWire ? fx.injectText(...args) : injectSentinel(fx.injectText, ...args);
       facts.textAttempted = accepted === true;
       return accepted;
@@ -976,7 +996,7 @@ export function submitVerifyLocked(
   };
   const submitted = submitVerifyLockedBody(pane, id, sentinel, bound, observed, authority, phase,
     () => { ordinal++; }, () => { enterCount++; });
-  const result = completionEnter(pane, sentinel, submitted, facts, bound, fx, authority, phase,
+  const result = completionEnter(pane, facts.wire, submitted, facts, bound, fx, authority, phase,
     () => { ordinal++; }, () => { enterCount++; });
   phase("verify-result", result.status === "injected" ? "verified" : result.status === "harness_queued" ? "queued" : "unverified");
   if (result.status === "unverified" && result.reprobePending && !phasesRecorded) {
@@ -1091,6 +1111,7 @@ function stagedSubmitLoop(ctx: StagedContext, verifiedId: string, expected: stri
       // Enter under every authority, the queue-prefix bypass included; Enter
       // would answer it with its highlighted choice.
       if (frame.held === "sidebar") return { status: "unverified", detail: CODEX_SIDEBAR_HOLD };
+      if (frame.held === "mixed_input") return mixedCodexInput();
       if (frame.held === "approval") return { status: "unverified", detail: `${APPROVAL_PROMPT_REASON}; Enter withheld after sentinel injection` };
       // An earlier Enter can take effect after its own post-Enter read still saw
       // the wire staged; this attempt's frame then shows it gone. That is
@@ -1134,7 +1155,8 @@ function stagedSubmitLoop(ctx: StagedContext, verifiedId: string, expected: stri
     if (finalFence) return { status: "unverified", detail: finalFence.detail };
     const refusal = admit();
     if (refusal) return refusal;
-    const bareInterrupt = urgent && ctx.interruptDetails?.method === "bare-submit" && enters === 0;
+    const bareInterrupt = urgent && ctx.interruptDetails?.method === "bare-submit" && enters === 0
+      && !expected.startsWith("/queue ");
     if (bareInterrupt && record("interrupt-intent", undefined, ctx.interruptDetails) === false) {
       return { status: "unverified", detail: "interrupt disclosure unavailable; bare Enter withheld after sentinel injection" };
     }
@@ -1186,6 +1208,7 @@ function stagedSubmitLoop(ctx: StagedContext, verifiedId: string, expected: stri
     fx.settle(attempt === 3 ? 1.5 : 0.5);
     if (fx.submitFrame) {
       const frame = fx.submitFrame(target, ctx.command, expected, !!bound?.harness, auto, compactControl);
+      if (frame.held === "mixed_input") return mixedCodexInput();
       ctx.initialBusy ??= frame.busy;
       const relabel = frame.inferred === true && ctx.initialBusy === false;
       if (frame.state === "queued") { queued = !relabel; cleared = true; break; }
@@ -1509,7 +1532,7 @@ function submitVerifyLockedBody(
     || authority?.deliveryFacts?.noSpool === true || urgent;
   const repaintCause: "overprint" | "booting" | null = band.state !== "unobservable" ? null
     : band.cause === "overprint" ? "overprint"
-    : opencodeFamily && !band.cause && !forceable ? "booting"
+    : opencodeFamily && !band.cause && band.reason !== OPENCODE_SEARCH_REASON && !forceable ? "booting"
     : null;
   if (band.state === "unobservable" && repaintCause && fx.repaint && fx.captureEscaped) {
     const current = fx.captureEscaped(target, command);
@@ -1552,9 +1575,15 @@ function submitVerifyLockedBody(
       ...authority?.deliveryFacts, harness: bound?.harness ?? command, urgent, band: cause }),
   });
   if (band.state === "unobservable" && (band.cause === "shell-mode" || band.cause === "feedback-draft")) return surfaceHold(band.cause);
-  if (band.state === "unobservable" && (band.reason === CODEX_HOOK_TRUST_REASON || band.reason === CODEX_SIDEBAR_HOLD)) {
+  if (band.state === "unobservable" && (band.reason === CODEX_HOOK_TRUST_REASON || band.reason === CODEX_SIDEBAR_HOLD || band.reason === OPENCODE_SEARCH_REASON)) {
     return { status: "band_busy", bandState: "unobservable", detail: band.reason };
   }
+  // Hidden rows rule out every whole-composer action, including staged
+  // Enter and forced delivery. Do not pass partial bytes on as a stuck wire.
+  const scrolledHold = (): SubmitResult => attemptAdmitted
+    ? { status: "unverified", detail: CLAUDE_SCROLLED_DRAFT_REASON }
+    : { status: "band_busy", bandState: "busy", detail: CLAUDE_SCROLLED_DRAFT_REASON };
+  if (band.state === "busy" && band.scrolled) return scrolledHold();
   // The recovery-interrupt's whole premise is a seat that is NOT idle: the
   // ready-band requirement is lifted for it (tap-pkh9c), while the observer
   // refusal (!fx.submitFrame) stays — landing verification needs the frame
@@ -1574,8 +1603,7 @@ function submitVerifyLockedBody(
   let draftBackup: Extract<ClobberVerdict, { kind: "cleared" | "residue" }> | undefined;
   let draftOwner: PaneObservation | undefined;
   let draftNoticeSent = false;
-  // The urgent path's owner notice — paste-collapse (tap-cnka) or
-  // interrupt-emptied — recorded after the Escape and fired only once the
+  // Notify after an interrupt or a draft race only once the
   // submission finishes (tap-xhb1l). `incomplete` forces the
   // incomplete wording; otherwise the retained backup's capture_status decides.
   let deferredDraft: { backup: string; owner: PaneObservation; incomplete?: true } | null = null;
@@ -1744,7 +1772,9 @@ function submitVerifyLockedBody(
       const visibleId = visibleSentinelId(captured.frame, command, false);
       if (visibleId === null) return null;
       if (!composerHoldsExactly(captured.frame, command, text)) return null;
-      return { id: visibleId, state: detectAgentState(command, strip(captured.frame), title.title, codexFamily).agentState, frame: captured.frame };
+      // The painted answer shortcut can place a live Codex turn above this wire.
+      const activityFrame = codexFamily ? captured.frame : strip(captured.frame);
+      return { id: visibleId, state: detectAgentState(command, activityFrame, title.title, codexFamily).agentState, frame: captured.frame };
     };
     const first = sample();
     if (first === null && sampleWhy) {
@@ -1857,7 +1887,8 @@ function submitVerifyLockedBody(
     && !!(authority?.deliveryFacts?.noSpool || authority?.forceNoPrompt) && NO_SPOOL_ATTEMPTS_ON.has(held.detail) && screenClassified();
   const queuePrefixRides = (held: SubmitResult | null): boolean => !!authority?.noPromptOk && held?.status === "band_busy"
     && held.detail !== APPROVAL_PROMPT_REASON && held.detail !== CODEX_HOOK_TRUST_REASON
-    && held.detail !== OPENCODE_SHELL_MODE_REASON && held.detail !== CLAUDE_FEEDBACK_DRAFT_REASON && screenClassified();
+    && held.detail !== OPENCODE_SHELL_MODE_REASON && held.detail !== OPENCODE_SEARCH_REASON
+    && held.detail !== CLAUDE_FEEDBACK_DRAFT_REASON && screenClassified();
   try {
     // THE URGENT INTERRUPT (U4). Ordered by the incumbent's first-effect rule
     // (tap-send.sh:1582-1760): a human decision on screen is never interrupted —
@@ -1874,10 +1905,6 @@ function submitVerifyLockedBody(
       if (band.state === "busy" && !("queued" in band && band.queued) && stagedSentinel(band.text, command, typedHere())) {
         return bandBlocksSubmit(band, pane)!;
       }
-      // Escape or C-c could erase a scrolled draft whose hidden rows no backup holds.
-      if (band.state === "busy" && band.scrolled) {
-        return { status: "band_busy", bandState: "busy", detail: `${CLAUDE_SCROLLED_DRAFT_REASON}; urgent interrupt withheld` };
-      }
       // injection.behavior=wait promises a draft is never cleared, and Escape or C-c
       // clears one as surely as C-u does: park before any key (tap-ipex2). A config
       // that cannot be read preserves the draft too, as the clobber door does.
@@ -1890,7 +1917,7 @@ function submitVerifyLockedBody(
         }
       }
       const fam = familyOf(command, authority?.agentFamilies ?? new Set<string>());
-      const modalCapture = (escaped: boolean) => capturePane(pane, escaped, true);
+      const modalCapture = (escaped: boolean) => capturePane(pane, escaped, !opencodeFamily);
       // Claude draws its feedback card only on an idle seat, so this last read
       // before the key decides: no turn to interrupt, and Escape on an empty
       // composer would dismiss the card (tap-89a57).
@@ -1925,6 +1952,7 @@ function submitVerifyLockedBody(
         if (approvalPrompt(command, r.stdout)) {
           return { status: "band_busy", bandState: "unobservable", detail: codexHookTrust(command, r.stdout) ? CODEX_HOOK_TRUST_REASON : "approval prompt blocks urgent delivery; nothing submitted or cleared" };
         }
+        if (fam === "claude" && claudeScrolledViewport(r.stdout)) return scrolledHold();
         const card = fam === "claude" ? claudeFeedbackCard(r.stdout) : null;
         if (card?.composer === "text") return surfaceHold("feedback-draft");
         cardUp = card !== null;
@@ -1974,6 +2002,7 @@ function submitVerifyLockedBody(
         if (pressed === "rate_limited") return { status: "rate_limited", detail: "tmux client budget exhausted before urgent interrupt" };
         if (!pressed) return { status: "unverified", detail: `interrupt input acceptance unconfirmed for pane '${pane}'` };
         phase("interrupt-sent", undefined, interruptDetails);
+        sentinel = attributeInterrupt(sentinel);
       }
       if (interruptDetails.draft_backup && band.state === "busy" && isPasteCollapse(command, band.text)) {
         // Deferred like the interrupt-emptied notice below (tap-xhb1l): the
@@ -1984,6 +2013,7 @@ function submitVerifyLockedBody(
       }
       fx.settle(0.15);
       effectiveBand = fx.paneState(target, bound?.harness ?? "", command);
+      if (effectiveBand.state === "busy" && effectiveBand.scrolled) return scrolledHold();
       // An interrupt's Escape that empties the composer never reaches the clobber
       // pipeline below, so the pre-key draft backup would stay silent. Record the
       // intent to send the owner the same backed-up notice — but only AFTER the
@@ -2101,6 +2131,7 @@ function submitVerifyLockedBody(
           refusal = check.status !== "ok" ? check : paneEffectFence(authority)
             ?? copyModePreEffect(fx.copyMode?.(target), pane) ?? admitEffect();
           if (!refusal && !flashed && check.status === "ok") {
+            fx.draftClearAdmitted?.();
             draftOwner = check.observation;
             // Lead time before the first C-u (tap-ipex2): the human sees about a second of red first.
             flashPaneLocked({ home: authority.busHome ?? "", pane, paneId: target, ownerId: id, style: "bg=red", count: CLOBBER_BLINK.count }, CLOBBER_BLINK);
@@ -2113,6 +2144,9 @@ function submitVerifyLockedBody(
         };
         const cleared = fx.clobber(target, command, bound, { directory: join(authority.busHome ?? "", "input-backups"),
           handle: authority.recipient ?? id, payloadId: id, pane, paneId: target }, beforeEffect);
+        if (draftOwner && "backupPath" in cleared && cleared.backupPath) {
+          deferredDraft = { owner: draftOwner, backup: cleared.backupPath };
+        }
         if (refusal) return refusal;
         if (cleared.kind === "preserved" && !attemptAdmitted) return { status: "band_busy", bandState: "busy", detail: cleared.detail };
         if (cleared.kind === "possible-failure" && "cause" in cleared.result && cleared.result.cause === "pane_dead") return unverifiedRefusal(cleared.result);
@@ -2125,6 +2159,11 @@ function submitVerifyLockedBody(
         if (cleared.backupPath && (cleared.chip || command.startsWith("opencode"))) notifyDraft();
         effectiveBand = cleared.kind === "residue" ? { state: "ready" } : fx.paneState(target, bound?.harness ?? "", command);
       }
+    }
+    if (draftBackup?.kind === "cleared" && draftBackup.backupPath && effectiveBand.state === "busy") {
+      const recovered = finishClear(effectiveBand);
+      if ("status" in recovered) return recovered;
+      effectiveBand = recovered;
     }
     let blocked = bandBlocksSubmit(effectiveBand, pane);
     // `--no-spool` (CONTRACT §tap send --no-spool; lib.sh:11774's rc-3 arm): an
@@ -2179,9 +2218,19 @@ function submitVerifyLockedBody(
     const finalCopy = copyModePreEffect(fx.copyMode?.(target), pane);
     if (finalCopy?.status === "band_busy" && finalCopy.cause === "pane_dead" && attemptAdmitted) return unverifiedRefusal(finalCopy);
     if (finalCopy) return finalCopy;
-    const finalBand = fx.paneState(target, bound?.harness ?? "", command);
+    let finalBand = fx.paneState(target, bound?.harness ?? "", command);
+    if (draftBackup?.kind === "cleared" && draftBackup.backupPath && finalBand.state === "busy") {
+      const recovered = finishClear(finalBand);
+      if ("status" in recovered) return recovered;
+      finalBand = recovered;
+    }
+    if (finalBand.state === "busy" && finalBand.scrolled) return scrolledHold();
     if (finalBand.state === "unobservable" && finalBand.cause === "pane_dead") {
       return { status: attemptAdmitted ? "unverified" : "band_busy", cause: "pane_dead", detail: finalBand.reason };
+    }
+    if (finalBand.state === "unobservable" && finalBand.reason === OPENCODE_SEARCH_REASON) {
+      return attemptAdmitted ? { status: "unverified", detail: finalBand.reason }
+        : { status: "band_busy", bandState: "unobservable", detail: finalBand.reason };
     }
     // Shell input and text a feedback card hides are never chat delivery targets, even after an authorized interrupt.
     if (finalBand.state === "unobservable" && (finalBand.cause === "shell-mode" || finalBand.cause === "feedback-draft")) return surfaceHold(finalBand.cause);
@@ -2204,6 +2253,10 @@ function submitVerifyLockedBody(
       const geometryAttempt = late?.status === "band_busy" && late.bandState === "unobservable"
         && (authority?.deliveryFacts?.noSpool || authority?.forceNoPrompt) && NO_SPOOL_ATTEMPTS_ON.has(late.detail);
       if (late && !geometryAttempt) return late;
+    }
+    // Only a fresh paste can change. Record and verify the very same bytes.
+    if (typedPrefix === undefined && finalBand.state === "ready" && finalBand.claudeComposer && isOrdinarySentinel(sentinel)) {
+      sentinel = fitClaudeSentinel(sentinel, finalBand.claudeComposer.columns, finalBand.claudeComposer.rows);
     }
     // The readiness reads above are tmux round-trips, and the registry can rebind
     // (or the pane be replaced) while they run. Authorize again at the paste
@@ -2266,8 +2319,9 @@ function submitVerifyLockedBody(
     // A full visible wire is landing evidence even if the older id-only input
     // adapter cannot read this harness's band (notably OpenCode's left border).
     let fullTextLanded = false;
-    const sampleLanding = (): InputObservation => {
+    const sampleLanding = (): InputObservation | { state: "mixed_input" } => {
       const landingFrame = fx.submitFrame?.(target, command, sentinel, !!bound?.harness, auto);
+      if (landingFrame?.held === "mixed_input") return { state: "mixed_input" };
       preBusy ??= landingFrame?.busy;
       if (landingFrame?.state === "staged") {
         fullTextLanded = true;
@@ -2303,6 +2357,7 @@ function submitVerifyLockedBody(
     let landed = false;
     for (let i = 0; i < landingSamples; i++) {
       const sample = sampleLanding();
+      if (sample.state === "mixed_input") return mixedCodexInput();
       if (sample.state === "unobservable" && sample.cause === "pane_dead") return { status: "unverified", cause: "pane_dead", detail: sample.reason };
       if (sample.state === "present") { landed = true; break; }
       if (sample.state === "gone") {
@@ -2315,6 +2370,7 @@ function submitVerifyLockedBody(
     }
     if (!landed) {
       const extra = sampleLanding();
+      if (extra.state === "mixed_input") return mixedCodexInput();
       if (extra.state === "unobservable" && extra.cause === "pane_dead") return { status: "unverified", cause: "pane_dead", detail: extra.reason };
       if (extra.state === "present") landed = true;
       else if (extra.state === "gone") {
@@ -2329,14 +2385,14 @@ function submitVerifyLockedBody(
     if (!landed) {
       const after = authorize(pane, bound, fx, authority);
       if (after.status !== "ok") return unverifiedRefusal(after);
-      return { status: "unverified", detail: `input did not land on '${pane}'` };
+      return { status: "unverified", detail: `could not verify the full input on '${pane}'. Check the composer before retrying` };
     }
 
     const verified = verifyStaged(id, sentinel, fullTextLanded);
     if (verified.status !== "injected" && verified.status !== "harness_queued") return verified;
     return restoreDraft(verified);
   } finally {
-    // The deferred urgent-path notice fires here — after the submission is
+    // The deferred owner notice fires here after the submission is
     // verified or ended, whatever the outcome, early post-interrupt refusals
     // included (tap-xhb1l). Firing it earlier would invite the
     // owner to type into a composer the urgent path is about to paste onto
@@ -2461,6 +2517,43 @@ function submitVerifyLockedBody(
     return deadRefusal ?? unverified(`${result.detail}${back}`);
   }
 
+  // The same clear may meet new input at either read before the first paste.
+  // Spend at most one spare key across both reads, never on a retry or a control.
+  function finishClear(first: Extract<PaneBand, { state: "busy" }>): Extract<PaneBand, { state: "ready" }> | SubmitResult {
+    const hold = () => bandBlocksSubmit(first, pane)!;
+    if (draftBackup?.kind !== "cleared" || !draftBackup.spareClear || draftBackup.chip || draftBackup.incomplete
+      || !attemptAdmitted || !authority?.attemptIds?.length || authority.attemptUuid || authority.noPromptOk
+      || auto || !bound?.paneId || !bound.serverEpoch || typedPrefix !== undefined || !fx.clearInput || !fx.copyMode || !tinyResidue(first)) return hold();
+    draftBackup.spareClear = false;
+    fx.settle(0.25);
+    const read = () => fx.paneState(target, bound.harness ?? "", command);
+    const same = (b: PaneBand) => tinyResidue(b) && b.text === first.text && b.columns === first.columns;
+    const fresh = read();
+    if (fresh.state !== "ready" && !same(fresh)) return bandBlocksSubmit(fresh, pane)!;
+    const denied = copyModePreEffect(fx.copyMode(target), pane);
+    if (denied) return denied;
+    if (fresh.state === "ready") return fresh;
+    const atKey = read();
+    if (atKey.state === "ready") return atKey;
+    if (!same(atKey)) return bandBlocksSubmit(atKey, pane)!;
+    const check = authorize(pane, bound, fx, authority);
+    if (check.status !== "ok") return check;
+    const fence = paneEffectFence(authority);
+    if (fence) return fence;
+    try {
+      if (injectionBehavior(authority.env) !== "clobber" || recordedPermissions(authority.registryPath, bound.handle ?? authority.recipient) !== "bypass") return hold();
+    } catch { return hold(); }
+    if (fx.clearInput(target) !== true) return hold();
+    // Delayed paint can repeat the exact same frame. Never send a second key.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      fx.settle(0.03);
+      const after = read();
+      if (after.state === "ready") return after;
+      if (!same(after)) return bandBlocksSubmit(after, pane)!;
+    }
+    return hold();
+  }
+
   function restoreDraft(verified: SubmitResult): SubmitResult {
     if (draftBackup?.backupPath) {
       let restored = false, blank = false, incomplete = draftBackup.chip || !!draftBackup.incomplete;
@@ -2485,7 +2578,8 @@ function submitVerifyLockedBody(
       process.stderr.write(restored ? `tap: input backup restored from retained file: ${draftBackup.backupPath}\n`
         : blank ? `${BLANK_DRAFT_NOTICE}\n`
         : incomplete ? `${INCOMPLETE_DRAFT_NOTICE}\n` : "tap: draft backed up — view + copy with: tap draft\n");
-      if (!restored && !blank) { try { notifyDraft(incomplete); } catch { /* best-effort owner notice */ } }
+      if (restored || blank) deferredDraft = null;
+      else { try { notifyDraft(incomplete); } catch { /* best-effort owner notice */ } }
     }
     return verified;
   }

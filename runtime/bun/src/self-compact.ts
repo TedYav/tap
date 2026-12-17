@@ -27,9 +27,9 @@ import { copyBrief, requireHandoff, validateNotify, notifyRecoveryFailure, sendR
 import { compactionWitnessPath, captureCompactionBoundary, compactionEnterEffects, waitForCompactionProof, type CompactionBoundary, type CompactionProof } from "./compaction-proof";
 import { checkText } from "./self-gate";
 import { focusNarrowing, handoffPing } from "./compact-focus";
-import { tapScriptsDir, artifactBun, runtimeModule } from "./scripts-dir";
+import { tapScriptsDir, runtimeModule } from "./scripts-dir";
 import { applySwitches, claudeSwitchEffects, hasSwitches, requireSwitchHarness, switchFailure, switchWarning, type SeatSwitches, type SwitchReport } from "./self-switch";
-import { ownBunArgv } from "./own-bun";
+import { ownBunArgv, ownBunPath } from "./own-bun";
 
 const scripts = tapScriptsDir();
 const HEAD_BYTES = 65536;
@@ -336,7 +336,7 @@ export async function runCompact(request: CompactRequest, fx: CompactEffects, ti
     }
     phase = accepted ? "submitted" : "submission-unverified";
     if (!submission.submitAt || !Number.isFinite(Date.parse(submission.submitAt))) {
-      return finish("incomplete", `submission ${submission.result.status} (${resultDetail(submission.result)}); submission proof clock unavailable; refusing to guess the boundary`);
+      return finish("incomplete", `submission ${submission.result.status} (${resultDetail(submission.result)}). No verified Enter time. Inspect the composer for /compact. TAP will not retry.`);
     }
     fx.record({ state: phase, detail: accepted ? "bare /compact submitted; compaction proof pending" : `submission unverified (${resultDetail(submission.result)}); observing the transcript without resubmitting`, handoff: request.handoff });
     const deadline = fx.now() + timeout;
@@ -770,7 +770,7 @@ export function resumeSendArgs(handle: string, bodyPath: string): string[] {
 
 export function armSelfCompact(options: Options, context?: ResolvedContext): number {
   requireHandoff(options.handoffPath, "compact");
-  const bun = artifactBun() ?? Bun.which("bun");
+  const bun = ownBunPath();
   if (!bun) throw new Error("Bun runtime is unavailable; nothing armed");
   const ctx = context ?? resolveContext();
   assertResetUnfenced(ctx.bus.home, "self compact");

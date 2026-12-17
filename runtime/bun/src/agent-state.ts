@@ -1,4 +1,4 @@
-import { opencodeShellMode, opencodeTerminalOverprint } from "./opencode-composer";
+import { opencodeSearchPanel, opencodeShellMode, opencodeTerminalOverprint } from "./opencode-composer";
 /*
  * Agent-state rule mechanics and selected rule data are adapted from Herdr
  * 4a3b04f59ba3b7d8a15cea187b23e1e80c343b0c, licensed Apache-2.0.
@@ -44,6 +44,7 @@ type Region =
   | { kind: "claude_live_input" }
   | { kind: "claude_live_footer" }
   | { kind: "claude_error_footer" }
+  | { kind: "claude_context_notice" }
   | { kind: "claude_live_status" }
   | { kind: "claude_live_modal" }
   | { kind: "claude_last_message" }
@@ -55,7 +56,6 @@ type Region =
   | { kind: "opencode_live_input" }
   | { kind: "opencode_live_modal" }
   | { kind: "opencode_last_message" }
-  | { kind: "agy_live_input" }
   | { kind: "agy_live_modal" }
   | { kind: "hermes_live_input" }
   | { kind: "hermes_live_modal" };
@@ -133,6 +133,18 @@ const RULES: Record<Harness, Rule[]> = {
       ],
     },
     {
+      id: "context_limit",
+      state: "error",
+      // A prior API/quota message can still be the last ⏺ row. This refusal
+      // is newer, but live work and permission prompts still take priority.
+      priority: 750,
+      region: live("claude_context_notice"),
+      regex: [
+        /^  ⎿[ \u00a0]+Context limit reached · \/compact or \/clear to continue(?: · .*)?\n/u,
+        /\n +Context low \(0% remaining\) · \/compact to free up space$/u,
+      ],
+    },
+    {
       id: "usage_limit",
       state: "error",
       // A resumed turn's live spinner/interrupt hint supersedes this footer.
@@ -196,7 +208,7 @@ const RULES: Record<Harness, Rule[]> = {
     {
       id: "interrupt_hint_working",
       state: "working",
-      priority: 500,
+      priority: 800,
       region: live("claude_live_footer"),
       lineRegex: [/esc to interrupt(?:\s|·|$)/i],
     },
@@ -205,7 +217,7 @@ const RULES: Record<Harness, Rule[]> = {
       // row is the running turn (tap-7txco). The done line never matches.
       id: "spinner_working",
       state: "working",
-      priority: 500,
+      priority: 800,
       region: live("claude_live_status"),
       lineRegex: [CLAUDE_SPINNER],
     },
@@ -399,21 +411,6 @@ const RULES: Record<Harness, Rule[]> = {
       region: live("agy_live_modal"),
       contains: ["do you trust the contents of this project?", "yes, i trust this folder"],
     },
-    {
-      id: "generating_working",
-      state: "working",
-      priority: 100,
-      region: live("agy_live_input"),
-      any: [{ contains: ["generating"] }, { contains: ["esc to cancel"] }],
-    },
-    {
-      id: "shortcuts_idle",
-      state: "idle",
-      priority: 50,
-      region: live("agy_live_input"),
-      contains: ["? for shortcuts"],
-      not: [{ contains: ["generating"] }, { contains: ["esc to cancel"] }],
-    },
   ],
   hermes: [
     {
@@ -503,6 +500,42 @@ function bracketedInput(screen: string, prompt: RegExp): string {
   return bracketedRegion(screen, prompt)?.input ?? "";
 }
 
+/** Antigravity paints the same cancel hint for work and slash completion.
+ * Only the status immediately above the band distinguishes a running picker.
+ * The draft and option descriptions can quote any of the footer's words. */
+function agyActivity(screen: string): AgentStateResult {
+  const unknown = { agentState: "unknown", reason: "no_matching_rule" } as const;
+  const band = bracketedRegion(screen.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ""), /^\s*>/);
+  if (!band) return unknown;
+  const box = band.input.slice(0, band.input.length - band.footer.length).trimEnd();
+  const draft = box.split("\n").slice(1, -1).filter(row => row.trim());
+  const prompt = draft[0]!;
+  const below = band.footer.trimEnd().split("\n");
+  const status = below.pop()!.trimStart();
+  const cancel = /^esc to cancel\b/i.test(status);
+  const selections = below.filter(row => /^\s*>/.test(row));
+  const menu = selections.length > 0 || below.some(row => /^\s*↑\/↓/.test(row));
+  const working = { agentState: "working", reason: "generating_working" } as const;
+  if (menu) {
+    if (!cancel || draft.length !== 1 || !/^\s*>\s*\/\S*\s*$/.test(prompt)
+      || selections.length !== 1 || !/^\s*>\s+\/\S/.test(selections[0]!)
+      || below.at(-1)?.trim() !== "↑/↓ Navigate · enter Select · tab Complete") return unknown;
+    // CLI 1.5.31: "⡿  Working..." or "⣻  Running command... 1s" with a tip.
+    const above = band.above.split("\n");
+    const tipRows = above.at(-1)?.startsWith("└ Tip:") ? 1
+      : above.at(-2)?.startsWith("└ Tip:") && above.at(-1)?.trim() ? 2 : 0;
+    const prior = above.at(-1 - tipRows) ?? "";
+    if (/^[\u2800-\u28ff] +\S.*(?:\.\.\.|…)/u.test(prior)) return working;
+    if (tipRows || /^[\u2800-\u28ff]/u.test(prior)) return unknown;
+    return { agentState: "idle", reason: "slash_picker" };
+  }
+  if (cancel || /^(?:[\u2800-\u28ff] +)?generating\b/i.test(status)) return working;
+  // A wire in the composer is never proof of idle, even during a cue repaint.
+  if (/^\s*>\s*\[\[TAP\s/.test(prompt)) return { agentState: "unknown", reason: "sentinel_unsubmitted" };
+  if (/^\? for shortcuts\b/i.test(status)) return { agentState: "idle", reason: "shortcuts_idle" };
+  return unknown;
+}
+
 function codexLiveComposer(screen: string, ownedComposer = false): string {
   const lines = screen.split("\n");
   const composer = /^\s*[›❯»]/;
@@ -514,6 +547,22 @@ function codexLiveComposer(screen: string, ownedComposer = false): string {
     return ownedComposer ? line : codexPlaceholder(lines[i]!) ? "› Ask Codex to do anything" : "";
   }
   return "";
+}
+
+/** A queued Codex question can push the live clock past both readers' normal
+ * windows. Require the painted shortcut and the whole block at the composer
+ * before looking one row further back. A plain transcript can quote the text. */
+export function codexQuestionStatus(screen: string, composer: number): string | null {
+  if (!screen.includes("Queued follow-up inputs")) return null;
+  const tail = screen.split("\n").slice(Math.max(0, composer - 8), composer)
+    .filter(row => Bun.stripANSI(row).trim()).slice(-5);
+  if (tail.length !== 5 || !/⇧←\x1b\[[0-9;]*m to answer/.test(tail[3]!)) return null;
+  const [clock, header, count, hint, rule] = tail.map(row => Bun.stripANSI(row).trimEnd());
+  if (header !== "• Queued follow-up inputs" || !/^ +\? [1-9]\d* questions?$/.test(count!)
+    || hint!.trim() !== "⇧← to answer" || !/^─{10,}$/.test(rule!)) return null;
+  // Codex blinks between the solid and hollow dots without truecolor.
+  const status = clock!.replace(/^◦/, "•");
+  return /^[•*] Working \(\d+[dhms](?: \d+[dhms])* • esc to interrupt\)(?: · |$)/.test(status) ? status : null;
 }
 
 function cursorLiveComposer(screen: string): string {
@@ -600,6 +649,16 @@ function regionText(screen: string, region: Region, ownedCodexComposer = false):
       return lastMessage(screen, "claude");
     case "claude_error_footer":
       return bracketedRegion(screen, CLAUDE_PROMPT)?.footer ?? "";
+    case "claude_context_notice": {
+      if (!screen.includes("Context limit reached")) return "";
+      const band = bracketedRegion(screen, CLAUDE_PROMPT);
+      if (!band || /^(?:⏺|❯)(?:\s|$)/m.test(band.footer)) return "";
+      // A tool can quote both lines. Claude right-aligns the zero-percent
+      // warning two cells inside the composer border, immediately above it.
+      const rows = bottomNonEmptyLines(band.above, 2).split("\n").map(row => row.trimEnd()).filter(Boolean);
+      const border = band.input.split("\n", 1)[0]!.trimEnd();
+      return rows.length === 2 && Bun.stringWidth(rows[1]!) + 2 === Bun.stringWidth(border) ? rows.join("\n") : "";
+    }
     case "claude_live_footer": {
       const band = bracketedRegion(screen, /^\s*❯(?:\s| |$)/u);
       // Draft text is not a working hint; wrapped footer chrome may occupy three rows.
@@ -640,7 +699,7 @@ function regionText(screen: string, region: Region, ownedCodexComposer = false):
       // A wrapped queue may hide the working row. Require the queue block to
       // reach this composer, with only animation/blank padding after its items.
       const queue = before.match(CODEX_QUEUED_MESSAGES);
-      return queue?.[1] ?? bottomNonEmptyLines(before, 4);
+      return queue?.[1] ?? codexQuestionStatus(raw, start) ?? bottomNonEmptyLines(before, 4);
     }
     case "cursor_live_composer":
       return cursorLiveComposer(screen);
@@ -659,8 +718,6 @@ function regionText(screen: string, region: Region, ownedCodexComposer = false):
         12,
         2,
       );
-    case "agy_live_input":
-      return bracketedInput(screen, /^\s*>/);
     case "agy_live_modal":
       // 1.2.9's dialog footer is `↑/↓ Navigate · tab Amend …` above `esc to
       // cancel`; only the live dialog paints that key-hint pair, so it needs no
@@ -710,6 +767,7 @@ export function detectAgentState(harnessName: string, screen: string, paneTitle 
   if (!harness) return { agentState: "unknown", reason: "unrecognized_harness" };
 
   if (harness === "opencode" && opencodeShellMode(screen)) return { agentState: "blocked", reason: "shell_mode" };
+  if (harness === "opencode" && opencodeSearchPanel(screen)) return { agentState: "blocked", reason: "search_menu" };
   let matched: Rule | null = null;
   for (const rule of RULES[harness]) {
     if (!gateMatches(rule, regionText(screen, rule.region, ownedCodexComposer))) continue;
@@ -723,11 +781,7 @@ export function detectAgentState(harnessName: string, screen: string, paneTitle 
     return { agentState: "working", reason: "title_working" };
   }
   if (matched) return { agentState: matched.state, reason: matched.id };
-  // agy hides its `? for shortcuts` idle cue while the composer holds text.
-  // Our own wire there is named, never idle: idle licenses control injection.
-  if (harness === "agy" && /^\s*>\s*\[\[TAP\s/m.test(regionText(screen, live("agy_live_input")))) {
-    return { agentState: "unknown", reason: "sentinel_unsubmitted" };
-  }
+  if (harness === "agy") return agyActivity(screen);
   if (harness === "opencode" && !opencodeLiveInput(screen)) {
     // tap-cl1es: name the cause. A booting pane whose screen carries the
     // claude-mem-style overprint is not starting up — the debris split the

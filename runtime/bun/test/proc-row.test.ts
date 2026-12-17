@@ -1,7 +1,8 @@
 // The libproc process-row fallback used when `ps` cannot run (Codex auto sandbox; tap-21bdj).
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { libprocRow, libprocIdentity, type Libc } from "../src/proc-row";
+import { libprocRow, libprocIdentity, libprocParentPid, type Libc } from "../src/proc-row";
+import { toArrayBuffer } from "bun:ffi";
 import { basename } from "node:path";
 import { observeCallingPane } from "../src/context";
 
@@ -44,7 +45,37 @@ test("a throwing or failing native call yields null, never a throw", () => {
   expect(libprocRow(process.pid, throwing)).toBeNull();
   // pidinfo succeeds with an all-zero record (tdev 0 is a real device, not NODEV), then devname throws.
   const half: Libc = { pidinfo: () => 136, devname: () => { throw new Error("devname"); } };
-  expect(libprocRow(process.pid, half)).toBeNull();
+  expect(libprocRow(0, half)).toBeNull();
   expect(libprocRow(process.pid, { pidinfo: () => -1, devname: () => 0 })).toBeNull();
   expect(libprocRow(process.pid, null)).toBeNull();
+});
+
+test("a missing device name is not evidence that the process has no controlling terminal", () => {
+  // The zero-filled record names pid 0 and device 0, distinct from NODEV.
+  let calls = 0;
+  const lib: Libc = { pidinfo: () => 136, devname: () => { calls++; return 0; } };
+  expect(libprocRow(process.pid, lib)).toBeNull();
+  expect(calls).toBe(0); // wrong pid
+  expect(libprocRow(0, lib)).toBeNull();
+  expect(calls).toBe(1);
+});
+
+test("parent-only lookup checks the kernel pid and never calls devname", () => {
+  let deviceReads = 0;
+  const lib: Libc = {
+    pidinfo(_pid, _flavor, _arg, buffer, size) {
+      const info = new DataView(toArrayBuffer(buffer, 0, size));
+      info.setUint32(12, 178, true);
+      info.setUint32(16, 128, true);
+      info.setUint32(108, 456, true);
+      return size;
+    },
+    devname() { deviceReads++; return 0; },
+  };
+  expect(libprocRow(178, lib)).toBeNull();
+  expect(deviceReads).toBe(1);
+  expect(libprocParentPid(178, lib)).toBe(128);
+  expect(libprocParentPid(179, lib)).toBeNull();
+  expect(libprocParentPid(178, { ...lib, pidinfo: () => -1 })).toBeNull();
+  expect(deviceReads).toBe(1);
 });

@@ -1,7 +1,6 @@
-// On-demand, socket-scoped tmux startup. Never replaces an existing server.
-// In-process for launch, resume and the shared transaction: the former
-// The incumbent's bootstrap child cost 0.17-0.47 s per launch (launch-ts row 1).
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+// A cold socket can only be started by the operator's machine command.
+import { mkdirSync, statSync } from "node:fs";
+import { configDirectory, readCatalog, table } from "../config-file";
 import { isAbsolute, join } from "node:path";
 import { createHash } from "node:crypto";
 import { acquirePathLockAsync } from "../panelock";
@@ -9,7 +8,7 @@ import { startupTrace } from "../startup-trace";
 import { physicalSocketPath } from "../tmux";
 import { launchCommand, type CommandResult } from "./process";
 
-export type BootstrapOptions = { signal?: AbortSignal; warn?: (line: string) => void };
+export type BootstrapOptions = { signal?: AbortSignal };
 
 const SCRUBBED_KEYS = new Set(["TMUX", "TMUX_PANE", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"]);
 const SCRUBBED_PREFIXES = ["CLAUDE", "CODEX", "GEMINI", "ANTHROPIC_", "TAP_"];
@@ -20,22 +19,29 @@ export function tmuxBootstrapFailure(error: unknown): string {
   return `tmux bootstrap failed: ${error instanceof Error ? error.message : String(error)}; next: tap doctor`;
 }
 
-/** `[tmux] bootstrap` in config.toml; an absent or unreadable config means enabled. */
-export function tmuxBootstrapEnabled(env: NodeJS.ProcessEnv, warn: (line: string) => void = () => {}): boolean {
-  if (!env.XDG_CONFIG_HOME && env.HOME === undefined) throw new Error("HOME is unset");
-  const config = join(env.XDG_CONFIG_HOME || join(env.HOME!, ".config"), "tap/config.toml");
-  if (!existsSync(config)) return true;
-  let table: unknown;
-  try {
-    table = (Bun.TOML.parse(readFileSync(config, "utf8")) as Record<string, unknown>).tmux ?? {};
-  } catch {
-    warn(`tap config: could not read ${config}; defaulting tmux bootstrap to enabled`);
-    return true;
+function launchSettings(env: NodeJS.ProcessEnv): { argv: string[]; waitMs: number } {
+  const path = join(configDirectory(env), "config.toml");
+  let settings: unknown = {};
+  try { settings = readCatalog(path).data.tmux ?? {}; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  const value = table !== null && typeof table === "object" && !Array.isArray(table)
-    ? (table as Record<string, unknown>).bootstrap ?? true : undefined;
-  if (typeof value !== "boolean") throw new Error("tmux.bootstrap must be true or false");
-  return value;
+  if (!table(settings)) throw new Error(`[tmux] must be a table in ${path}`);
+  const { launch_command: argv, launch_wait_seconds: seconds = 15, bootstrap = true } = settings;
+  if (typeof bootstrap !== "boolean") throw new Error("tmux.bootstrap must be true or false");
+  if (!bootstrap || argv === undefined) {
+    const remedy = bootstrap ? "set [tmux] launch_command" : "remove bootstrap = false and set [tmux] launch_command";
+    const start = env.TAP_TMUX_SOCKET_PATH || env.TAP_TMUX_SOCKET || env.TMUX
+      ? "Start tmux yourself" : "Run 'tmux new-session -d' in your terminal and retry";
+    throw new Error(`tmux_server_unavailable: no tmux server running. ${start} or ${remedy} in ${path}`);
+  }
+  if (!Array.isArray(argv) || !argv.every(a => typeof a === "string" && !a.includes("\0")) || !argv[0]?.trim()) {
+    throw new Error(`tmux.launch_command must be a nonempty argv array of strings in ${path}`);
+  }
+  if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 1 || seconds > 300) {
+    throw new Error(`tmux.launch_wait_seconds must be an integer from 1 to 300 in ${path}`);
+  }
+  return { argv, waitMs: seconds * 1000 };
 }
 
 /** A server started from a seat must not inherit that seat's identity, credentials or git binding. */
@@ -67,8 +73,7 @@ function timedOut(result: CommandResult, argv: string[], seconds: number): void 
 
 /** Start the socket's server when it is absent; true only when this call started it. */
 export async function ensureTmuxServer(env: NodeJS.ProcessEnv = process.env, options: BootstrapOptions = {}): Promise<boolean> {
-  const { signal, warn } = options;
-  if (!tmuxBootstrapEnabled(env, warn)) return false;
+  const { signal } = options;
   const executable = Bun.which("tmux", { PATH: env.PATH ?? "" });
   if (!executable) throw new Error("tmux was not found on PATH; install tmux and check tmux -V");
   const socket = physicalSocketPath(env);
@@ -82,11 +87,13 @@ export async function ensureTmuxServer(env: NodeJS.ProcessEnv = process.env, opt
     throw new Error(`tmux server is unobservable: ${result.stderr.trim() || `exit ${result.code}, no server identity`}`);
   };
   if (await probe()) return false;
+  const { argv, waitMs } = launchSettings(env);
   const root = env.TAP_INDEX_HOME || join(env.HOME ?? "", ".tap");
   const lockPath = join(root, "locks", `tmux-bootstrap-${createHash("sha256").update(socket).digest("hex")}.lock`);
   mkdirSync(join(root, "locks"), { recursive: true });
-  const lock = await acquirePathLockAsync(lockPath, 3000, signal, env);
-  if (!lock) throw new Error("tmux bootstrap lock timed out");
+  // A concurrent starter can spend one budget in the command and one waiting for readiness.
+  const lock = await acquirePathLockAsync(lockPath, 2 * waitMs + 5000, signal, env);
+  if (!lock) throw new Error("tmux_server_unavailable: tmux bootstrap lock timed out");
   try {
     if (await probe()) return false;
     const home = env.HOME ?? "";
@@ -94,23 +101,28 @@ export async function ensureTmuxServer(env: NodeJS.ProcessEnv = process.env, opt
     try { homeIsDir = isAbsolute(home) && statSync(home).isDirectory(); } catch { /* reported below */ }
     if (!homeIsDir) throw new Error("HOME must name an existing absolute directory");
     mkdirSync(join(socket, ".."), { recursive: true, mode: 0o700 });
-    const argv = [executable, "-S", socket, "start-server", ";", "set-option", "-s", "exit-empty", "off"];
-    const result = await launchCommand(argv, { env: await daemonEnvironment(env, signal), cwd: home, signal, timeoutMs: 5000 });
-    timedOut(result, argv, 5);
-    const unsupported = result.stderr.includes("unknown option: exit-empty");
-    if (result.code !== 0 && !unsupported) {
-      startupTrace("tmux_bootstrap", { socket, cwd: home, exit_code: result.code, stderr: result.stderr });
-      throw new Error(result.stderr.trim() || "tmux start-server failed");
+    const child = await daemonEnvironment(env, signal);
+    let result: CommandResult | undefined;
+    try {
+      result = await launchCommand(argv, { env: child, cwd: home, signal, timeoutMs: waitMs });
+      if (result.code === 124) throw new Error(`timed out after ${waitMs / 1000} seconds`);
+      if (result.code !== 0) throw new Error(`exit ${result.code}`);
+      const deadline = performance.now() + waitMs;
+      let pid = await probe();
+      while (!pid && performance.now() < deadline) {
+        await Bun.sleep(50);
+        pid = await probe();
+      }
+      if (!pid) throw new Error(`no server answered on ${socket} within ${waitMs / 1000} seconds`);
+      startupTrace("tmux_bootstrap", { socket, cwd: home, server_pid: pid, exit_code: 0 });
+      return true;
+    } catch (error) {
+      signal?.throwIfAborted();
+      const stderr = result?.stderr.trim() || "";
+      startupTrace("tmux_bootstrap", { socket, cwd: home, exit_code: result?.code ?? 127, stderr });
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`tmux_server_unavailable: ${JSON.stringify(argv)}: ${reason}${stderr ? ": " + stderr : ""}`.replace(/[\r\n]+/g, " "));
     }
-    const readyDeadline = performance.now() + 2000;
-    let pid = await probe();
-    while (!pid && performance.now() < readyDeadline) {
-      await Bun.sleep(25);
-      pid = await probe();
-    }
-    if (!pid) throw new Error("tmux server did not remain available after startup");
-    startupTrace("tmux_bootstrap", { socket, cwd: home, server_pid: pid, exit_empty: unsupported ? "unsupported" : "off", exit_code: 0 });
-    return true;
   } finally {
     await lock.release();
   }

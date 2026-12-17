@@ -413,7 +413,9 @@ describe("B1 pinned corpus (six-state classifyPane)", () => {
       expect(observePaneKind("%0", "claude", "claude")).toMatchObject({ kind: "draft", scrolled: true });
       expect(paneState("%0", "claude", "claude")).toMatchObject({ state: "busy", scrolled: true });
       // A height that is not this pane's, or no readable height: today's verdict.
-      for (const height of ["60", "", "x"]) {
+      process.env.TAP_PANE_HEIGHT = "60";
+      expect(paneState("%0", "claude", "claude")).toEqual({ state: "ready", claudeComposer: { columns: 96, rows: 25 } });
+      for (const height of ["", "x"]) {
         process.env.TAP_PANE_HEIGHT = height;
         expect(observePaneKind("%0", "claude", "claude")).toEqual({ kind: "ready" });
       }

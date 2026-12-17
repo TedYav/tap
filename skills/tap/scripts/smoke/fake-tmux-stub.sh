@@ -28,19 +28,21 @@ case "$cmd" in
       *)        pid="${FAKE_PANE_ID:-%401}" ;;
     esac
     case "$fmt" in
-      # The Bash observer's 3-field fmt (tap_pane_observe: pane_id, session_name,
-      # pid:start_time) also matches *pid*start_time*, so it must be answered
-      # BEFORE the bare server-identity arm or the hard server-identity gate reads an
-      # epoch as the pane id and defers every clobber as unobservable.
-      *pane_id*session_name*start_time*) printf '%s\tsess\t4242:100\n' "$pid" ;;
-      *pid*start_time*) echo "4242:100" ;;
-      # Four-field calling observe (pane_id+pane_tty+session_name+generation). Shorter *pane_id*pane_tty* / *pane_id*session_name* globs also match that string; first match must be this discriminator (tap-316wj).
-      *pane_id*session_name*pane_pid*pane_current_command*)
+      # Answer the full draft and pane formats before the shorter server-identity globs.
+      *pane_id*session_name*pane_pid*pane_current_command*pane_dead*)
         if [ "$pid" = %401 ] && [ -f "$state/refuse_identity" ] && [ -f "$TAP_HOME/payloads/h7.md" ]; then
           : > "$state/identity-refused"
           exit 1
         fi
-        printf '%s\tsess\t4242\t%s\t0\n' "$pid" "$([ "$pid" = "%402" ] && printf codex || printf '%s' "${FAKE_TMUX_CMD:-codex}")" ;;
+        printf '%s\tsess\t4242\t%s\t0' "$pid" "$([ "$pid" = "%402" ] && printf codex || printf '%s' "${FAKE_TMUX_CMD:-codex}")"
+        if [[ "$fmt" == *pane_in_mode*start_time* ]]; then
+          mode=0; [ ! -f "$state/copy_mode" ] || mode=1
+          printf '\t%s\t4242:100' "$mode"
+        fi
+        printf '\n' ;;
+      *pane_id*session_name*start_time*) printf '%s\tsess\t4242:100\n' "$pid" ;;
+      *pid*start_time*) echo "4242:100" ;;
+      # Four-field calling observe (pane_id+pane_tty+session_name+generation). Shorter *pane_id*pane_tty* / *pane_id*session_name* globs also match that string; first match must be this discriminator (tap-316wj).
       *pane_id*pane_tty*session_name*) printf '%s\t/dev/faketty\tsess\t4242:100\n' "$pid" ;;
       *pane_id*session_name*) printf '%s\tsess\t4242:100\n' "$pid" ;;
       *session_name*)         echo "sess" ;;

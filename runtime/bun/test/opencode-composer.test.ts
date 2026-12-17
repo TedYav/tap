@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { fgAtGlyph, hasNongrayText, opencodeBoxText, opencodeTerminalOverprint, sgrRuns, stripGrayOverlay } from "../src/opencode-composer";
+import { fgAtGlyph, opencodeBoxText, opencodeTerminalOverprint, sgrRuns, stripGrayOverlay } from "../src/opencode-composer";
 import { classifyPane } from "../src/pane-state";
-import { pendingInputText } from "../src/pane/reader";
+import { frameIo, paneRead, pendingInputText } from "../src/pane/reader";
 import { readComposerFrame } from "../src/submit-frame";
 
 const root = new URL("../../../", import.meta.url).pathname;
@@ -86,9 +86,26 @@ test("only the pinned truecolor gray is placeholder chrome; other themes keep th
   // truecolor gray. A bare number would make these compare equal, and the Bash
   // comment called that untestable — it is not.
   expect(fgAtGlyph("\x1b[38;5;128mx", "x")).toEqual(["idx", "128"]);
-  expect(hasNongrayText("\x1b[38;5;128mtyped")).toBe(true);
-  expect(hasNongrayText("\x1b[38;2;128;128;128mchrome")).toBe(false);
+  expect(opencodeBoxText(withRows("  ┃  \x1b[38;5;128mtyped"))).toBe("typed");
+  expect(opencodeBoxText(withRows("  ┃  \x1b[38;2;128;128;128mchrome"))).toBe("");
   expect(opencodeBoxText(withRows("  ┃  \x1b[38;5;128mtyped in 256-colour 128\x1b[39m"))).toBe("typed in 256-colour 128");
+});
+
+test("OpenCode strips the rail once and keeps literal prompt glyphs as input", () => {
+  const wire = "[[TAP v0.23 note fixture]]";
+  for (const draft of ["┃", "┃ ┃", "›", "❯", "› " + wire, "┃ " + wire]) {
+    const frame = withRows("  \x1b[36m┃\x1b[39m  " + draft);
+    expect(opencodeBoxText(frame)).toBe(draft);
+    expect(classifyPane(frame, "opencode", false)).toMatchObject({ kind: "draft", text: draft });
+    expect(pendingInputText(frameIo(frame, "160"), "%7", "opencode")).toMatchObject({ status: "text", text: draft });
+    expect(JSON.parse(paneRead(frameIo(frame, "160"), "%7", "opencode", "peer", true)).input_state).toBe("other-text");
+  }
+  const muted = "\x1b[38;2;128;128;128m";
+  expect(opencodeBoxText(withRows("  " + muted + "┃\x1b[39m  ┃ diagram"))).toBe("┃ diagram");
+  expect(opencodeBoxText(withRows("  ┃  first", "  ┃  ┃", "  ┃  last"))).toBe("first\n┃\nlast");
+  expect(opencodeBoxText(withRows("  ┃  " + muted + "Search »"))).toBe("");
+  const box = withRows("  ┃  " + wire);
+  expect(JSON.parse(paneRead(frameIo(box, "160"), "%7", "opencode", "peer", true)).input_state).toBe("unsubmitted-sentinel");
 });
 
 test("the footer row is popped only when the row IS the footer", () => {

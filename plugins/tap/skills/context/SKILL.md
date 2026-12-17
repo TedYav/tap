@@ -1,6 +1,6 @@
 ---
 name: context
-description: "At task boundaries or before compact, clear, or restart, choose the least disruptive TAP context recovery."
+description: "Decide whether to keep working, compact, rebrief, or restart at a task boundary."
 role: choreographer
 allowed-tools: 'Bash, Read, Grep, Glob'
 ---

@@ -36,7 +36,7 @@ function build(base: string) {
   // route trace and snapshots, which the runs legitimately append to.
   const roots: string[] = [cwd, index];
   function active(name: string, pane: number, overrides: { harness?: string } = {}) {
-    sessions.push(`${name}\t1:1\t1`); panes.push(`${name}\t${name}:0.0\t%${pane}\t${overrides.harness === "cursor" ? "cursor-agent" : "codex"}\t123\t1:1\t0`);
+    sessions.push(`${name}\t1:1\t1`); panes.push(`${name}\t${name}:0.0\t%${pane}\t${overrides.harness === "cursor" ? "cursor-agent" : overrides.harness ?? "codex"}\t123\t1:1\t0`);
     return { status: "active", session: name, pane: `${name}:0.0`, pane_id: `%${pane}`, harness: "codex", server_epoch: "srv:1:1", boot_id: "boot:1", registered_at: "2020-01-01T00:00:00Z", ...overrides };
   }
   function team(name: string, seats: Record<string, unknown>, opts: { corrupt?: boolean; registry?: string; dropRegistry?: boolean; raw?: string | Uint8Array } = {}) {
@@ -310,6 +310,18 @@ test("seat-state attention branches fire from real tap_seat_state classification
   expect(byTeam.stuck.why).toBe("seat wedged");
 }, 30000);
 
+test("a Commands palette needs attention without implying a permission request", () => {
+  const f = fixture();
+  f.team("search", { scout: f.active("search/scout", 1, { harness: "opencode" }) });
+  f.frame("search/scout:0.0", readFileSync(join(import.meta.dir, "fixtures/opencode-capture/commands-sidebar-160.txt"), "utf8"));
+  f.saveSnapshot();
+  const r = f.run(["--json"]);
+  expect(r.status, r.stderr).toBe(0);
+  expect(JSON.parse(r.stdout).attention).toMatchObject([
+    { state: "blocked-on-menu", why: "An OpenCode search menu has focus. Use tap attach search/scout and close the menu with Escape" },
+  ]);
+}, 30000);
+
 // tap-3oox6: a seat parked on its harness's real approval prompt needs the
 // operator alone, so the attention list names it and puts it first.
 test("a seat on a real approval prompt is attention, listed before other attention", () => {
@@ -337,7 +349,7 @@ test("hidden payload files are not obligations: .ghost.md cannot page", () => {
   expect(JSON.parse(r.stdout).attention).toEqual([]);
 }, 30000);
 
-test("a failed shared observation is a refused census, not a clean report", () => {
+test("a failed shared observation is a refused census, not a clean report", async () => {
   const f = fixture();
   f.team("solo", { alive: f.active("solo/alive", 1) });
   f.saveSnapshot();
@@ -355,7 +367,7 @@ test("a failed shared observation is a refused census, not a clean report", () =
   process.env.HOME = join(f.base, "home");
   let status: number;
   try {
-    status = cmdAdmin(["dashboard", "--json"], scriptsDir, () => { throw new Error("classifier exploded"); });
+    status = await cmdAdmin(["dashboard", "--json"], scriptsDir, () => { throw new Error("classifier exploded"); });
   } finally {
     process.stdout.write = originalWrite;
     if (originalIndex === undefined) delete process.env.TAP_INDEX_HOME; else process.env.TAP_INDEX_HOME = originalIndex;

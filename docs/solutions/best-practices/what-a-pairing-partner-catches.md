@@ -19,9 +19,9 @@ tags:
 
 # What a pairing partner catches
 
-`/tap-pair` keeps its review rules to one line each. This note is why those
-lines exist. The one-line habits themselves stay in
-`skills/pair/references/review-contract.md`, where every round uses them.
+These examples explain the review questions in
+`skills/pair/references/review-contract.md`. The driver uses the invitation in
+`skills/pair/SKILL.md` to give the reviewer room to challenge the plan.
 
 ## Re-running a script does not audit the definition
 
@@ -40,20 +40,16 @@ see it.
 
 ## How a round stays short
 
-- Open with what a second run confirmed. A list of only the defects pushes the
-  writer to change things that were already right.
-- A blocking defect and a wrong label are different. Say which one it is.
-- Each finding carries the correction. A question sends the work back for
-  another round.
-- The next round re-checks what changed, and the confirmations. It does not
-  reopen the previous round.
+- Ask about a design choice early, while the builder can use the answer.
+- Lead with the most consequential finding and propose a correction. Say what
+  you tried that held up, especially when the review is clean.
+- Check outstanding findings and new breakage in the fix range on the next round.
 
-## A reader of every range does not gate the whole diff
+## Read across the ranges
 
 Looking across state, persistence, and display can find a defect that each
-green suite missed. The context that lets that reader see those seams is the
-same context that makes the reader not independent. That reader does not also
-give the final approval. A reader who has not seen the ranges does.
+green suite missed. Check those connections again at the final head. The
+whole-diff approval rules in `skills/pair/SKILL.md` determine who can sign off.
 
 ## A search hit is not a built mechanism
 
@@ -68,12 +64,6 @@ in a probe that proves what the code does and not what the write-up said.
 
 ## Review a named range
 
-A message saying work is going well is not a review request. A tree that still holds the next
-unit's edits is not the range under review. The named range is what a later
-reader, including a successor after a restart, can reproduce.
-
-## Keep the one-line rules where they are used
-
-A rule that fits on one line and is read every round stays in the contract.
-This note holds the argument. A pointer that says the rules moved, when the
-target does not contain them, reads as coverage it does not have.
+Review the named range. A working tree can already contain the next unit's
+edits. A later reader can reproduce a pair of commit SHAs or check a saved
+artifact against its hash, even after a restart.

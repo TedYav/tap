@@ -1,6 +1,6 @@
 ---
 name: out
-description: "When leaving TAP or removing the last exited teammate, unregister and free the handle."
+description: "Leave a TAP team or free a handle after a teammate exits."
 argument-hint: '[handle|--last|-] [--forward-to successor]'
 allowed-tools: 'Bash'
 role: maker

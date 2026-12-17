@@ -38,7 +38,7 @@ export function codexMainPane(frame: string): string | null {
   // A colored model/effort label after the composer separator starts the
   // status line. A narrow main pane can wrap its configured fields several times.
   const status = left.findLastIndex((row, i) => i > promptIndex && i >= left.length - 4 && !Bun.stripANSI(left[i - 1]!).trim()
-    && /^  (?:\x1b\[0m)?\x1b\[38;(?:2;\d+;\d+;\d+|5;\d+)m[^\x1b·]+ (?:default|low|medium|high|xhigh|max|ultra)(?: fast)?\x1b\[(?:0|39)m ·/.test(row));
+    && /^  (?:\x1b\[0m)?\x1b\[38;(?:2;\d+;\d+;\d+|5;\d+)m[^\x1b·]+ (?:default|low|medium|high|xhigh|max|ultra|persistent)(?: fast)?\x1b\[(?:0|39)m ·/.test(row));
   if (status >= 0 && left.slice(status + 1).every(row => {
     const line = Bun.stripANSI(row);
     return /^  \S/.test(line) && !/^\s*(?:shift\s*\+|tab to queue|↳)/i.test(line);

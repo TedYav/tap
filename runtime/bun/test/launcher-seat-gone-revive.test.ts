@@ -1,3 +1,4 @@
+import { tmuxLaunchConfig } from "./support/tmux-launch";
 import { legacyCrewHelper } from "./support/legacy-crew-lifetime";
 // tap-9rrat: a seat whose harness exited while crew windows hold its tmux session.
 // The chooser used to call that session "live" and offer [r]; resume then refused
@@ -45,7 +46,7 @@ function fixture() {
     PATH: `${root}/bin:${original.PATH}` });
   for (const key of ["TMUX", "TMUX_PANE", "TAP_SELF", "TAP_TMUX_SOCKET_PATH", "TAP_SERVER_EPOCH", "TAP_BOOT_ID", "TAP_LOCK_DIR"]) delete process.env[key];
   writeFileSync(join(root, ".bash_profile"), `export PATH='${process.env.PATH}'\n`);
-  writeFileSync(join(root, ".config/tap/config.toml"), "version = 3\n");
+  writeFileSync(join(root, ".config/tap/config.toml"), "version = 3\n" + tmuxLaunchConfig(socket, "-L"));
   // Harness stand-ins: sleep under each harness's name, so tmux reports that command.
   for (const name of ["claude", "opencode"]) {
     if (process.platform === "linux") copyFileSync("/bin/sleep", join(root, "real", name));

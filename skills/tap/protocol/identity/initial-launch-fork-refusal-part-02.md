@@ -64,7 +64,10 @@ flock. Contention, a full log between starts, or storage failure may
 omit evidence and never changes the operation result. Courier traffic writes no
 startup events. Events name the operation, boot, session, phase and tmux result;
 they omit harness commands, prompts and environment values and redact secret
-fields. Bun owns the writer. A native operation streams events to one writer
+fields. Plain safe integer counts in `CLAUDE_CODE_MAX_OUTPUT_TOKENS` and
+`MAX_THINKING_TOKENS` leave matching digits in timestamps and IDs intact.
+Direct fields, inline assignments and identical digits from other secret entries
+stay masked. Bun owns the writer. A native operation streams events to one writer
 child (own process group, 1 MiB cap, up to 100 ms lock wait); at its end the
 caller closes the pipe and kills a writer alive after 500 ms. Events outside an
 operation and Python callers (context via a bridge) use a one-shot child:
@@ -89,12 +92,10 @@ seat sessions answer on another (names `TAP_TMUX_SOCKET_PATH`; replaces the
 offline note); a failed probe is unknown. The startup
 trace path is context; an old event never creates a current-state finding.
 
-**On-demand tmux bootstrap (tap-7r3fn.149):** Session-creating commands start a
-confirmed-absent selected server from `$HOME`, with `exit-empty off`, under a
-socket-keyed machine lock. Existing servers are never replaced or reconfigured.
-`[tmux] bootstrap = false` disables this behavior. `tap init`, setup and dry runs
-never bootstrap. Daemon startup strips harness, TAP and Git identity variables
-and uses a stable system PATH. Unknown socket state refuses with `tap doctor`.
+**[On-demand tmux bootstrap](../delivery/tmux-configuration.md#server-startup)
+(tap-7r3fn.149):** Only the machine's configured argv may start a confirmed
+absent server. Session creation uses `tmux -N` even after a positive probe.
+
 Seat recipes load a POSIX login shell, then append caller PATH as fallback,
 keeping first occurrences. Login-selected CLIs win; caller-only CLIs and
 env-shebang runtimes remain. The server environment is unchanged. Fresh crew add

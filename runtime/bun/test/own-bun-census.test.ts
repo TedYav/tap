@@ -5,11 +5,11 @@
 // inherited from the parent. Two checks: the flags work, and no source line
 // names a Bun binary without going through the helper.
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
-import { ownBun, ownBunArgv, ownBunFlags } from "../src/own-bun";
+import { ownBun, ownBunPath, ownBunArgv, ownBunFlags } from "../src/own-bun";
 
 const root = resolve(import.meta.dir, "../../..");
 const scratch = mkdtempSync(join(tmpdir(), "own-bun-"));
@@ -35,10 +35,32 @@ test("a child started through the helper ignores the working directory's bunfig.
   expect(existsSync(mark)).toBe(true);
   rmSync(mark);
 
-  const guarded = run(ownBunArgv(process.execPath));
-  expect(guarded.status, guarded.stderr).toBe(0);
-  expect(guarded.stdout).toBe("probe=unset");
-  expect(existsSync(mark)).toBe(false);
+  mkdirSync(join(tool, "bin"));
+  const installed = join(tool, "bin/bun");
+  symlinkSync(process.execPath, installed);
+  const fallback = ownBun(root, { PATH: project, BUN_INSTALL: tool });
+  expect(fallback).toBe(installed);
+  expect(ownBunPath({ PATH: project, BUN_INSTALL: tool })).toBe(installed);
+  for (const bun of [process.execPath, fallback]) {
+    const guarded = run(ownBunArgv(bun));
+    expect(guarded.status, guarded.stderr).toBe(0);
+    expect(guarded.stdout).toBe("probe=unset");
+    expect(existsSync(mark)).toBe(false);
+  }
+});
+
+test("workers resolve an actual Bun and preserve the caller's runner choice", () => {
+  const dir = join(scratch, "worker");
+  mkdirSync(join(dir, ".bun/bin"), {recursive:true});
+  const fallback = join(dir, ".bun/bin/bun"), first = join(dir, "bun");
+  symlinkSync(process.execPath, fallback);
+  writeFileSync(first, "#!/bin/sh\nexit 1\n", {mode:0o755});
+  expect(ownBunPath({})).toBeNull();
+  expect(ownBunPath({BUN_INSTALL: ".", HOME: "."})).toBeNull();
+  expect(ownBunPath({HOME:dir})).toBe(fallback);
+  expect(ownBunPath({HOME:dir, PATH:""})).toBe(fallback);
+  expect(ownBunPath({HOME:dir, PATH:dir})).toBe(first);
+  expect(ownBunPath({HOME:dir, PATH:dir}, process.execPath)).toBe(process.execPath);
 });
 
 test("the flags name the shipped config by absolute path, and an artifact's shim adds its own", () => {
@@ -54,7 +76,7 @@ test("the flags name the shipped config by absolute path, and an artifact's shim
 
 // A line that names a Bun binary. Each such line either goes through the helper
 // or is listed below with the reason it does not start Bun there.
-const NAMES_BUN = /artifactBun\(|bunBinary\(\)|process\.execPath|process\.argv0|process\.argv\[0\]|Bun\.which\("bun"|childBun\(|worker_bun|(?<![\w.])"bun"\s*[,\]]/;
+const NAMES_BUN = /artifactBun\(|bunBinary\(\)|process\.execPath|process\.argv0|process\.argv\[0\]|Bun\.which\("bun"|childBun\(|ownBunPath\(|worker_bun|(?<![\w.])"bun"\s*[,\]]/;
 const THROUGH_HELPER = /ownBun(?:Argv|Flags)?\(/;
 const EXEMPT: Record<string, Record<string, string>> = {
   "runtime/bun/src/own-bun.ts": {
@@ -70,10 +92,8 @@ const EXEMPT: Record<string, Record<string, string>> = {
     "const shim = artifactBun(root);": "locates the compiled router beside the shim; starts nothing",
   },
   "runtime/bun/src/courier-argv.ts": {
-    "return artifactBun(tapRoot(scriptsDir)) ?? \"bun\";": "childBun: resolves the binary; its three callers wrap it in ownBunArgv",
     "export function bunBinary(): string {": "resolves the binary; every caller is in this census",
     "return artifactBun() ?? (import.meta.path.startsWith(\"/$bunfs/\")": "bunBinary's body",
-    "function childBun(scriptsDir: string): string {": "childBun's signature",
   },
   "runtime/bun/src/watch-run.ts": {
     "return [process.execPath, [argv[0]!, `--config=${config}`, \"--no-env-file\"": "the sidecar entry's own copy of the rule: it imports only Node built-ins before it stamps its sources",
@@ -82,26 +102,26 @@ const EXEMPT: Record<string, Record<string, string>> = {
     "const [bun, argv] = reexecImage(import.meta.dir, [process.argv[0]!": "this process's own argv, handed to reexecImage, which names the flags again",
   },
   "runtime/bun/src/startup-trace.ts": {
-    "const bun = artifactBun() ?? (scriptsDir ? env.TAP_SMOKE_BUN": "resolved here; the next line returns it with ownBunFlags",
+    "const bun = scriptsDir ? ownBunPath(env, env.TAP_SMOKE_BUN)": "resolved here; the next line returns it with ownBunFlags",
   },
   "runtime/bun/src/self-compact.ts": {
-    "const bun = artifactBun() ?? Bun.which(\"bun\");": "resolved here; spawnDetachedWorker starts it through ownBunArgv",
+    "const bun = ownBunPath();": "resolved here; spawnDetachedWorker starts it through ownBunArgv",
   },
   "runtime/bun/src/self-rebrief.ts": {
-    "const bun = artifactBun() ?? Bun.which(\"bun\");": "resolved here; the worker spawn below goes through ownBunArgv",
+    "const bun = ownBunPath();": "resolved here; the worker spawn below goes through ownBunArgv",
   },
   "runtime/bun/src/spool-engine.ts": {
-    "const bun = artifactBun() ?? Bun.which(\"bun\");": "resolved here; the next statement returns it through ownBunArgv",
+    "const bun = ownBunPath();": "resolved here; the next statement returns it through ownBunArgv",
   },
   "runtime/bun/src/verbs/watch.ts": {
-    "const bun = artifactBun() ?? Bun.which(\"bun\");": "resolved here; execve below goes through ownBunArgv",
+    "const bun = ownBunPath(env);": "resolved here; execve below goes through ownBunArgv",
   },
   "runtime/bun/src/verbs/goalie.ts": {
     "const bun = bunBinary();": "resolved here; execve on the next line goes through ownBunArgv",
   },
   "runtime/bun/src/launcher/transaction.ts": {
     "script_dir?: string; worker_bun?: string;": "the request field's type",
-    "request.worker_bun = artifactBun() ??": "resolved here; the failure callback starts it through ownBunArgv",
+    "request.worker_bun = ownBunPath(env, env.TAP_SMOKE_BUN)": "resolved here; the failure callback starts it through ownBunArgv",
     "if (!request.dry_run && (!request.worker_bun ||": "presence check; starts nothing",
   },
   "runtime/bun/src/launcher/resume-all.ts": {

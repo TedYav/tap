@@ -196,6 +196,18 @@ test("a park that fails after publishing its row reports the retry queued, never
   expect(retryRecords(f.bus, "m").map(row => row.event)).toEqual(["request"]);
 });
 
+test("an explicit resend cannot take over a courier request interrupted before repark", () => {
+  const f = fixture(); f.message("m");
+  const first = "00000000-0000-4000-8000-000000000001";
+  writeFileSync(join(f.bus, "receipts", "m.retries.jsonl"),
+    JSON.stringify({ v: 1, id: "m", retry: first, ordinal: 1, event: "request", actor: "courier", trigger: "draft-clear" }) + "\n");
+  const fresh = f.run("m");
+  expect(fresh.status, fresh.stderr).toBe(0);
+  expect(JSON.parse(fresh.stdout)).toMatchObject({ status: "queued", ordinal: 2 });
+  expect(JSON.parse(fresh.stdout).retry).not.toBe(first);
+  expect(retryRecords(f.bus, "m")[1]).toMatchObject({ actor: "alice", trigger: "explicit" });
+});
+
 test("a request interrupted before its park resumes under its own uuid; a spent one gets a new request", () => {
   const f = fixture(); f.message("m");
   const first = "00000000-0000-4000-8000-000000000001";

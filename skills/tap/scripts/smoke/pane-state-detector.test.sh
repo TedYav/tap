@@ -13,7 +13,7 @@ BUN="${TAP_SMOKE_BUN:-$(command -v bun 2>/dev/null || true)}"
 
 [ -n "$BUN" ] && [ -x "$BUN" ] || { echo "pane-state-detector: Bun executable unavailable" >&2; exit 1; }
 
-"$RUNTIME/test/run.sh" test/pane-state.test.ts
+"$RUNTIME/test/run.sh" "$RUNTIME/test/pane-state.test.ts"
 # Mutants prove RED against a copy of their own scratch tree, which they first
 # run unmodified (baseline green). This repo-tree run is not that baseline.
 "$RUNTIME/test/pane-state-mutants.test.sh"

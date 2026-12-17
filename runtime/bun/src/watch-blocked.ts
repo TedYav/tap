@@ -42,8 +42,8 @@ import { tapScriptsDir } from "./scripts-dir";
 export interface BlockedSeams {
   /** `tap_watch_field <key>`. */
   leaseField(key: string): string;
-  /** `tap_watch_set k1 v1 k2 v2 ... >/dev/null 2>&1 || true`: one write, its status ignored. */
-  leaseSet(pairs: readonly (readonly [string, string])[]): void;
+  /** Claim this transition under the lease lock. A stale snapshot cannot authorize a continue. */
+  leaseSet(pairs: readonly (readonly [string, string])[], armedAt: string, map: string, exempt: string): number;
   /** `_watch_lease_current <armed_at>`. */
   leaseCurrent(armedAt: string): boolean;
   /** `_watch_tick_seat_active <handle>`: in a tick, the roster cache; outside one, always. */
@@ -156,15 +156,21 @@ export function processBlocked(armedAt: string, now: string, armedBy: string, ma
       if (sinceN === null) s.stderr(`tap watch: blocked_map[${handle}].since is not an integer: ${JSON.stringify(since)}`);
       else active = BigInt(wa) > sinceN;
     }
-    if (active) {
-      map = subst(() => blockedRemove(map, handle));
-      if (classifyBlockedTranscript(cmdSubst(s.peek(handle))) !== "") exempt = subst(() => probedAppend(exempt, handle));
-      s.leaseSet([["blocked_map", map], ["blocked_exempt", exempt]]);
-    } else {
-      const reasonText = reason === "session_limit" ? CONTINUE_REASON.session_limit : CONTINUE_REASON.other;
-      map = subst(() => blockedRemove(map, handle));
+    const priorMap = map, priorExempt = exempt;
+    map = subst(() => blockedRemove(map, handle));
+    if (!active || classifyBlockedTranscript(cmdSubst(s.peek(handle))) !== "") {
       exempt = subst(() => probedAppend(exempt, handle));
-      s.leaseSet([["blocked_map", map], ["blocked_exempt", exempt]]);
+    }
+    // Another tick, teardown or even a same-second rearm may have consumed
+    // the timer during the pane reads. Never carry our stale map to the next seat.
+    try {
+      if (s.leaseSet([["blocked_map", map], ["blocked_exempt", exempt]], armedAt, priorMap, priorExempt) !== 0) return { touched, rc: 0 };
+    } catch (error) {
+      s.stderr(`tap watch: blocked timer for '${handle}' could not be saved: ${(error as Error).message}; skipped until the next tick`);
+      return { touched, rc: 1 };
+    }
+    if (!active) {
+      const reasonText = reason === "session_limit" ? CONTINUE_REASON.session_limit : CONTINUE_REASON.other;
       const body = continueBody(s.continueTemplate(), reasonText, armedBy);
       const r = s.sendContinue(handle, body);
       if (r.rc !== 0 && r.rc !== 5) s.stderr(`tap watch: continue send to '${handle}' failed (rc=${r.rc}): ${r.err}`);
@@ -192,7 +198,9 @@ export function realBlockedSeams(a: RealSeamsArgs): BlockedSeams {
   const resolvedPane = (handle: string): string | null => base.resolvedPane(handle);
   return {
     leaseField: (key) => base.leaseField(key),
-    leaseSet: (pairs) => { try { leaseWrite(arm, pairs.flatMap(([k, v]) => [k, v]), env); } catch { /* `|| true` */ } },
+    leaseSet: (pairs, armedAt, map, exempt) => leaseWrite(arm, pairs.flatMap(([k, v]) => [k, v]),
+      { ...env, TAP_WATCH_EXPECT_ARMED_AT: armedAt }, rec =>
+        fieldValue(rec, "blocked_map") === map && (fieldValue(rec, "blocked_exempt") || "[]") === exempt),
     leaseCurrent: (armedAt) => base.leaseCurrent(armedAt),
     seatActive: (handle) => !tickActive || base.rosterHandles().includes(handle),
     seatState: (handle) => {

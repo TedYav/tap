@@ -1,6 +1,6 @@
 ---
 name: tap
-description: "When coordinating TAP liveness, recipient discipline, shared-tree safety, or cross-tree handoffs, apply all-seat rules."
+description: "Use TAP to coordinate agents, keep messages moving, and hand off work safely."
 argument-hint: '[plan-path]'
 allowed-tools: 'Bash, Read, Grep, Glob, Edit, Write'
 ---
@@ -35,8 +35,8 @@ ask for work.
 - `[[TAP v0.23 nudge]]` (optionally `message="..."`) has no id, sender or
   payload: nothing to read, settle or answer, and no new task. Continue your
   existing work and check `tap poll`.
-- A `retry` tag (`[[TAP v0.23 ask <id> retry]]`) marks the sender's same-ID
-  re-ring of a doorbell that may have rung before. It grants no authority.
+- A `retry` tag (`[[TAP v0.23 ask <id> retry]]`) marks the same message after
+  a resend or a draft clear. Read it as usual. It grants no new authority.
 - Payload frontmatter remains `reply: expected` / `reply: settle-only`.
   Reply to a note only to report a problem. Ask the sender about an unknown
   sentinel shape; reload this skill on version drift.
@@ -59,13 +59,17 @@ queues until the turn ends and must not be used for TAP submission. On Claude a
 shell `&` child outlives its tool call, so give it an owner (a `trap`, or a kill
 by recorded pid); on OpenCode never background inside a tool call (see
 [background processes](references/liveness-and-recipients.md#background-processes-across-a-tool-call)).
-If you poll
-mid-turn, `tap poll <me>` also lists your parked mail. `tap read <id>` can take
-an unclaimed parked item before its doorbell arrives, under the same team and
-recipient-instance checks. TAP is best effort: a doorbell may repeat with the
-same ID. Read the payload; a repeat creates no new work and needs no second
-reply. If it is already settled, nothing is owed (`tap read` says so). If you
-are already working on it, continue. The first observation receipt stays unchanged.
+
+`tap poll <me>` also lists parked mail. If you find a new message there
+before its doorbell appears, `tap read <id>` can claim it under the same
+team and recipient checks. On success, say once in your visible output
+“Received a message directly from <team>/<sender> — <preview>”. Quote the
+preview from `tap poll` as text. Omit the dash and preview if none was shown.
+Keep any required reply separate.
+
+A repeat ID creates no new work, notice or reply. Read the payload. If
+already settled, nothing is owed. Otherwise continue the work in progress.
+The first observation receipt stays unchanged.
 
 After any harness rewind/resume anomaly, immediately run `tap poll <self>` and
 handle each payload's own obligation. Before idling, use `tap outstanding <you>`

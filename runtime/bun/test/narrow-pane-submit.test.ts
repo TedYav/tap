@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { submitStagedLocked, submitVerifyLocked, typedDeliveryWire, type PaneEffects } from "../src/courier";
 import { classifySubmitFrame } from "../src/submit-frame";
-import { claudeBox } from "../src/pane-state";
+import { claudeBox, classifyPane, toPaneBand } from "../src/pane-state";
 import { phaseRows } from "../src/submit-phase";
 import { recordTypedWire, submittedWire, typedWires } from "../src/typed-wire";
 import { removeScratchTree } from "./support/scratch";
@@ -74,6 +74,46 @@ function seat(columns: number, viewport: number, initial = "") {
   return { home, fx, bound, authority, keys, env, binding, get buffer() { return buffer; }, frame,
     submit: () => submitVerifyLocked("tap/coach:0.0", ID, WIRE, bound, fx, authority) };
 }
+
+// Newer Claude hides the prompt as well as the first rows. Without a height
+// measurement the old wire must still hold here, with no Enter or retype.
+const ASK = `[[TAP v0.23 ask ${ID}]]`;
+const hinted = (hint: string) => `[[TAP v0.23 ask ${ID} preview="${hint}"]]`;
+const HINTED = hinted("long display hint ".repeat(6).trim());
+// Even the 118-cell wire fits the raw cell budget but wraps past row three.
+const gap = (cells: number) => hinted("x".repeat(cells - hinted("").length));
+const SHORT = hinted("ok");
+for (const [columns, height, original, expected, verified] of [
+  [44, undefined, HINTED, HINTED, false], [44, 17, HINTED, ASK, true], [118, 32, HINTED, HINTED, true],
+  [44, 17, gap(118), ASK, true], [44, 17, gap(122), ASK, true], [44, 17, SHORT, SHORT, true],
+] as const) test(`fresh Claude ask at ${columns}x${height ?? "unknown"} with ${original.length} cells`, () => {
+  const s = seat(columns, height === 32 ? 11 : 3);
+  const frame = () => {
+    const visible = s.frame();
+    if (!s.buffer || visible.includes("❯ [[TAP")) return visible;
+    return visible.replace(/^─.*\n❯ /m, "── ↑ 3 more " + "─".repeat(columns - 12) + "\n  ");
+  };
+  s.fx.paneState = () => toPaneBand(classifyPane(frame(), "claude", false, height));
+  s.fx.inputHasId = () => false;
+  s.fx.submitFrame = (_, command, wire, alive) => {
+    expect(wire).toBe(expected);
+    return classifySubmitFrame(frame(), command, wire, String(columns), alive);
+  };
+  const result = submitVerifyLocked("tap/coach:0.0", ID, original, s.bound, s.fx, s.authority);
+  expect(result.status).toBe(verified ? "injected" : "unverified");
+  expect(s.keys).toEqual(verified ? [`type:${expected}`, "Enter", "Enter"] : [`type:${expected}`]);
+  expect(typedWires("%7", s.binding, s.env).map(w => w.wire)).toEqual(verified ? [] : [expected]);
+});
+
+test("failed verification retains the exact short wire and a partial paste gets no Enter", () => {
+  const s = seat(44, 3);
+  s.fx.paneState = () => toPaneBand(classifyPane(s.frame(), "claude", false, 17));
+  const type = s.fx.injectText;
+  s.fx.injectText = (target, wire) => type(target, wire.slice(0, -2));
+  expect(submitVerifyLocked("tap/coach:0.0", ID, HINTED, s.bound, s.fx, s.authority).status).toBe("unverified");
+  expect(s.keys).toEqual([`type:${ASK.slice(0, -2)}`]);
+  expect(typedWires("%7", s.binding, s.env).map(w => w.wire)).toEqual([ASK]);
+});
 
 for (const [columns, viewport, scrolls] of [[38, 5, true], [79, 5, false]] as const) {
   test(`a fresh wire at ${columns} columns ${scrolls ? "shows only its tail and still" : "fits whole and"} submits with one Enter`, () => {

@@ -1,12 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { deliveryClockPath, deliveryClockRead } from "../src/delivery-clock";
 import { deliveryWait, runWaiter, waiterDeadline } from "../src/spool-waiter-loop";
 import { WAITER_SOURCES } from "../src/spool-waiter";
 import { serverEpochFromRaw } from "../src/tmux";
-import { acquirePathLock } from "../src/panelock";
+import { acquirePathLock, acquirePaneLock } from "../src/panelock";
+import { readInputProtection, refreshInputProtection, updateInputProtection } from "../src/input-protection";
+import { installSpoolPane } from "./support/spool-pane";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -77,7 +79,7 @@ test("hard refusal stops before another tick; submit-unverified exits only after
 });
 
 // Ported from the retired smoke/digest-outcome.test.sh: the drain slice runs
-// the runtime its caller resolves from PATH, so a missing runtime refuses
+// the runtime its caller resolves, so a missing runtime refuses
 // before any engine call and a lying-empty runtime delivers nothing while
 // custody (payload, receipts, delivery clock) stays untouched. Both rows run
 // the real loop in a child so PATH resolution happens in a fresh process.
@@ -100,6 +102,8 @@ process.exitCode = await runWaiter({argv:["m"], scriptsDir:${JSON.stringify(f.sc
 
 test("a missing bun runtime refuses the drain slice before any engine call", async () => {
   const f = fixture();
+  f.env.HOME = f.home;
+  delete f.env.BUN_INSTALL;
   expect(Bun.which("bun", { PATH: "/usr/bin:/bin" })).toBeNull();
   stalledClock(f);
   const { code, stderr } = await runWaiterChild(f, "/usr/bin:/bin");
@@ -110,6 +114,18 @@ test("a missing bun runtime refuses the drain slice before any engine call", asy
   expect(existsSync(join(f.home, "receipts/m.attempted"))).toBe(false);
   expect(existsSync(f.lease)).toBe(false);
   expect(deliveryClockRead(f.registry, "peer")).toBe("1");
+});
+
+test("a waiter launched with an installer Bun can also start its drain off PATH", async () => {
+  const f = fixture();
+  f.env.HOME = f.home;
+  delete f.env.BUN_INSTALL;
+  const bin = join(f.home, ".bun/bin");
+  mkdirSync(bin, { recursive: true });
+  symlinkSync(process.execPath, join(bin, "bun"));
+  const { code, stderr } = await runWaiterChild(f, "/usr/bin:/bin");
+  expect(code, stderr).toBe(0);
+  expect(f.calls()).toEqual(Array(3).fill(`||peer|${f.registry}`));
 });
 
 test("an empty bun runtime runs no drain: the entry stays and nothing is delivered", async () => {
@@ -244,6 +260,119 @@ test("waiter stamp covers every static and dynamic native import", () => {
   expect([...WAITER_SOURCES].sort()).toEqual([...closure].sort());
 });
 
+test("draft sampling reads identity and mode once, shortening grace only for a current copy-mode hold", async () => {
+  const f = fixture({ reason: "pending-input", waiter_lifetime: "grace-window", deadline_epoch: Date.now() / 1000 + 30 });
+  writeFileSync(f.registry, JSON.stringify({ schema: "0.20", team: { name: "fixture" } }));
+  const { seat, log, writeSeat } = installSpoolPane(f.home, f.registry, f.env);
+  const pane = seat.pane_id, epoch = seat.server_epoch;
+  const state = () => readInputProtection(pane, epoch, f.env);
+  writeFileSync(f.payload, "---\nfrom: alice\nurgency: urgent\n---\nmail");
+  const lock = acquirePaneLock(pane, 1000, f.env)!;
+  try {
+    updateInputProtection({ paneId: pane, serverEpoch: epoch, session: "fixture", currentCommand: "codex", panePid: "4242" },
+      { state: "busy", text: "draft" }, { env: f.env, message: { home: f.home, id: "m", sender: "alice" } });
+  } finally { lock.release(); }
+  const original = state()!;
+  const sample = async (mode: string) => {
+    f.env.FAKE_MODE = mode;
+    writeFileSync(log, "");
+    expect(await f.run(() => ({ status: 71 }))).toBe(71);
+    return readFileSync(log, "utf8").trim().split("\n");
+  };
+  writeSeat({ server_epoch: "srv:999:888" });
+  await sample("1");
+  expect(state()).toEqual(original);
+  writeSeat();
+  await sample("2");
+  expect(state()).toEqual(original);
+  const calls = await sample("1");
+  const shortened = state()!;
+  expect(shortened.graceUntil).toBeLessThan(original.graceUntil);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toContain("#{pane_in_mode}\t#{pid}:#{start_time}");
+
+  writeFileSync(log, "");
+  expect(refreshInputProtection(pane, f.env)).toEqual(shortened);
+  expect(readFileSync(log, "utf8").split("\n")[0]).toContain("#{pane_in_mode}\t#{pid}:#{start_time}");
+  f.env.FAKE_MODE = "2";
+  expect(refreshInputProtection(pane, f.env)).toEqual(shortened);
+  expect(state()).toEqual(shortened);
+  f.env.TAP_SERVER_EPOCH = "srv:999:888";
+  f.env.FAKE_MODE = "0";
+  expect(refreshInputProtection(pane, f.env)).toBeNull();
+  expect(state()).toBeNull();
+});
+
+for (const gap of ["restart", "long drain", "backoff", "forgotten"] as const)
+test(`the native waiter samples an expired draft across a ${gap} gap`, async () => {
+  const crossing = gap === "long drain", backoff = gap === "backoff";
+  const f = fixture({ reason: "pending-input", reason_class: "busy", policy: "standard",
+    waiter_lifetime: "grace-window", deadline_epoch: 1 },
+    `${crossing ? "sleep 3.3" : "true"}
+     : > "$FAKE_LOG"
+     : > "$TAP_HOME/resumed"
+     return 0`);
+  writeFileSync(f.registry, JSON.stringify({ schema: "0.20", team: { name: "fixture" } }));
+  const { seat, log, frame } = installSpoolPane(f.home, f.registry, f.env);
+  const draw = (draft: string) => writeFileSync(frame, `› ${draft}\n\n  gpt-6-astra medium · Context 99% left\n`);
+  draw("old");
+  const base = Date.now() + (crossing ? 1500 : -5000);
+  const obs = { paneId: seat.pane_id, serverEpoch: seat.server_epoch, session: "fixture", currentCommand: "codex", panePid: "4242" };
+  const lock = acquirePaneLock(seat.pane_id, 1000, f.env)!;
+  try {
+    updateInputProtection(obs, { state: "busy", text: "old" }, { env: f.env, now: base - 30000,
+      message: { home: f.home, id: "m", sender: "alice" } });
+  } finally { lock.release(); }
+  const entry = join(f.home, "entry.ts");
+  // Stop at the next drain boundary, before it could write an attempt marker.
+  writeFileSync(entry, `import {runWaiter} from ${JSON.stringify(join(import.meta.dir, "../src/spool-waiter-loop.ts"))};
+let remaining = ${crossing || backoff ? 1 : 0};
+process.exitCode=await runWaiter({argv:["m"],scriptsDir:${JSON.stringify(f.scriptsDir)},refresh:()=>remaining-- ? null : {status:71}});`);
+  const child = Bun.spawn([process.execPath, entry], { env: { ...f.env, TAP_SPOOL_DELIVERER_DELAYS: backoff ? "5 0.1" : "0.1" },
+    stdout: "pipe", stderr: "pipe" });
+  try {
+    const start = Date.now();
+    const captures = () => readFileSync(log, "utf8").split("\n").filter(line => line.includes("capture-pane")).length;
+    while (Date.now() - start < 6500 && child.exitCode === null
+      && (((crossing || backoff) && !existsSync(join(f.home, "resumed"))) || !captures())) await Bun.sleep(10);
+    expect(captures(), readFileSync(log, "utf8")).toBeGreaterThan(0);
+    await Bun.sleep(80);
+    if (gap !== "forgotten") draw("edited");
+    const exit = await Promise.race([child.exited, Bun.sleep(3000).then(() => "timeout")]);
+    expect(exit, child.exitCode === null ? "missed the sampling window" : await new Response(child.stderr).text()).toBe(71);
+    expect(f.calls()).toHaveLength(crossing || backoff ? 1 : 0);
+    const state = readInputProtection(seat.pane_id, seat.server_epoch, f.env)!;
+    expect(state.graceUntil).toBe(base);
+    expect(captures()).toBeGreaterThanOrEqual(2);
+    if (gap === "forgotten") {
+      expect(state.quietUntil).toBeUndefined();
+      expect(Date.now() - start).toBeLessThan(1500);
+    } else expect(state.quietUntil).toBeGreaterThan(Date.now());
+  } finally { if (child.exitCode === null) child.kill(); await child.exited; }
+}, 12000);
+
+for (const alreadyEmpty of [true, false])
+test(`expired draft backoff ${alreadyEmpty ? "keeps cadence on an already empty composer" : "wakes for a newly empty composer"}`, async () => {
+  const f = fixture({ reason: "pending-input", reason_class: "busy", policy: "standard",
+    waiter_lifetime: "grace-window", deadline_epoch: 1 });
+  // The fake drain always leaves the row parked, like an unrelated recovery hold.
+  f.env.TAP_SPOOL_DELIVERER_DELAYS = alreadyEmpty ? "1.5" : "5";
+  const ticks: number[] = [];
+  const rc = await runWaiter({ argv: ["m"], scriptsDir: f.scriptsDir, env: f.env,
+    refresh: () => {
+      ticks.push(Date.now());
+      return ticks.length === (alreadyEmpty ? 3 : 2) ? { status: 71 } : null;
+    },
+    draftProbe: () => alreadyEmpty || ticks.length === 1 ? "peer|instance|%7|epoch" : null,
+  });
+  expect(rc).toBe(71);
+  expect(f.calls()).toHaveLength(alreadyEmpty ? 2 : 1);
+  if (alreadyEmpty) {
+    expect(ticks[1]! - ticks[0]!).toBeGreaterThanOrEqual(1500);
+    expect(ticks[2]! - ticks[1]!).toBeGreaterThanOrEqual(1500);
+  } else expect(ticks[1]! - ticks[0]!).toBeLessThan(2500);
+}, 15000);
+
 test("a draft park wakes the scoped drain within one second of two clear samples", async () => {
   const f = fixture({ reason: "pending-input", reason_class: "busy", policy: "standard", waiter_lifetime: "grace-window", deadline_epoch: Math.floor(Date.now() / 1000) + 30 },
     'mv "$TAP_HOME/spool/m.md" "$TAP_HOME/delivered"; return 0');
@@ -263,6 +392,35 @@ test("a draft park wakes the scoped drain within one second of two clear samples
   expect(f.calls()).toHaveLength(1);
   expect(Date.now() - clearAt).toBeLessThan(1000);
   expect(Date.now() - start).toBeLessThan(1500);
+});
+
+test("a clear race keeps the fast two-sample wake after the original deadline", async () => {
+  const f = fixture({ reason: "pending-input", reason_class: "busy", policy: "standard", waiter_lifetime: "grace-window",
+    draft_retry_until_epoch: Date.now() / 1000 + 30,
+    deadline_epoch: 1, retry: "0b4a5f0e-6d2c-4c1e-9a3b-2f6e8d7c1a90", retry_ordinal: 1 },
+    'mv "$TAP_HOME/spool/m.md" "$TAP_HOME/delivered"; return 0');
+  writeFileSync(join(f.home, "receipts/m.attempted"), '{"id":"m","effect":"possible"}');
+  f.env.TAP_SPOOL_DELIVERER_DELAYS = "5";
+  let samples = 0;
+  const rc = await runWaiter({ argv: ["m"], scriptsDir: f.scriptsDir, env: f.env, refresh: () => null,
+    draftProbe: () => ++samples === 1 ? null : "peer|instance|%7|epoch" });
+  expect(rc).toBe(0);
+  expect(samples).toBe(3);
+  expect(f.calls()).toHaveLength(1);
+});
+
+test("a replacement draft outliving the fast wake still drains on the ordinary cadence", async () => {
+  const f = fixture({ reason: "pending-input", reason_class: "busy", policy: "standard", waiter_lifetime: "grace-window",
+    draft_retry_until_epoch: 2, deadline_epoch: 1, retry: "0b4a5f0e-6d2c-4c1e-9a3b-2f6e8d7c1a90", retry_ordinal: 1 },
+    'mv "$TAP_HOME/spool/m.md" "$TAP_HOME/delivered"; return 0');
+  writeFileSync(join(f.home, "receipts/m.attempted"), '{"id":"m","effect":"possible"}');
+  f.env.TAP_SPOOL_DELIVERER_DELAYS = "0.25";
+  let samples = 0;
+  const rc = await runWaiter({ argv: ["m"], scriptsDir: f.scriptsDir, env: f.env, refresh: () => null,
+    draftProbe: () => { samples++; return null; } });
+  expect(rc).toBe(0);
+  expect(samples).toBe(0);
+  expect(f.calls()).toHaveLength(1);
 });
 
 for (const interruption of ["draft", "identity", "attempt"] as const) {
@@ -296,6 +454,7 @@ for (const trigger of ["clear", "shortened deadline"] as const) test(`the defaul
 for last do :; done
 case "$*" in
   *display-message*) case "$last" in
+    *pane_id*session_name*pane_in_mode*start_time*) printf '%%7\\tfixture\\t4242\\tclaude\\t0\\t0\\t123:456\\n';;
     *pane_id*session_name*) printf '%%7\\tfixture\\t4242\\tclaude\\t0\\n';;
     *pid*start_time*) echo 123:456;;
     *pane_current_command*) echo claude;;
@@ -622,6 +781,7 @@ test("the waiter's draft probe flashes the WAIT latch blue once through the real
 for last do :; done
 case "$*" in
   *display-message*) case "$last" in
+    *pane_id*session_name*pane_in_mode*start_time*) printf '%%7\\tfixture\\t4242\\tclaude\\t0\\t0\\t123:456\\n';;
     *pane_id*session_name*) printf '%%7\\tfixture\\t4242\\tclaude\\t0\\n';;
     *pid*start_time*) echo 123:456;;
     *pane_current_command*) echo claude;;

@@ -1,7 +1,7 @@
 ---
 user-invocable: false
 name: outstanding
-description: "When checking yield or supervision duties, list the TAP sender's unsettled outbound messages."
+description: "Check which messages still need attention before you stop working."
 argument-hint: '[me]'
 allowed-tools: 'Bash'
 role: maker

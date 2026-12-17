@@ -1,3 +1,4 @@
+import { rollbackSelfSnap } from "../src/team/stop-clear";
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -77,6 +78,23 @@ function run(dir: string, path: string, over: Partial<Parameters<typeof runStopT
     ...over,
   });
 }
+
+test("failed session stop and self rollback preserve the preceding down record", () => {
+  const dir = work();
+  try {
+    const path = setup(dir, { bob: seatRow({ server_epoch: "srv:2:2", server_socket: "/s", boot_id: "boot:1", instance: "original" }) });
+    const previous = JSON.parse(readFileSync(path, "utf8"));
+    previous.team.last_down = { id: "prior" };
+    saveRegistry(path, previous);
+    const downRun = { id: "run", at: "2026-12-11T00:00:00Z" };
+    expect(run(dir, path, { downRun, effects: effects({ hasSession: () => true }) }).outcome.kind).toBe("kill-failed");
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(previous);
+    expect(run(dir, path, { downRun, mode: "prepare" }).outcome.kind).toBe("prepared");
+    expect(JSON.parse(readFileSync(path, "utf8")).team.last_down.id).toBe("run");
+    expect(rollbackSelfSnap({ registryPath: path, runId: "run1" })).toMatchObject({ ran: true, ok: true });
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(previous);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("interactive approval rejects a same-handle replacement before stop effects", () => {
   const dir = work();

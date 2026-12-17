@@ -3,7 +3,7 @@
 This is the bare-harness path through the configuration step of
 [AGENT-SETUP](AGENT-SETUP.md), the installation runbook: no presets, model and
 effort chosen inside each harness. A human who wants presets or shell aliases
-now takes the [configuration wizard](../skills/config-wizard/SKILL.md#walkthrough)
+now takes the [configuration wizard](../skills/setup/SKILL.md#walkthrough)
 instead; this path can add them on any later run. Use Claude Code and Codex for
 the first exchange.
 If the human uses another installed pair, the harness-specific limits below
@@ -83,16 +83,35 @@ Ask them in the human's own words and record the answers the same way:
   `ask` has TAP offer to set up a team the first time it is used in a project;
   `auto` lets any TAP command enroll a git project (never the home directory)
   without asking.
-- **Messages that arrive while typing** (`injection.behavior`, `clobber` by
-  default): this choice applies in bypass mode, in OpenCode and Hermes seats,
-  and in panes you join by hand with `tap in`. In auto mode, Claude Code, Codex,
-  Cursor and Antigravity seats always wait for an empty input box.
-  `clobber` interrupts for the fastest deliveries. It may clear a
-  draft to deliver and keeps the text TAP can capture; pasting it back is
-  conditional, and when it does not happen `tap draft` recovers it (OpenCode
-  drafts always need that, and pasted content or images may not be captured).
-  Typing `WAIT` in caps holds deliveries for two minutes. `wait` parks arrivals
-  until the input is empty.
+- **Messages that arrive while typing** (`injection.behavior`). Ask “Should TAP
+  wait for you to finish typing or clear a draft to keep the team moving?”
+  Recommend **cautious** (`wait`), the default on a fresh terminal setup.
+  A forgotten draft can block even urgent mail indefinitely.
+  **Aggressive** (`clobber`) can clear a draft to keep unattended teams moving.
+  You can lose an image or a paste even if its label comes back. `tap draft`
+  recovers captured text when automatic restoration fails. OpenCode drafts
+  always need manual recovery.
+  TAP can cut off or accidentally submit text, especially long multiline
+  drafts. An agent may notice missing context and ask for the rest. Don't
+  count on it.
+
+  Both choices use the same warnings for a detected draft. Ordinary mail
+  starts a 30-second grace period with a green flash. Urgent mail starts red
+  and cuts the time left to at most 10 seconds. TAP tries to flash red in the
+  last 10 seconds. A late or missed flash gives you no extra time. Type
+  `WAIT` anywhere in your draft for one snooze of up to two minutes, ending
+  sooner if you submit or clear the draft. Remove the word before sending
+  if you don't want the agent to read it.
+
+  This choice applies in bypass mode, in OpenCode and Hermes seats, and in
+  panes you join by hand with `tap in`. In auto mode, Claude Code, Codex,
+  Cursor and Antigravity seats always wait for an empty input box. The
+  separate `tap send --polite` delays one message.
+
+  Record the person's choice explicitly. A fresh `--answers` patch without
+  this key leaves delivery on `clobber`. On an existing setup, Enter keeps
+  the current policy, including legacy `warn` (wait) or an unset key
+  (clobber). Offer to switch to cautious and only change it if they agree.
 
 Write the choices to one answers file. This example assumes the human chose
 auto for both CLIs, approval before enrolling another project, and delivery
@@ -139,8 +158,8 @@ requires `"replaceCandidate": true`. Shell integration cannot accompany candidat
 plugins are independent effects, so omit them during candidate review.
 
 Claude and Codex use the complete TAP plugin, with names such as `tap:lead` and
-`tap:config-wizard`. Other hosts start with eight skills: `tap`, `tap-in`, `tap-send`,
-`tap-escalate`, `tap-config-wizard`, `tap-help`, `tap-extend`, and `tap-walkthrough`. For those flat skill catalogs,
+`tap:setup`. Other hosts start with eight skills: `tap`, `tap-in`, `tap-send`,
+`tap-escalate`, `tap-setup`, `tap-help`, `tap-extend`, and `tap-walkthrough`. For those flat skill catalogs,
 `"fullKit": true` with `"write": "apply"` adds the remaining prefixed skills.
 `"fullKit": false` removes only unchanged TAP-owned optional links and wrappers;
 foreign links, user directories and edited wrappers survive. Omission leaves
@@ -154,11 +173,11 @@ agent can learn this seat's capability from its role or by asking, not from a
 bare-harness config. A saved choice is not proof of a running seat's current
 model after an in-harness change. Settings outside the answers contract, such as
 OpenCode/Hermes bypass parameters or custom model tuning, still use the
-[backed-up targeted edit procedure](../skills/config-wizard/SKILL.md#edit-procedure).
+[backed-up targeted edit procedure](../skills/setup/SKILL.md#edit-procedure).
 
 `tap launch claude` selects the **harness**. Choose model and effort inside it.
 `tap presets` lists nothing on a fresh minimal config until the human creates a
-preset through the configuration skill (`tap help skill config-wizard` resolves
+preset through the configuration skill (`tap help skill setup` resolves
 its instructions on every host); a returning user's existing presets remain listed.
 Names such as `claude` are reserved for harnesses and cannot name usable presets,
 even with `--preset`. A saved choice later needs a distinct name such as
@@ -194,7 +213,7 @@ Presets save a combination you use often. The configuration skill can save a mod
 effort the human already knows they can use. A preset name must differ from a
 harness name; for example, `claude-review`.
 
-For shell shortcuts to a preset, resolve `tap help skill config-wizard` and follow
+For shell shortcuts to a preset, resolve `tap help skill setup` and follow
 its instructions. The skill previews and writes
 managed aliases after the human agrees. For a bare harness, show the proposed
 functions and let the human add them to their chosen rc file. Do not edit shell

@@ -478,7 +478,8 @@ export function applyPairs(rec: Rec, pairs: string[]): void {
 }
 
 /** `tap_watch_set`: merge under the lease lock. Returns the incumbent's exit status. */
-export function set(path: string, pairs: string[], env: NodeJS.ProcessEnv = process.env): 0 | 3 | 4 {
+export function set(path: string, pairs: string[], env: NodeJS.ProcessEnv = process.env,
+  unchanged?: (current: Readonly<Rec>) => boolean): 0 | 3 | 4 {
   mkdirSync(dirname(path), { recursive: true });
   return withLock(path, () => {
     let rec: Rec = {};
@@ -502,7 +503,7 @@ export function set(path: string, pairs: string[], env: NodeJS.ProcessEnv = proc
     } else if (env.TAP_WATCH_ALLOW_CREATE !== "1") {
       return 3;
     }
-    if (!expectedHold(rec, env)) return 4;
+    if (!expectedHold(rec, env) || (unchanged && !unchanged(rec))) return 4;
     applyPairs(rec, pairs);
     publish(path, rec);
     return 0;

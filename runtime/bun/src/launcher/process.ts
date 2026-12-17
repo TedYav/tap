@@ -93,5 +93,7 @@ export function launchTmux(args: string[], env: NodeJS.ProcessEnv, signal?: Abor
     delete childEnv.TMUX;
     delete childEnv.TMUX_PANE;
   }
+  // Losing the probed server before new-session must never turn this client into its parent.
+  if (args[0] === "new-session") prefix.push("-N");
   return launchCommand(["tmux", ...prefix, ...args], { env: childEnv, signal, timeoutMs });
 }

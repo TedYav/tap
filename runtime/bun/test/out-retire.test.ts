@@ -600,6 +600,35 @@ test("hard removal refuses other durable co-tenants without effects", () => {
   expect(killedLog(f)).toEqual([]);
 });
 
+test("shutdown ignores a stopped seat's recycled owner pane only with positive generation evidence", () => {
+  const f = fix({ tmux: true });
+  fakePanes(f, { "%1": ["t/alice", "@1"], "%2": ["t/alice", "@2"] });
+  fakeSession(f, "t/alice");
+  const alice = row({ server_socket: f.env.FAKE_SOCKET_PATH });
+  const old = row({ session: "t/old", pane: "t/old", instance: "old|1", status: "suspended", status_reason: "session_stopped",
+    server_socket: f.env.FAKE_SOCKET_PATH, server_epoch: "srv:700:50" });
+  for (const change of [
+    { server_epoch: "srv:900:100" }, { server_epoch: "" }, { server_epoch: "bad" },
+    { server_socket: "/another/socket" }, { session: "t/alice" }, { session: "" }, { pane_id: "%2" },
+    { status: "active" }, { status_reason: "unquiesced" },
+  ]) {
+    reg(f, { alice, old: { ...old, ...change } });
+    const before = readFileSync(f.registry, "utf8");
+    const result = run(f, ["shutdown", "alice", "--json"]);
+    expect(JSON.parse(result.out).error_class).toBe("shared_durable_session");
+    expect(readFileSync(f.registry, "utf8")).toBe(before);
+    expect(tombs(f)).toEqual([]);
+    expect(killedLog(f)).toEqual([]);
+  }
+  reg(f, { alice, old });
+  const before = seatsOf(f).old!;
+  const result = run(f, ["shutdown", "alice", "--json"]);
+  expect(JSON.parse(result.out).outcome).toBe("stopped");
+  expect(killedLog(f)).toEqual(["t/alice"]);
+  expect(seatsOf(f)).toEqual({ old: before });
+  expect(tombs(f)).toHaveLength(1);
+}, 20_000);
+
 test("TAP_TEST_UNREGISTER_SAVE_FAIL publishes nothing and discloses cleanup", () => {
   const f = fix({ tmux: true });
   fakePanes(f, { "%1": ["t/alice", "@1"] });

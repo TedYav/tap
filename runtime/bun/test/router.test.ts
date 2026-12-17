@@ -41,6 +41,18 @@ function seedLiveFlipMarker(): () => void {
 }
 
 describe("mixed-runtime router", () => {
+  test("loading the router leaves the team handler lazy", () => {
+    // Other tests may already have loaded the handler. Observe a fresh router before dispatch.
+    const result = spawnSync(process.execPath, ["-e", `
+      await import("../main.ts");
+      console.log(JSON.stringify(Object.keys(require.cache)));
+    `], { cwd: import.meta.dir, encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+    const loaded = JSON.parse(result.stdout);
+    expect(loaded).toContain(join(root, "runtime/bun/main.ts"));
+    expect(loaded).not.toContain(join(root, "runtime/bun/src/verbs/team.ts"));
+  });
+
   test("send, reply, and retired done are native by default", () => {
     const restore = seedLiveFlipMarker();
     try {

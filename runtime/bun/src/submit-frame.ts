@@ -6,7 +6,7 @@ export { withoutCodexPaint };
 import { opencodeBoxText } from "./opencode-composer";
 // A submission decision uses one joined frame, never an id's disappearance alone.
 import { capturePane, isOpenCodeCommand, normalizeInputMatch, promptLineRe, promptRowReAwk, tmux } from "./tmux";
-import { classifyPane, claudeActiveBoxRange, claudeBox, claudeFeedbackCard, claudeQueuedRows, isPasteCollapse } from "./pane-state";
+import { classifyPane, claudeActiveBoxRange, claudeBox, claudeFeedbackCard, claudeQueuedRows, claudeScrolledViewport, isPasteCollapse } from "./pane-state";
 import { agentAtRest, approvalPrompt, detectAgentState } from "./agent-state";
 import { parseStuckSentinel } from "./stuck-sentinel";
 import { matchSentinelSuffix } from "./sentinel-tail";
@@ -23,9 +23,8 @@ export type SubmitFrame = { state: "staged" | "empty" | "queued" | "changed" | "
    * in with `scrolledControl`; an ordinary wire sets it whenever its tail is
    * recognized by the shared suffix rule (tap-1ncs6, `sentinel-tail.ts`). */
   scrolled?: boolean;
-  /** An approval prompt or trust dialog is up: no authority may press Enter,
-   * since Enter selects its highlighted choice (tap-rlebf.1). */
-  held?: "approval" | "sidebar";
+  /** A dialog, sidebar focus or positively mixed composer forbids Enter. */
+  held?: "approval" | "sidebar" | "mixed_input";
   /** Claude only: the feedback card hides the composer (tap-89a57). The frame
    * stays `unobservable`: only a submit that pasted onto a positively empty
    * composer may read `text` as its own wire. */
@@ -462,7 +461,15 @@ function hermesUnwrap(rows: string[], width: string): string[] {
   return out;
 }
 
-export function readFrame(frame: string, command: string, expected: string, width = "unknown", scrolledControl = false): SubmitFrame & { text: string | null } {
+type FrameRead = SubmitFrame & { text: string | null; codexBox?: true };
+
+// Codex uses Braille for decoration. A preview can quote a spinner too, so
+// ignore the same characters on both sides of a bounded wire comparison.
+function expectedInBox(expected: string, boxed = false): string {
+  return boxed && isOrdinarySentinel(expected) ? withoutCodexPaint(expected) : expected;
+}
+
+export function readFrame(frame: string, command: string, expected: string, width = "unknown", scrolledControl = false): FrameRead {
   if (isCodexCommand(command)) {
     const main = codexMainPane(frame);
     if (main === null) return { state: "unobservable", mode: "idle", width, text: null };
@@ -478,7 +485,39 @@ export function readFrame(frame: string, command: string, expected: string, widt
   return busy === undefined ? read : { ...read, busy };
 }
 
-function readFrameText(frame: string, command: string, expected: string, width: string, scrolledControl: boolean): SubmitFrame & { text: string | null } {
+const CODEX_PAINTED_FIELD = /^(?:\x1b\[(?:0|39|49)m)*  \x1b\[38;(?:2;\d+;\d+;\d+|5;\d+)m\S/;
+const CODEX_STATUS = /^\s*[^\s·]+\s+(?:low|medium|high|xhigh|max|ultra|persistent)(?: fast)?\s+·\s+(?:Context\s+\d+% left|[^·\r\n]+\s+·\s+weekly\s+\d+% left)(\s+·.*|\s+Goal paused \(\/goal resume\)|…)?\s*$/;
+const CODEX_WARNING = /^\s*⚠\s+\d+\s+warnings?\s+·\s+f2 to view\s*$/;
+// A selected slash completion uses reverse video or a filled background.
+const CODEX_MENU_HIGHLIGHT = /\x1b\[(?:[01];)*(?:7|48;(?:2;\d+;\d+;\d+|5;\d+))(?:;[0-9;]+)?m/;
+
+/** Codex 0.177.3 paints matching horizontal rules around the composer.
+ * The colored status row corroborates the lower rule. Keep every row inside,
+ * including text resembling another rule, the status line or a queue hint. */
+function codexBorderedInput(frame: string, start: number): string | null {
+  const rows = frame.split("\n");
+  // A highlighted completion above the prompt leaves a reset on the top
+  // edge. Ignore only those resets. The actual color and rule must agree.
+  const edge = (row: string) => row.trimEnd().replace(/^(?:\x1b\[(?:0|39|49)m)+/, "");
+  const upper = edge(rows[start - 1] ?? "");
+  if (!upper || !/^\x1b\[38;(?:2;\d+;\d+;\d+|5;\d+)m─{10,}$/.test(upper)) return null;
+  const lower = rows.findLastIndex(row => edge(row) === upper);
+  if (lower <= start || !/^(?:\x1b\[(?:0|39|49)m)*  \x1b\[38;(?:2;\d+;\d+;\d+|5;\d+)m[^\x1b\n]+\x1b\[(?:0|39)m ·/.test(rows[lower + 1] ?? "")) return null;
+  // A bordered prompt higher in the transcript is not the active composer.
+  const clean = (row: string) => withoutCodexPaint(Bun.stripANSI(row));
+  const footer = rows.slice(lower + 1);
+  while (footer.length && !clean(footer.at(-1)!).trim()) footer.pop();
+  const tail = clean(footer.at(-1) ?? "").trim();
+  if (tail === "tab to queue message" || tail === "? for shortcuts" || CODEX_WARNING.test(tail)) footer.pop();
+  if (!footer.length || footer.length > 4) return null;
+  if (footer.length > 1 && (!footer.every(row => CODEX_PAINTED_FIELD.test(row))
+      || !CODEX_STATUS.test(footer.map(row => clean(row).trim()).join(" ")))) return null;
+  const input = rows.slice(start, lower).map(clean);
+  input[0] = input[0]!.replace(promptLineRe("codex"), "");
+  return input.join("\n").trim();
+}
+
+function readFrameText(frame: string, command: string, expected: string, width: string, scrolledControl: boolean): FrameRead {
   if (approvalPrompt(command, frame)) return { state: "unobservable", mode: "idle", width, text: null };
   const lines = frame.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split("\n");
   const re = promptLineRe(command);
@@ -508,6 +547,7 @@ function readFrameText(frame: string, command: string, expected: string, width: 
     if (normalizeInputMatch(frame).includes(normalizeInputMatch(expected))) mode = "idle";
     return { state: "unobservable", mode, width, text: null };
   }
+  const bordered = isCodexCommand(command) ? codexBorderedInput(frame, start) : null;
   let actual: string;
   // The dim-placeholder check below reads the rows as painted (tap-8nmot).
   let dimProbe: string | null = null;
@@ -536,6 +576,23 @@ function readFrameText(frame: string, command: string, expected: string, width: 
     // The painted placeholder proves the composer is empty; rows below it
     // belong to the UI, even when a new footer shape is not in our grammar.
     actual = "";
+  } else if (bordered !== null) {
+    // Moving the cursor can change the selected completion without changing
+    // the command text. Enter runs the highlighted item in that menu.
+    if (expected === bordered && (expected === "/compact" || expected === "/clear")) {
+      const rows = frame.split("\n");
+      for (let i = start - 2; i >= 0; --i) {
+        const row = lines[i]!;
+        const choice = /^\s*›\s+(\/\S+)/.exec(row);
+        if (!choice && /^\s+\S/.test(row)) continue; // other items or wrapped descriptions
+        if (!choice) break;
+        if (choice[1] !== expected && CODEX_MENU_HIGHLIGHT.test(rows[i]!)) {
+          return { state: "unobservable", mode, width, text: null };
+        }
+        break;
+      }
+    }
+    actual = bordered;
   } else {
     region[0] = region[0]!.replace(re, "");
     // Only complete known Codex footer rows are chrome; arbitrary text remains.
@@ -549,23 +606,25 @@ function readFrameText(frame: string, command: string, expected: string, width: 
       const painted = region.slice();
       for (let i = 0; i < region.length; i++) region[i] = withoutCodexPaint(region[i]!);
       while (region.length && !region.at(-1)!.trim()) region.pop();
+      // Codex 0.177 wraps configured fields even after a complete status.
+      // Only join across that boundary when *each* row starts in the two-cell
+      // gutter with a freshly painted field. Plain draft tails must stay input.
+      const rawRows = frame.split("\n").slice(start);
       const cue = /^\s*(?:tab to queue(?: message)?(?:\s+\d+% context left)?|shift\s*\+\s*←\s+edit last queued message|\d+% context left)\s*$/;
-      const status = /^\s*[^\s·]+\s+(?:low|medium|high|xhigh|max|ultra)(?: fast)?\s+·\s+(?:Context\s+\d+% left|[^·\r\n]+\s+·\s+weekly\s+\d+% left)(\s+·.*|\s+Goal paused \(\/goal resume\)|…)?\s*$/;
       // Codex 0.160 paints a configurable status row: `<model> <reasoning label> · <cwd> [· <thread title>]`,
       // e.g. `GPT-6.1-Sol default · ~/project · Run shell diagnostics`. The old grammar above needs a Context or
       // weekly item, so this row was kept as composer input and a strict reader saw the wire plus extra text.
       // One physical row only: the cwd and title items accept free words, so joining wrapped rows could swallow
       // a human line. The cwd item must start with `~` or `/`, and Codex paints a blank row between composer and
       // status, so a row typed directly under the wire is input.
-      const cwdStatus = /^\s*[^\s·]+\s+(?:default|low|medium|high|xhigh|max|ultra)(?: fast)?\s+·\s+(?:~|\/)[^·\r\n]*(?:\s+·\s+[^·\r\n]+)*\s*$/;
+      const cwdStatus = /^\s*[^\s·]+\s+(?:default|low|medium|high|xhigh|max|ultra|persistent)(?: fast)?\s+·\s+(?:~|\/)[^·\r\n]*(?:\s+·\s+[^·\r\n]+)*\s*$/;
       // Codex paints a config-warning row beneath the status footer
       // (tap-2ajq8). It is chrome only directly under a status row the loop
       // below recognizes; anywhere else the row stays input.
-      const warning = /^\s*⚠\s+\d+\s+warnings?\s+·\s+f2 to view\s*$/;
       // Captured capacity-error footer: this help row is chrome only when the
       // status row immediately above it is independently recognized below.
       const shortcuts = /^\s*\? for shortcuts\s*$/.test(region.at(-1) ?? "") ? region.pop()! : null;
-      const warned = warning.test(region.at(-1) ?? "") ? region.pop()! : null;
+      const warned = CODEX_WARNING.test(region.at(-1) ?? "") ? region.pop()! : null;
       const beforeFooter = region.length;
       // Recover a physically wrapped footer skeleton, never the prompt row.
       // A separator/ellipsis suffix (capture 1) completes an intermediate row;
@@ -577,10 +636,16 @@ function readFrameText(frame: string, command: string, expected: string, width: 
         // wrapped model token whose suffix happens to match the status grammar.
         if (start > 1 && region[start - 1]!.trim() && !cue.test(region[start - 1]!)) continue;
         const rows = region.slice(-count);
+        if (count > 1 && start > 1 && !region[start - 1]!.trim()
+          && rows.every((_, i) => CODEX_PAINTED_FIELD.test(rawRows[start + i]!))
+          && CODEX_STATUS.test(rows.map(row => row.trim()).join(" "))) {
+          region.splice(-count);
+          break;
+        }
         if (rows.some(row => !row.trim())) continue;
         const joins = ["", " "];
-        if ((count === 1 && start > 1 && !region[start - 1]!.trim() && cwdStatus.test(rows[0]!)) || joins.some(separator => status.test(rows.join(separator))
-            && !rows.slice(0, -1).some((_, i) => !!status.exec(rows.slice(0, i + 1).join(separator))?.[1]))) {
+        if ((count === 1 && start > 1 && !region[start - 1]!.trim() && cwdStatus.test(rows[0]!)) || joins.some(separator => CODEX_STATUS.test(rows.join(separator))
+            && !rows.slice(0, -1).some((_, i) => !!CODEX_STATUS.exec(rows.slice(0, i + 1).join(separator))?.[1]))) {
           region.splice(-count);
           break;
         }
@@ -602,7 +667,7 @@ function readFrameText(frame: string, command: string, expected: string, width: 
   // `changed` and a submitted wire could never verify (tap-rhajr).
   if (actual && command.startsWith("hermes") && dimPromptInput(actual, frame.split("\n")[start] ?? "", promptGlyph(command), command)) actual = "";
   const bare = /^\[\[TAP v0\.23 (ask|note) [A-Za-z0-9_./-]+(?: (?:urgent|escalate|digest))?(?: agent-interrupt)?(?: retry)?\]\]$/.test(expected);
-  const matches = actual === expected || (bare && normalizeInputMatch(actual) === normalizeInputMatch(expected))
+  const matches = actual === expectedInBox(expected, bordered !== null) || (bare && normalizeInputMatch(actual) === normalizeInputMatch(expected))
     || (command.startsWith("claude") && claudeWrappedControlMatches(frame, expected));
   // Opt-in only (tap-vho8h): the typed-prefix /compact arm may accept the
   // visible suffix of its own control once the command row has scrolled off.
@@ -624,7 +689,8 @@ function readFrameText(frame: string, command: string, expected: string, width: 
     const scrolled = !normalizeInputMatch(actual).startsWith("[[TAP");
     return { state: "staged", ...(scrolled ? { scrolled } : {}), mode, width, text: actual };
   }
-  return { state: matches ? "staged" : actual ? "changed" : "empty", mode, width, text: actual };
+  return { state: matches ? "staged" : actual ? "changed" : "empty", mode, width, text: actual,
+    ...(bordered !== null && { codexBox: true as const }) };
 }
 
 /**
@@ -747,10 +813,10 @@ export function readComposerFrame(frame: string, command: string): string | null
  * (`includes`) is what the two samples already check; this is the equality
  * that keeps a keystroke landing after the wire from riding the one Enter. */
 export function composerHoldsExactly(frame: string, command: string, expected: string): boolean {
-  const composer = readComposerFrame(frame, command);
-  if (composer === null) return false;
-  const actual = isCodexCommand(command) ? withoutCodexPaint(composer) : composer;
-  return normalizeInputMatch(actual) === normalizeInputMatch(expected);
+  const read = readFrame(frame, command, "\0");
+  if (read.text === null) return false;
+  const actual = isCodexCommand(command) ? withoutCodexPaint(read.text) : read.text;
+  return normalizeInputMatch(actual) === normalizeInputMatch(expectedInBox(expected, read.codexBox));
 }
 
 /** Only ordinary wire gets containment; slash/exact controls keep ownership proof. */
@@ -781,6 +847,9 @@ export function sentinelInputTail(frame: string, command: string): string | null
     while (start > 0 && /^\s*┃/.test(lines[start - 1]!)) start--;
     return lines.slice(start, end + 1).map(line => line.replace(/^\s*┃\s?/, "")).join("\n");
   }
+  // A quoted prompt in a partial draft cannot license nudge or promote an
+  // otherwise unreadable frame to staged by containment.
+  if (command.startsWith("claude") && claudeScrolledViewport(frame)) return null;
   const claudeRange = command.startsWith("claude") ? claudeActiveBoxRange(frame) : null;
   if (claudeRange) {
     const rows = lines.slice(claudeRange.start, claudeRange.bot);
@@ -820,9 +889,15 @@ function obviousDialog(frame: string, command: string): boolean {
 }
 
 export function sentinelSubmitDecision(frame: string, command: string, expected: string, harnessAlive = false): SentinelDecision {
+  const read = isCodexCommand(command) ? readFrame(frame, command, expected) : undefined;
+  return decideSentinel(frame, command, expected, harnessAlive, read);
+}
+
+function decideSentinel(frame: string, command: string, expected: string, harnessAlive: boolean, read?: FrameRead): SentinelDecision {
   if (approvalPrompt(command, frame)) return { action: "withhold", reason: "dialog" };
-  const input = sentinelInputTail(frame, command);
-  const want = normalizeInputMatch(expected);
+  const input = read?.codexBox ? read.text : sentinelInputTail(frame, command);
+  const want = normalizeInputMatch(expectedInBox(expected, read?.codexBox));
+  if (read?.codexBox && normalizeInputMatch(input ?? "") !== want) return { action: "withhold", reason: "not-visible" };
   const visible = input !== null && (normalizeInputMatch(input).includes(want) ||
     (isCodexCommand(command) && hasMintedSentinelId(expected) && normalizeInputMatch(withoutCodexPaint(input)).includes(want)) ||
     // tap-1ncs6: the scrolled tail of this exact wire in a Claude composer.
@@ -869,11 +944,16 @@ export function classifySubmitFrame(frame: string, command: string, expected: st
     frame = main;
   }
   const read = readFrame(frame, command, expected, width, scrolledControl);
-  const { text: _text, ...result } = read;
+  const { text: _text, codexBox, ...result } = read;
   if (approvalPrompt(command, frame)) return { ...result, state: "unobservable", held: "approval" };
   if (command.startsWith("claude")) {
     const card = claudeFeedbackCard(frame);
-    if (card && card.composer !== "visible") return { ...result, state: "unobservable", card: card.composer };
+    if (card && card.composer !== "visible") {
+      // A card's text hint after a paste can license Enter. A marked draft
+      // has its own hidden bytes, so that hint cannot establish ownership.
+      if (claudeScrolledViewport(frame)) return { ...result, state: "unobservable" };
+      return { ...result, state: "unobservable", card: card.composer };
+    }
   }
   if (command.startsWith("claude") && result.state !== "unobservable" && claudeQueuedControlMatches(frame, expected)) {
     return { ...result, state: "queued", mode: "working" };
@@ -887,13 +967,13 @@ export function classifySubmitFrame(frame: string, command: string, expected: st
   // recovers a fused band (back up, clear, re-inject). The earlier promotion
   // stays for its own case: unknown chrome rows, or the wire visible while
   // the composer itself is unreadable or unbounded (generic regions).
-  const boundedRead = read.text !== null && (splitComposer || isOpenCodeCommand(command)
+  const boundedRead = read.text !== null && (codexBox || splitComposer || isOpenCodeCommand(command)
     || command.startsWith("claude") || command.startsWith("cursor") || command === "agy");
   if (boundedRead && result.state === "changed") {
     const actual = normalizeInputMatch(read.text!);
-    const want = normalizeInputMatch(expected);
+    const want = normalizeInputMatch(expectedInBox(expected, codexBox));
     if (actual.includes(want) && actual.replace(want, "").length > 0) {
-      return { ...result, state: "changed", fused: true };
+      return { ...result, state: "changed", fused: true, ...(codexBox && { held: "mixed_input" as const }) };
     }
   }
   // A Claude delivered-but-unconsumed message parks as an indented prompt row
@@ -907,7 +987,7 @@ export function classifySubmitFrame(frame: string, command: string, expected: st
       && claudeQueuedRows(frame).some((row) => normalizeInputMatch(row).includes(normalizeInputMatch(expected)))) {
     return { ...result, state: "queued", mode: "working" };
   }
-  const decision = sentinelSubmitDecision(frame, command, expected, harnessAlive);
+  const decision = decideSentinel(frame, command, expected, harnessAlive, read);
   // A complete wire outside an observed empty composer, while the harness is
   // working, is accepted queue state. It never authorizes another Enter.
   // The generic arm is `inferred`: a fast-starting turn from an idle seat

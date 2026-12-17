@@ -1,7 +1,7 @@
 ---
 name: lead
 role: choreographer
-description: "When leading a team of agents over TAP: keep a settled plan moving, staff or delegate work, or design a run's strategy."
+description: "Lead a TAP team from a goal or plan through assignments and independent review."
 argument-hint: '[mode:agent] [plan-path]'
 allowed-tools: 'Bash, Read, Grep, Glob, Edit, Write'
 ---

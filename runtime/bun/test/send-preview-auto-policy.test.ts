@@ -24,6 +24,26 @@ afterEach(() => flushScratch(), 40_000);
 
 describe("sentinel preview CLI", () => {
   const scripts = join(import.meta.dir, "../../../skills/tap/scripts");
+  for (const harness of ["claude", "codex"]) test(`long derived hint on a direct ${harness} ask stays in poll`, () => {
+    const fx = teamFixture({ command: harness, harnessQueue: true, codexChevron: harness === "codex" });
+    const registry = join(fx.wt, ".tap/team-registry.json");
+    const doc = JSON.parse(readFileSync(registry, "utf8"));
+    doc.seats.ub.harness = harness;
+    writeFileSync(registry, JSON.stringify(doc));
+    fx.env.FAKE_PANE_HEIGHT = "17";
+    mkdirSync(join(fx.env.XDG_CONFIG_HOME!, "tap"));
+    writeFileSync(join(fx.env.XDG_CONFIG_HOME!, "tap/config.toml"), "[sentinel]\npreview = true\n");
+    const hint = "long display hint ".repeat(6).trim();
+    const path = join(fx.root, "request.md");
+    writeFileSync(path, hint + "\nMore details\n");
+    const run = (...args: string[]) => Bun.spawnSync([process.execPath, MAIN, ...args], { cwd: fx.wt, env: fx.env });
+    const result = run("send", "ub", "--from", "ua", "--ask", "-f", path);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const id = readdirSync(join(fx.bus, "payloads")).find(p => p.endsWith(".md"))!.slice(0, -3);
+    const suffix = harness === "claude" ? "" : ` preview="${hint}"`;
+    expect(readFileSync(fx.env.FAKE_KEYS!, "utf8")).toContain(`[[TAP v0.23 ask ${id}${suffix}]]`);
+    expect(run("poll", "ub").stdout.toString()).toContain(`preview="${hint}"`);
+  }, 30000);
   for (const native of [false, true]) {
     test(`${native ? "bun" : "bash"} disabled flag leaves the wire unchanged`, () => {
       const fx = teamFixture({});

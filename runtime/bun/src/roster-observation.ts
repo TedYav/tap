@@ -3,6 +3,8 @@ import { validToken } from "./ids";
 import type { TokenSample } from "./context-tokens";
 import { contextUsedPercent } from "./context-census";
 import { detectAgentState, type AgentStateResult } from "./agent-state";
+import { stripAnsi } from "./pane/geometry";
+import { sampledDraft, type MailHold } from "./roster-held-mail";
 import { harnessEvidence } from "./readiness-stall";
 import { computeFor, rosterActivity, type ComputeJob, type RosterAgentState, type WaitingOn } from "./roster-activity";
 import { readOverprintRecord } from "./overprint-marker";
@@ -59,6 +61,9 @@ export interface ObservedRow {
   contextSampledAt?: string | null;
   /** Claude only: the approval or question the seat is waiting on, while Claude's own session file says it is waiting. Never cached. */
   permissionRequest?: PendingPermissionRequest | null;
+  /** Only the observation bit may be cached. The mail decision is per display. */
+  sampledDraft?: boolean;
+  mailHold?: MailHold;
 }
 
 /** Explicit preset lineage wins; otherwise only what the seat's own harness implies, and the source says which. */
@@ -136,6 +141,7 @@ export interface AgentStateOptions {
   computeJobs?: () => ComputeJob[];
   /** Titles from the same pane listing; absent fields retain the targeted fallback. */
   paneTitles?: Map<string, string>;
+  sampleDraft?: boolean;
   now?: number;
 }
 
@@ -175,13 +181,16 @@ export function withAgentStates(rows: ObservedRow[], options: AgentStateOptions 
         } else {
           captured = true;
           const codex = /^codex(?:-|$)/.test(row.harness);
-          const capture = tmuxReadOnly(["capture-pane", ...(codex ? ["-e"] : []), "-p", "-t", row.observedPaneId]);
+          // Dim placeholders need paint to distinguish them from typed input.
+          // Keep the activity classifier's usual plain frame outside Codex.
+          const capture = tmuxReadOnly(["capture-pane", ...(codex || options.sampleDraft ? ["-e"] : []), "-p", "-t", row.observedPaneId]);
           if (capture.code === 0) {
+            const activityFrame = !codex && options.sampleDraft ? stripAnsi(capture.stdout) : capture.stdout;
             const observedTitle = options.paneTitles?.get(row.observedPaneId);
             const title = !codex ? null : observedTitle !== undefined ? { code: 0, stdout: observedTitle }
               : tmuxReadOnly(["display-message", "-p", "-t", row.observedPaneId, "#{pane_title}"]);
             result = (!title || title.code === 0) && row.observedServerEpoch && before === row.observedServerEpoch
-              ? detectAgentState(row.harness, capture.stdout, title?.stdout.trimEnd())
+              ? detectAgentState(row.harness, activityFrame, title?.stdout.trimEnd())
               : { agentState: "unknown", reason: "capture_failed" };
             if (result.reason !== "capture_failed") {
               screen = capture.stdout;
@@ -228,6 +237,7 @@ export function withAgentStates(rows: ObservedRow[], options: AgentStateOptions 
     }
     const activity = rosterActivity(row.harness, screen, result, compute, now, turnEnded);
     return { ...row, agentState: activity.result.agentState, agentStateReason: activity.result.reason,
+      ...(options.sampleDraft && screen && sampledDraft(row, screen) ? { sampledDraft: true } : {}),
       waitingOn: activity.waitingOn, turnStartedAt: activity.turnStartedAt, turnEndedAt: activity.turnEndedAt,
       turnEndedSource: activity.turnEndedSource, contextUsedPercent: percent, contextSampledAt: sampledAt };
   });

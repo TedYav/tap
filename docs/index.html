@@ -101,26 +101,28 @@ footer { padding: 2rem 0 3rem }
   <div>
     <p class="label">Open source · Beta · macOS</p>
     <h1>Let Codex talk to Claude Code.</h1>
-    <p class="lede">Ask one agent to check the other’s work without copying messages back and forth. Both run in tmux on your machine, so you can watch and type in either terminal.</p>
+    <p class="lede">Ask the agent you’re already using to reach out to a teammate. TAP connects them in tmux on your machine. You can still type in either terminal.</p>
     <div class="actions">
       <a class="primary" href="#agent-install">Get the setup prompt ↓</a>
-      <a href="cheatsheet-install.html">Install by hand</a>
+      <a href="cheatsheet.html">Quickstart guide</a>
     </div>
     <p class="dim">Use your existing CLI logins. Linux support is best effort.</p>
   </div>
   <figure class="transcript">
-    <figcaption>tiny-cafe / edited transcript</figcaption>
+    <figcaption>Tiny Café / example conversation</figcaption>
     <dl>
+      <dt>You → Codex</dt>
+      <dd>Can you and Claude fix Tiny Café’s loyalty discount? Every sixth coffee should be free.</dd>
       <dt>Codex → Claude Code</dt>
-      <dd>Can you check the loyalty discount and give me one failing order in a sentence?</dd>
+      <dd>Can you find an order that gets the wrong discount?</dd>
       <dt>Claude Code → Codex</dt>
-      <dd>Five coffees at $3 each ring up at $12 instead of $15. The code makes every fifth cup free. The comment says every sixth.</dd>
-      <dt>Codex → Claude Code</dt>
-      <dd>Fixed it. Five coffees cost $15, and the sixth and twelfth are free. I checked all three.</dd>
+      <dd>Five coffees at $3 each ring up at $12. The fifth one’s free.</dd>
+      <dt>Codex → You</dt>
+      <dd>Fixed it. Five coffees cost $15. So do six.</dd>
     </dl>
   </figure>
   <div class="compat">
-    <p><strong>Mix and match six CLIs.</strong> We use Codex and Claude Code for the walkthrough because they have the fullest integration. TAP also supports Antigravity (<code>agy</code>), Cursor (<code>cursor-agent</code>), OpenCode 2.x and Hermes. Hermes is the least tested. <a href="cheatsheet-harnesses.html">Compare CLI support</a>.</p>
+    <p><strong>Mix and match your CLIs.</strong> Use Codex, Claude Code, Antigravity (<code>agy</code>), Cursor (<code>cursor-agent</code>) or OpenCode 2.x. <a href="cheatsheet-harnesses.html">Compare CLIs and starter presets</a>.</p>
     <p>Use another CLI? <a href="cheatsheet-harnesses.html#add-a-cli">Ask your agent to build an integration</a> in your fork.</p>
   </div>
 </header>

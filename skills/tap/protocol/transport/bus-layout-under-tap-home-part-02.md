@@ -25,8 +25,8 @@ existing bytes contain it. The file is opened `O_NOFOLLOW` and refused when it i
 unshared file, so a symlink or hard-linked `.gitignore` is never followed or amended. Failure is the
 named `gitignore_failed` refusal (exit 1) telling the caller to fix the repository ignore rules and rerun.
 Outside a git worktree init skips the write and keeps its existing not-inside-a-git-worktree
-warning. This is the **Git-root** rule; the `.tap/.gitignore` that self-ignores `.tap/bus/`
-(§Bus layout) is a different file and is unchanged.
+warning. Direct enrollment through `tap in` leaves this **Git-root** file alone.
+The inner `.tap/.gitignore` covers local runtime files (§Bus layout).
 
 **The preflight runs before any command effect.** A local command issued where no local team exists
 offers to create one — ahead of `route()` in the native entry point, so no bus directory, body

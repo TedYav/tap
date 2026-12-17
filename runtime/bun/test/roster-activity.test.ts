@@ -61,6 +61,46 @@ describe("Claude band neighbours", () => {
 });
 
 describe("Codex status rows", () => {
+  const question = readFileSync(join(import.meta.dir, "fixtures/agent-state/codex/queued-question.ansi"), "utf8");
+  const title = "[ ! ] Action Required";
+
+  test("a queued question can sit between a running turn and the live Codex prompt", () => {
+    const working = { agentState: "working" as const, reason: "screen_working" };
+    expect(detectAgentState("codex", question, title)).toEqual(working);
+    expect(detectAgentState("codex", question)).toEqual(working);
+    expect(detectAgentState("codex", question.replace("1 question", "2 questions"))).toEqual(working);
+    expect(rosterActivity("codex", question, working, [], NOW)).toMatchObject({
+      result: working, waitingOn: [], turnStartedAt: NOW - 101,
+    });
+  });
+
+  test("the queued question keeps the live turn clock visible to the roster", () => {
+    expect(readCodex(question)).toEqual({ workingElapsed: 101, terminals: 0 });
+    const blink = question.replace("•", "◦");
+    expect(detectAgentState("codex", blink, title).agentState).toBe("working");
+    expect(readCodex(blink)?.workingElapsed).toBe(101);
+  });
+
+  test("a queued question is neither a working signal on its own nor an open answer form", () => {
+    const prompt = question.indexOf("›");
+    const quoted = Bun.stripANSI(question.slice(0, prompt)) + question.slice(prompt);
+    for (const frame of [
+      question.replace("Working", "Worked for"),
+      question.replace("Queued follow-up inputs", "Previous question"),
+      question.replace("⇧←", "other key"),
+      question.replace("1 question", "1 example"),
+      question.replace("to answer", "to answer\nMore output"),
+      quoted,
+    ]) {
+      expect(detectAgentState("codex", frame, title)).toEqual(IDLE);
+      expect(readCodex(frame)?.workingElapsed).toBeNull();
+    }
+    expect(detectAgentState("codex", question + "› a new draft", title).agentState).toBe("unknown");
+    expect(detectAgentState("codex", question + "Enter to submit answer", title).agentState).toBe("blocked");
+    const form = question.slice(0, prompt) + "Question 1 of 1\n› 1. Continue\nEnter to submit answer";
+    expect(detectAgentState("codex", form, title)).toEqual({ agentState: "blocked", reason: "live_strong_blocker" });
+  });
+
   test("working elapsed, and background terminals as live chrome below the turn's end", () => {
     const fixture = readFileSync(join(import.meta.dir, "fixtures/codex-warning-footer/midturn-partial.ansi"), "utf8");
     expect(readCodex(fixture)?.workingElapsed).toBe(401);

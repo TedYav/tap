@@ -1,6 +1,6 @@
 ---
 name: ask
-description: "Run one stateless headless harness prompt and print the answer; no TAP seat or follow-up. To ask a teammate, use tap send --ask."
+description: "Run a one-off prompt in another harness. For a teammate, use tap send --ask."
 argument-hint: '<preset|harness> -f <prompt.md> | -m "..." [--model <tier>]'
 allowed-tools: 'Bash'
 role: maker

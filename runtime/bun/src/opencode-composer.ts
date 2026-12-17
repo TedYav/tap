@@ -255,63 +255,28 @@ export function fgAtGlyph(raw: string, glyph: string): Fg | null {
 }
 
 /**
- * Does this row carry text that is not the pinned placeholder gray?
+ * Read one bordered row once. Only the first ┃ belongs to the box. Removing
+ * every border glyph drops a real line from a pasted diagram. Removing it
+ * after filtering colour can also drop a second ┃ when the rail is gray.
  *
- * The COMPARISON stays truecolor-only on purpose. GRAY is an empirically pinned
- * (128,128,128); there is no principled 256-colour or basic equivalent, and
- * inventing one would guess in the direction where a wrong guess reclassifies a
- * real draft as chrome — the data-loss direction this reader refuses everywhere
- * else. So under a `38;5` or basic theme a non-rgb reading simply is not GRAY,
- * the text counts as typed, and the row is KEPT. The placeholder is therefore
- * not filtered under those themes: a spurious draft, which costs a backup and a
- * clear of chrome, and is the safe side of tap-d901's polarity. What tap-d901
- * closed here is WALKER DRIFT, not a theme-wide placeholder filter.
- */
-export function hasNongrayText(raw: string): boolean {
-  for (const [fg, text] of sgrRuns(raw)) {
-    for (const ch of text) {
-      if (new RegExp(`[${PYTHON_SPACE}]`).test(ch) || ch === BORDER) continue; // spaces + the border glyph
-      if (!sameFg(fg, GRAY)) return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Drop the SAME-ROW right-aligned overlay from one box row (tap-vp7j).
- *
- * OpenCode draws its cwd/branch overlay on the same row as the typed text at
- * some widths. The whole-row rule below only knows overlay ROWS (content
- * starting at or past `OVERLAY_MIN_INDENT`); a row that starts with typed text
- * at 2 columns kept the overlay glued on, and the exact-match clear could then
- * never be true.
- *
- * The split is BY STYLE, and that choice is load-bearing rather than
- * convenient. A live capture paints the overlay in exactly the gray already
- * pinned as chrome here while typed text is bright, so this reads GRAY rather
- * than re-hardcoding the triple at a second site. A whitespace-width cut would
- * have been the obvious alternative and is the dangerous one: a draft may
- * legitimately contain a long internal run of spaces, and this reader feeds the
- * pending-input BACKUP, so cutting there destroys text the clobber then clears.
- * A style split never asks about spaces, so that hazard is absent rather than
- * managed.
- *
- * Polarity follows tap-d901: with no colour information at all, KEEP the row
- * whole. A leaked overlay makes the exact match fail and the clear refuse,
- * which is recoverable and announced; a wrong cut is silent and is not.
+ * The placeholder and the right-aligned overlay (tap-vp7j) use one known
+ * truecolor gray. Keep unknown paint, including basic and indexed colors
+ * (tap-d901). Splitting on whitespace would truncate a draft before backup.
  */
 export function stripGrayOverlay(raw: string, content: string): string {
   const kept: string[] = [];
-  let sawColour = false;
-  for (const [fg, text] of sgrRuns(raw)) {
-    if (fg !== null) sawColour = true;
+  let inBox = false;
+  for (const [fg, run] of sgrRuns(raw)) {
+    let text = run;
+    if (!inBox) {
+      const at = run.indexOf(BORDER);
+      if (at < 0) continue;
+      inBox = true;
+      text = run.slice(at + 1);
+    }
     if (!sameFg(fg, GRAY)) kept.push(text);
   }
-  if (!sawColour) return content;
-  // Drop only the LEADING border glyph, exactly as the caller does for content.
-  // A blanket removal would eat a border glyph a draft legitimately contains.
-  const text = kept.join("").replace(new RegExp(`^\\s*${BORDER}`), "");
-  return pyTrim(text) ? text : content;
+  return inBox ? kept.join("") : content;
 }
 
 /**
@@ -319,7 +284,7 @@ export function stripGrayOverlay(raw: string, content: string): string {
  * twin's status 3 — absent geometry is never evidence of a clear band).
  */
 export function opencodeBoxText(frame: string): string | null {
-  if (opencodeShellMode(frame)) return null;
+  if (opencodeShellMode(frame) || opencodeSearchPanel(frame)) return null;
   if (opencodeTerminalOverprint(frame)) return null;
   const lines = pySplitlines(frame);
   const stripped = lines.map(line => line.replace(ANSI, ""));
@@ -443,10 +408,69 @@ export function opencodeBoxText(frame: string): string | null {
     // tap-dcsg4, not a guess here.
     const indent = content.length - pyTrimStart(content).length;
     if (indent >= OVERLAY_MIN_INDENT) continue;
-    if (!hasNongrayText(raw)) continue; // all-gray row = placeholder chrome
-    typed.push(pyTrim(stripGrayOverlay(raw, content)));
+    const draft = pyTrim(stripGrayOverlay(raw, content));
+    if (draft) typed.push(draft);
   }
   return typed.join("\n");
+}
+
+/** OpenCode 2.x can leave an idle chat box below a focused search.
+ * Hide the menu from its first row. Only a single, empty Commands
+ * palette can ever authorize Escape. */
+export function opencodeSearchPanel(frame: string): { top: number; emptyCommands: boolean } | null {
+  if (!frame.includes("esc") || !/Commands|Select (?:model|agent)|Themes|Sess/.test(frame)) return null;
+  const raw = frame.split("\n"), lines = raw.map(row => row.replace(ANSI, ""));
+  const border = lines.findLastIndex(row => CORNER_ROW.test(row));
+  const gap = (line: string, margin: number, panel: number) => {
+    if (Bun.stringWidth(line.trimEnd()) <= margin) return true;
+    // A wide terminal may show output on the far side of the overlay.
+    const spaces = line.indexOf(" ".repeat(panel));
+    if (spaces < 0) return false;
+    const start = Bun.stringWidth(line.slice(0, spaces));
+    return start <= margin && /^ +/.exec(line.slice(spaces))![0].length >= margin - start + panel;
+  };
+  let found: { top: number; emptyCommands: boolean } | null = null;
+  for (let i = 0; i + 3 < lines.length; i++) {
+    const row = lines[i]!;
+    const header = / {4}(Commands|Select model|Select agent|Themes|Sessions|(Sess\w{0,4}) ?for .{1,76}?)( +)esc(?= {4}| *$)/u.exec(row);
+    if (!header) continue;
+    // The sidebar narrows the chat box, but the panel spans the terminal.
+    // Measure the title itself, including both four-cell margins.
+    const margin = Bun.stringWidth(row.slice(0, header.index));
+    const panel = Bun.stringWidth(header[0]) + 4;
+    const [, title, prefix, padding] = header;
+    const max = title === "Sessions" || prefix ? 88 : 60;
+    if (panel > max || (panel < max && margin !== 1)) continue;
+    const left = margin + 4;
+    let query = i + 2;
+    const wrapped = prefix && title!.startsWith(prefix + "for ");
+    if (prefix && !"Sessions".startsWith(prefix)) continue;
+    if (wrapped) {
+      // The title and the project wrap independently. At 32 columns the
+      // first line can read "Sessiofor Orchard", with "ns" on the next.
+      if (!lines[i + 1]!.slice(left).startsWith("Sessions".slice(prefix.length))) continue;
+      while (query < lines.length && !gap(lines[query - 1]!, margin, panel)) query++;
+    }
+    // A spaces-only filter can leave a private session title in the list.
+    const blank = (n: number) => gap(lines[n] ?? "", margin, panel);
+    const hasSearch = (n: number) => n + 1 < lines.length && blank(n - 1) && blank(n + 1)
+      && (!blank(n) || !blank(n + 2));
+    if (!hasSearch(query) && !(wrapped && hasSearch(query + 1))) continue;
+    if (found) return { top: found.top, emptyCommands: false };
+    found = { top: i, emptyCommands: false };
+    if (title !== "Commands" || border < i + 5 || padding!.length < 5) continue;
+    // A genuine empty filter has the muted Search placeholder and the
+    // Suggested section. Typing the word Search is a real filter instead.
+    const aligned = (line: string, word: string) => {
+      const at = line.indexOf("    " + word);
+      return at >= 0 && Bun.stringWidth(line.slice(0, at + 4)) === left
+        && (!line.slice(at + 4 + word.length).trim() || line.slice(at + 4 + word.length).startsWith(" ".repeat(panel - word.length - 4)));
+    };
+    const hint = fgAtGlyph(raw[i]!, "esc");
+    found.emptyCommands = aligned(lines[query]!, "Search") && aligned(lines[i + 4]!, "Suggested")
+      && hint !== null && sameFg(hint, fgAtGlyph(raw[query]!, "Search"));
+  }
+  return found;
 }
 
 /** A live shell composer is not a chat input, even when it contains a TAP marker. */
@@ -458,3 +482,4 @@ export function opencodeShellMode(frame: string): boolean {
   return lines.slice(border + 1, border + 5).some(line => /\besc\s+exit shell mode\b/.test(line));
 }
 export const OPENCODE_SHELL_MODE_REASON = "OpenCode shell mode blocks chat delivery; exit shell mode before retrying";
+export const OPENCODE_SEARCH_REASON = "An OpenCode search menu has keyboard focus. Close it with Escape to resume delivery.";

@@ -32,3 +32,23 @@ test("capture fallback refuses a relocated acting registry without rewriting eit
     removeScratchTree(root);
   }
 }, 15000);
+
+test.each([false, true])("post-add registration retains only the approved worktree override (%p)", async overrideWorktree => {
+  const root = mkdtempSync(join(process.env.TMUX_TMPDIR!, "capture-"));
+  const saved = process.env.TAP_VERB_SCRIPT;
+  try {
+    const registryPath = join(root, "registry.json"), args = join(root, "argv");
+    writeFileSync(registryPath, JSON.stringify({ seats: { child: {
+      crew: true, pane_id: "%1", instance: "child-one", crew_identity_capture: { decision: "accepted" },
+    } } }));
+    process.env.TAP_VERB_SCRIPT = join(root, "register.sh");
+    writeFileSync(process.env.TAP_VERB_SCRIPT, `#!/bin/sh\nprintf '%s\\n' "$@" > '${args}'\n`);
+    const ctx = { registryPath } as ResolvedContext;
+    await captureNewCrewIdentity(ctx, "unused", "child", "%1", "child-one", "codex", undefined, { overrideWorktree });
+    expect(readFileSync(args, "utf8").trim().split("\n")).toEqual(["register", "child", "--pane", "%1", "--crew", "--json",
+      ...(overrideWorktree ? ["--override-worktree"] : [])]);
+  } finally {
+    if (saved === undefined) delete process.env.TAP_VERB_SCRIPT; else process.env.TAP_VERB_SCRIPT = saved;
+    removeScratchTree(root);
+  }
+});

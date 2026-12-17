@@ -68,11 +68,12 @@ set +e; out="$(printf '{"tool":"payload"}' | env PATH="$NOBUN" "$ART/hooks/tap-s
 grep -q '^tap: shell guard skipped' "$LOG/guard-err" || fail "guard door stderr does not name TAP: $(cat "$LOG/guard-err")"
 echo "artifact-shell-doors: (4) the guard door keeps stdin and stdout and absorbs a failing child: ok"
 
-# (5) A checkout layout (no libexec/) with no Bun on PATH: the session-start wrappers stay silent and exit 0.
-CO="$WORK/checkout"; mkdir -p "$CO/hooks"
+# (5) A checkout layout (no libexec/) with no Bun on PATH or in Bun installer locations:
+# the session-start wrappers stay silent and exit 0.
+CO="$WORK/checkout"; NOBUN_HOME="$WORK/no-bun-home"; mkdir -p "$CO/hooks" "$NOBUN_HOME"
 cp "$ROOT"/hooks/tap-advisory.sh "$ROOT"/hooks/tap-codex-session-start.sh "$ROOT"/hooks/tap-cursor-session-start.sh "$CO/hooks/"
 for hook in tap-advisory.sh tap-codex-session-start.sh tap-cursor-session-start.sh; do
-  out="$(env PATH="$NOBUN" bash "$CO/hooks/$hook" </dev/null 2>&1)" || fail "checkout $hook exited nonzero without Bun"
+  out="$(env -u BUN_INSTALL HOME="$NOBUN_HOME" PATH="$NOBUN" bash "$CO/hooks/$hook" </dev/null 2>&1)" || fail "checkout $hook exited nonzero without Bun"
   [ -z "$out" ] || fail "checkout $hook printed without Bun: $out"
 done
 echo "artifact-shell-doors: (5) checkout-layout wrappers still exit 0 silently without Bun: ok"

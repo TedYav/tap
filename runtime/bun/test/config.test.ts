@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { acquireNoFollowLock } from "../src/digest-window";
+import { readCatalog } from "../src/config-file";
 import { lookupHelp } from "../src/help";
 import { TOP_LEVEL_KEYS } from "../src/launcher/catalog-listing";
 import { serializeToml } from "../src/verbs/machine";
@@ -143,6 +144,35 @@ test("set edits a dotted-in-table key line in place", () => {
     'params.model = "opus"          # tuned',
     'params.model = "sonnet"          # tuned'));
   expect(run(["get", "presets.alpha.params.model"], dir).stdout.toString()).toBe('"sonnet"\n');
+});
+
+test("advanced decimals survive config set, config get and a fresh catalog read", () => {
+  const dir = fixture('[notes]\nlabel = "mine"\n\n[advanced]\ndebug_tmux_timeout_seconds = "0.5" # repair me\n');
+  for (const name of ["debug_tmux_timeout_seconds", "roster_cache_ttl_seconds", "reporting_cache_ttl_seconds"]) {
+    const key = "advanced." + name;
+    expect(run(["set", key, "0.25"], dir).exitCode).toBe(0);
+    expect(JSON.parse(run(["get", key, "--json"], dir).stdout.toString())).toEqual({ key, value: 0.25, source: "file" });
+    expect(readCatalog(pathOf(dir)).data.advanced).toMatchObject({ [name]: 0.25 });
+  }
+  expect(readFileSync(pathOf(dir), "utf8")).toContain("debug_tmux_timeout_seconds = 0.25 # repair me");
+  expect(run(["set", "notes.label", "0.25"], dir).exitCode).toBe(0);
+  expect(readCatalog(pathOf(dir)).data.notes).toEqual({ label: "0.25" });
+});
+
+test("advanced edits that break the catalog leave the file intact", () => {
+  const original = "[advanced]\ndebug_tmux_inventory_seconds = 60\n";
+  const dir = fixture(original);
+  for (const [name, text] of [
+    ["debug_tmux_timeout_seconds", "0.05"], ["debug_tmux_timeout_seconds", "fast"],
+    ["debug_tmux_sample_seconds", "1.5"], ["debug_tmux_sample_seconds", "61"],
+    ["roster_cache_ttl_seconds", "false"], ["typo", "3"],
+  ] as const) {
+    const result = run(["set", "advanced." + name, text], dir);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("[advanced]");
+    expect(result.stderr.toString()).toContain("nothing written");
+    expect(readFileSync(pathOf(dir), "utf8")).toBe(original);
+  }
 });
 
 test("set quotes strings, passes booleans and integers through, and round-trips via get", () => {

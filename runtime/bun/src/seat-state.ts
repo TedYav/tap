@@ -24,6 +24,7 @@ import type { Seat } from "./registry";
 import { readBoundTranscript } from "./readiness-stall";
 import { detectAgentState } from "./agent-state";
 import { paneHarness } from "./pane-harness";
+import { claudeScrolledViewport } from "./pane-state";
 import { escapedInputLine, inputRegion, inputStateFromRegion, paneAlertState, promptLineReText, regionIsSentinel, type PaneIo } from "./pane/reader";
 import { composerInput } from "./submit-frame";
 import { promptGlyph, promptRowReGrep, stripAnsi } from "./pane/geometry";
@@ -33,7 +34,7 @@ import { cmdSubst, isMap, loads, pyStr, pyTruthy, type JsonValue } from "./watch
 import { readRegistryText, seatMapOf } from "./watch-tick";
 
 export type SeatState =
-  | "unknown" | "rate-limited-error" | "blocked-on-approval" | "booting"
+  | "unknown" | "rate-limited-error" | "blocked-on-approval" | "blocked-on-menu" | "booting"
   | "working" | "idle-at-prompt" | "wedged";
 
 /** The tmux and harness reads the ladder makes; tests inject fakes. */
@@ -233,12 +234,14 @@ export function seatState(handle: string, opts: SeatStateOptions): SeatState {
   const family = codex ? "codex" : harness.startsWith("claude") ? "claude" : harness;
   const held = detectAgentState(family, codex && capture.code === 0 ? capture.stdout : full);
   if (held.agentState === "error") return "rate-limited-error";
+  if (held.reason === "search_menu") return "blocked-on-menu";
   if (held.agentState === "blocked" && held.reason !== "shell_mode") return "blocked-on-approval";
 
   // (2) BUSY-FOOTER GATES — a generating seat that still shows an input band must
   // not fall through to idle-at-prompt. opencode and cursor keep (empty) bands
   // mid-turn; their busy markers are the readiness signal. An active opencode
   // pane with no band at all is still starting, not generating.
+  const partialClaude = family === "claude" && claudeScrolledViewport(full) !== null;
   if (harness === "opencode") {
     const ready = opencodePromptReady(full);
     if (ready === 3) return "booting";
@@ -259,10 +262,10 @@ export function seatState(handle: string, opts: SeatStateOptions): SeatState {
     let activity: string;
     try { activity = cmdSubst(deps.claudeActivity(full)); } catch { return "unknown"; }
     if (activity === "working") return "working";
-    if (activity === "idle") return "idle-at-prompt";
+    if (activity === "idle" && !partialClaude) return "idle-at-prompt";
     if (activity === "blocked") return "blocked-on-approval";
     // No recognized band preserves the fallback observation; anything else is broken.
-    if (activity !== "unknown") return "unknown";
+    if (activity !== "unknown" && activity !== "idle") return "unknown";
   } else if (harness.startsWith("hermes")) {
     // The working "⚕ ❯" composer is a readable prompt row (tap-rhajr), so a
     // generating seat must be caught here before (3) reads its empty band as
@@ -296,7 +299,9 @@ export function seatState(handle: string, opts: SeatStateOptions): SeatState {
       inputState = inputStateFromRegion(region, escaped, promptGlyph(harness), promptLineReText(harness), harness);
     }
   } catch { /* no verdict */ }
-  if (inputState === "empty") {
+  // A partial draft has no readable prompt row. Its empty fallback and a
+  // transcript chevron must not outrank evidence of recent work.
+  if (inputState === "empty" && !partialClaude) {
     if (harness === "opencode") {
       // No prompt glyph on opencode: the input box on screen with no working marker.
       if (opencodePromptReady(full) === 0) return "idle-at-prompt";

@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { bunBinary, courierArgv, initArgv, peerSubmitArgv, recoveryCliArgv, verbArgv } from "../src/courier-argv";
 import { artifactBun, artifactRouter, runtimeModule, tapRoot } from "../src/scripts-dir";
-import { ownBunFlags } from "../src/own-bun";
+import { ownBun, ownBunFlags } from "../src/own-bun";
 
 test("the courier runs bun from PATH on the main.ts beside the real scripts dir, never the compiled router", () => {
   // process.execPath is the compiled TAP router under `bun build --compile`, and a
@@ -62,6 +62,62 @@ test("the router's init fallback spawns the init entry", async () => {
     const rc = await routerFallback(join(dir, "skills/tap/scripts"))(["init", "--yes", "--team", "t"], { ...process.env, TAP_VERB_SCRIPT: standIn });
     expect(rc).toBe(5);
     expect(readFileSync(join(dir, "argv"), "utf8")).toBe("init|--yes|--team|t|");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("checkout children keep PATH precedence and only accept absolute executable installer files", () => {
+  const root = mkdtempSync(join(tmpdir(), "child-bun-"));
+  try {
+    const scripts = join(root, "skills/tap/scripts"), bin = join(root, "bin"), homeBin = join(root, ".bun/bin");
+    const custom = join(bin, "bun"), standard = join(homeBin, "bun");
+    const env = { PATH: join(root, "empty"), HOME: root, BUN_INSTALL: root };
+    mkdirSync(homeBin, { recursive: true });
+    mkdirSync(bin);
+    expect(ownBun(root, env)).toBe("bun");
+    writeFileSync(standard, "#!/bin/sh\n", { mode: 0o755 });
+    writeFileSync(custom, "#!/missing/interpreter\n", { mode: 0o644 });
+    expect(ownBun(root, env)).toBe(standard);
+    chmodSync(custom, 0o755);
+    expect(initArgv(scripts, [], env).slice(0, 3)).toEqual([custom, ...ownBunFlags("bun")]);
+    expect(courierArgv(scripts, ["peer"], env)).toEqual([custom, ...ownBunFlags("bun"), runtimeModule("main.ts", root), "send", "peer"]);
+    expect(ownBun(root, { ...env, PATH: bin })).toBe("bun");
+    // A child without a search path must not borrow the runner's Bun.
+    expect(Bun.which("bun")).not.toBeNull();
+    expect([ownBun(root, { HOME: root }), ownBun(root, { HOME: root, PATH: "" })]).toEqual([standard, standard]);
+    expect(initArgv(scripts, [], { BUN_INSTALL: root })[0]).toBe(custom);
+    const rel = relative(process.cwd(), root);
+    expect(ownBun(root, { ...env, HOME: rel, BUN_INSTALL: rel })).toBe("bun");
+    mkdirSync(join(root, "bad/bin/bun"), { recursive: true });
+    expect(ownBun(root, { ...env, BUN_INSTALL: join(root, "bad") })).toBe(standard);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a checkout can preview init when only the installer's Bun is available", () => {
+  const dir = mkdtempSync(join(tmpdir(), "init-off-path-"));
+  try {
+    const home = join(dir, "test home"), cwd = join(dir, "project");
+    const path = "/usr/bin:/bin:/usr/sbin:/sbin";
+    expect(Bun.which("bun", { PATH: path })).toBeNull();
+    mkdirSync(home);
+    expect(Bun.spawnSync(["git", "init", "-q", cwd]).exitCode).toBe(0);
+    const preload = "preload.ts";
+    writeFileSync(join(cwd, preload), 'throw new Error("project preload ran");');
+    writeFileSync(join(cwd, "bunfig.toml"), `preload = ["./${preload}"]\n`);
+    for (const install of [join(dir, "custom install"), ""]) {
+      const bin = join(install || join(home, ".bun"), "bin");
+      mkdirSync(bin, { recursive: true });
+      symlinkSync(process.execPath, join(bin, "bun"));
+      const env = { ...process.env, PATH: path, HOME: home, BUN_INSTALL: install, TAP_INDEX_HOME: join(dir, "index") };
+      const result = Bun.spawnSync([join(tapRoot(), "bin/tap"), "init", "--dry-run", "--no-instructions", "--no-trust-folders", "--json"],
+        { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 20000 });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(JSON.parse(result.stdout.toString())).toMatchObject({ ok: true, dry_run: true });
+      expect(existsSync(join(cwd, ".tap"))).toBe(false);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

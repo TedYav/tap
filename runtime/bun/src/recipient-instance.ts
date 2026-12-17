@@ -1,12 +1,16 @@
 /** Instance evidence is relative to the selected registry, not the payload's bus. */
-import { seatMap, loadCurrentRegistry } from "./registry";
+import { seatMap, loadCurrentRegistry, type Seat } from "./registry";
 
-export function recipientInstance(registry: string, actor: string, bound: string): {
-  state: "match" | "unresolved" | "mismatch"; current: string;
-} {
+export function recipientInstance(registry: string, actor: string, bound: string) {
   let row;
   try { row = seatMap(loadCurrentRegistry(registry))[actor]; }
-  catch { return { state: "unresolved", current: "" }; }
+  catch { row = undefined; }
+  return recipientInstanceForSeat(row, bound);
+}
+
+export function recipientInstanceForSeat(row: Seat | undefined, bound: string): {
+  state: "match" | "unresolved" | "mismatch"; current: string;
+} {
   if (!row || typeof row !== "object") return { state: "unresolved", current: "" };
   const current = typeof row.instance === "string" ? row.instance : "";
   return { state: !current ? "unresolved" : current === bound ? "match" : "mismatch", current };

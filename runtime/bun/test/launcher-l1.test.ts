@@ -1,3 +1,4 @@
+import { tmuxLaunchConfig } from "./support/tmux-launch";
 import { buildInvocation, composeInvocation, launchInvocation } from "../src/launcher/invocation";
 import { recordFromRow } from "../src/launcher/transaction";
 import { Notices } from "../src/launcher/catalog-notices";
@@ -8,6 +9,7 @@ import { afterEach, expect, test } from "bun:test";
 import { copyFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readCatalog, environment, addParams } from "../src/launcher/catalog";
 import { composeConfig, configDefaults, configOnly } from "../src/launcher/config-args";
 import { reservationExpired } from "../src/reservation";
@@ -52,8 +54,9 @@ function fixture(harness = "claude") {
   for (const key of ["TMUX", "TMUX_PANE", "TAP_SELF", "TAP_TMUX_SOCKET_PATH", "TAP_SERVER_EPOCH", "TAP_BOOT_ID", "TAP_LOCK_DIR"]) delete process.env[key];
   writeFileSync(join(root, ".bash_profile"), `export PATH='${process.env.PATH}'\n`);
   const config = join(root, ".config/tap/config.toml");
-  writeFileSync(config, `version = 3\n[unknown]\nfuture = true\n[presets.testseat]\nharness = "claude"\n[presets.testseat.params]\nmodel = "model-test"\nappend-system-prompt = "literal $(touch SHOULD_NOT_EXIST)"\n[presets.testseat.env]\nFEATURE_ENABLED = "yes"\n[harness.claude]\npermissions = "bypass"\n[harness.claude.params]\nverbose = true\n[harness.claude.env]\nPOLICY_LEVEL = "machine"\n`.replaceAll("claude", harness));
-  return { root, config, registry, socket };
+  const setConfig = (body: string) => writeFileSync(config, body + tmuxLaunchConfig(socket, "-L"));
+  setConfig(`version = 3\n[unknown]\nfuture = true\n[presets.testseat]\nharness = "claude"\n[presets.testseat.params]\nmodel = "model-test"\nappend-system-prompt = "literal $(touch SHOULD_NOT_EXIST)"\n[presets.testseat.env]\nFEATURE_ENABLED = "yes"\n[harness.claude]\npermissions = "bypass"\n[harness.claude.params]\nverbose = true\n[harness.claude.env]\nPOLICY_LEVEL = "machine"\n`.replaceAll("claude", harness));
+  return { root, config, registry, socket, setConfig };
 }
 
 function run(root: string, args: string[], publicEntry = false, timeout = 20_000) {
@@ -144,7 +147,7 @@ function fakeHarness(f: { root: string; registry: string }, beforeExec = "") {
 
 test("bare tuned launch records winning tail identity through roster despite current config drift", () => {
   const f = fixture();
-  writeFileSync(f.config, 'version=3\n[harness.claude]\npermissions="bypass"\nparams.effort="medium"\n');
+  f.setConfig('version=3\n[harness.claude]\npermissions="bypass"\nparams.effort="medium"\n');
   fakeHarness(f);
   const plain = run(f.root,["claude","baseline","--model","fable","--effort","medium"],true);
   expect(plain.status,plain.diagnostic).toBe(0);
@@ -154,7 +157,7 @@ test("bare tuned launch records winning tail identity through roster despite cur
   const entry = JSON.parse(readFileSync(f.registry,"utf8")).seats.reviewer;
   expect(entry.launch_tuning).toEqual({model:"fable",effort:"high",qualifiers:{},environment:{}});
   expect(readFileSync(join(f.root,"argv"),"utf8").trimEnd().split("\n").slice(-4)).toEqual(["--model","fable","--effort","high"]);
-  writeFileSync(f.config, 'version=3\n[presets.reviewer]\nharness="claude"\nparams.model="different-model"\nparams.effort="low"\nmetadata.intelligence="dumb"\n');
+  f.setConfig('version=3\n[presets.reviewer]\nharness="claude"\nparams.model="different-model"\nparams.effort="low"\nmetadata.intelligence="dumb"\n');
   const cli = (args: string[]) => spawnSync("bash",[publicBin,...args],{cwd:f.root,env:{...process.env,TAP_MODELS_LEDGER:join(f.root,"absent-ledger")},encoding:"utf8",timeout:20_000});
   const roster = cli(["team","--json"]);
   expect(roster.status,roster.stderr).toBe(0);
@@ -167,7 +170,7 @@ test("bare tuned launch records winning tail identity through roster despite cur
 
 test("reference Codex service-tier examples pass the bare launch parser without saved presets", () => {
   const f = fixture("codex");
-  writeFileSync(f.config,'version=3\n[harness.codex]\npermissions="bypass"\n');
+  f.setConfig('version=3\n[harness.codex]\npermissions="bypass"\n');
   writeFileSync(join(f.root,"bin/codex"),'#!/bin/sh\nexit 0\n',{mode:0o755});
   for (const name of ["astra-med","astra-fast","astra-ponytail"]) {
     const variant = loadModelReference().find(v => v.recipes.includes(name))!;
@@ -714,7 +717,7 @@ test("public Codex launch Fast workaround preserves explicit effort and preset m
 
 test("public Codex launch bare delimiter preserves the full preset recipe", () => {
   const f = fixture("codex");
-  writeFileSync(f.config, `version = 3
+  f.setConfig(`version = 3
 [presets.testseat]
 harness = "codex"
 params.model = "gpt-6-astra"
@@ -744,7 +747,7 @@ config = ["service_tier=default", "model_reasoning_effort=low", "features.policy
 
 test("public Codex launch composes config keys and persists the seat recipe", () => {
   const f = fixture("codex");
-  writeFileSync(f.config, `version = 3
+  f.setConfig(`version = 3
 [presets.testseat]
 harness = "codex"
 params.model = "gpt-6-astra"
@@ -772,7 +775,7 @@ config = ["service_tier=default", "model_reasoning_effort=low", "features.policy
   expect(row.harness_tail).toEqual(explicit);
   expect(row.model).toBe("gpt-6-astra");
   // Both revival paths consume the persisted native/Python launch row after the preset disappears.
-  writeFileSync(f.config, 'version = 3\n[harness.codex.params]\nconfig = ["service_tier=default", "features.policy=false"]\n');
+  f.setConfig('version = 3\n[harness.codex.params]\nconfig = ["service_tier=default", "features.policy=false"]\n');
   const record = recordFromRow("reviewer", row, { name: "fixture", worktree_root: f.root }, f.root)!;
   const notices = new Notices(() => {});
   const replay = [launchInvocation("resume", record, notices),
@@ -788,7 +791,7 @@ config = ["service_tier=default", "model_reasoning_effort=low", "features.policy
 
 test.each(['"service_tier=default"', '["service_tier=default", "features.policy=true"]'])("harness scalar/list config composes with preset effort: %s", (policy) => {
   const f = fixture("codex");
-  writeFileSync(f.config, `version = 3
+  f.setConfig(`version = 3
 [presets.testseat]
 harness = "codex"
 params.model = "gpt-6-astra"
@@ -827,7 +830,7 @@ test("Codex config aliases compose by key while other repeats and positional byt
 
 test("launcher reservation records the effective auto policy", async () => {
   const f = fixture();
-  writeFileSync(f.config, 'version = 3\n[harness.claude]\npermissions = "auto"\n');
+  f.setConfig('version = 3\n[harness.claude]\npermissions = "auto"\n');
   fakeHarness(f);
   const result = run(f.root, ["claude", "reviewer", "--json"]);
   expect(result.status).toBe(0);
@@ -879,10 +882,23 @@ test("every session form routes native, whatever the launcher pin", async () => 
   expect(calls).toEqual(["native:list", "native:launch seat", "native:resume seat", "native:restart seat", "native:relaunch seat", "native:bogus", "native:launch seat"]);
 });
 
+test.each(["", 'launch_command = ["/bin/sh", "-c", "echo service-missing >&2; exit 7"]'])("cold launch refuses without starting tmux: %s", command => {
+  const f = fixture();
+  fakeHarness(f);
+  writeFileSync(f.config, `version = 3\n[tmux]\n${command}\n`);
+  const result = run(f.root, ["claude", "reviewer", "--json"], true);
+  expect(result.status).not.toBe(0);
+  expect(result.diagnostic).toContain("tmux_server_unavailable");
+  expect(result.diagnostic).toContain(command ? "service-missing" : "launch_command");
+  expect(spawnSync(realTmux, ["-N", "-L", f.socket, "display-message", "-p", "#{pid}"]).status).not.toBe(0);
+  expect(existsSync(join(f.root, "argv"))).toBe(false);
+});
+
 test("cold launch preserves explicit socket and selected index", async () => {
   const f = fixture();
   const socket = join(process.env.TMUX_TMPDIR!, "python-explicit", "server");
   process.env.TAP_TMUX_SOCKET_PATH = socket;
+  writeFileSync(f.config, readFileSync(f.config, "utf8").split("[tmux]")[0] + tmuxLaunchConfig(socket));
   delete process.env.TMUX;
   delete process.env.TMUX_PANE;
   fakeHarness(f, `printf '%s\\n' "$TAP_INDEX_HOME" "$TAP_TMUX_SOCKET_PATH" > '${f.root}/selected-authority'`);
@@ -913,6 +929,20 @@ test("public launch env overrides and unsets survive login startup and persist",
 // effect: kill-backup authority, the stop target, the replaced record and the
 // history carry-over. Both engines seed through the incumbent, then collide.
 const seatRow = (f: { registry: string }) => JSON.parse(readFileSync(f.registry, "utf8")).seats.reviewer;
+
+function incumbentSeatRow(f: ReturnType<typeof fixture>) {
+  const { launch_tuning, launch_witness, ...legacy } = seatRow(f);
+  // The old launcher didn't stamp a witness or require a tmux launch command.
+  // Check the current row against all the actual bytes, including this run's
+  // random socket. Compare only the common config to the frozen digest.
+  expect(masked(JSON.stringify(launch_witness), f.root)).toBe('"<uuid>"');
+  const config = readFileSync(f.config, "utf8"), suffix = tmuxLaunchConfig(f.socket, "-L");
+  expect(config).toEndWith(suffix);
+  const digest = (text: string) => "sha256:" + createHash("sha256").update(text).digest("hex");
+  expect(legacy.preset.config_digest).toBe(digest(config));
+  legacy.preset.config_digest = digest(config.slice(0, -suffix.length));
+  return JSON.parse(masked(JSON.stringify(legacy), f.root));
+}
 const backups = (root: string) => {
   try { return readdirSync(join(root, ".tap/backup/session-kill")); } catch { return []; }
 };
@@ -928,7 +958,7 @@ test("a permission conflict refuses --fresh before the live seat or its row is t
   const before = seatRow(f);
   expect(before.status).toBe("active");
   const argvBefore = readFileSync(join(f.root, "argv"), "utf8");
-  writeFileSync(f.config, "version = 3\n[harness.claude.params]\ndangerously-skip-permissions = true\n");
+  f.setConfig("version = 3\n[harness.claude.params]\ndangerously-skip-permissions = true\n");
   const refused = run(f.root, ["claude", "reviewer", "--fresh", "--json"], true);
   expect(refused.status, refused.diagnostic).not.toBe(0);
   expect(refused.diagnostic).toContain("harness_permissions_conflict");
@@ -961,12 +991,7 @@ test("--fresh over a live seated seat replaces it with backup and history, as th
   expect(row.history ?? []).toContain(old);
   expect(backups(f.root)).toHaveLength(1);
   expect(row.launch_tuning).toEqual({model:"model-test",effort:null,qualifiers:{},environment:{}});
-  sameAsIncumbent("--fresh over a live seated seat row", f, f => {
-    const {launch_tuning, launch_witness, ...legacy} = seatRow(f);
-    // launch_witness is launcher-minted bind evidence the incumbent's row never carried.
-    expect(masked(JSON.stringify(launch_witness), f.root)).toBe('"<uuid>"');
-    return JSON.parse(masked(JSON.stringify(legacy), f.root));
-  });
+  sameAsIncumbent("--fresh over a live seated seat row", f, incumbentSeatRow);
 }, 60_000);
 
 // Text mode: the receipts, notices and the detached tail a live launch prints
@@ -1011,12 +1036,7 @@ test("an unattended shell holding the name is reseated fresh, as the incumbent d
   expect(row.status_reason).toBe("");
   expect(tmuxEffect(["display-message", "-p", "-t", row.pane_id, "#{pane_current_command}"], process.env).trim()).not.toBe("sh");
   expect(row.launch_tuning).toEqual({model:"model-test",effort:null,qualifiers:{},environment:{}});
-  sameAsIncumbent("unattended shell reseat row", f, f => {
-    const {launch_tuning, launch_witness, ...legacy} = seatRow(f);
-    // launch_witness is launcher-minted bind evidence the incumbent's row never carried.
-    expect(masked(JSON.stringify(launch_witness), f.root)).toBe('"<uuid>"');
-    return JSON.parse(masked(JSON.stringify(legacy), f.root));
-  });
+  sameAsIncumbent("unattended shell reseat row", f, incumbentSeatRow);
 }, 60_000);
 
 

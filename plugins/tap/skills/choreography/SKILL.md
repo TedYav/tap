@@ -1,6 +1,6 @@
 ---
 name: choreography
-description: "When arranging parallel TAP reviews, edits, or supervision, coordinate readers and writers without clobbering work."
+description: "Plan parallel edits and reviews so teammates can share work without collisions."
 allowed-tools: 'Bash, Read, Grep, Glob'
 ---
 

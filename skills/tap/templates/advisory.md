@@ -8,7 +8,7 @@ TAP is your operator's file bus + tmux courier between agents on this machine, i
 
 The watcher can wake you later with `tap remind me --in 8m -f reminder.md`; use `tap team --context` to check teammate context and pending asks before clearing between reviews.
 
-TAP is a file bus + tmux courier. Bare composers receive immediately without a flash. Human drafts get green at park, red with 10 seconds remaining, then the existing backup/clear/submit at 30 seconds (urgent: 10-second draft grace and red). Queued followups hold without a flash until clear. Plain notes are settled by recipient tap read; the courier never writes .done.
+Empty composers normally receive mail without a flash. Drafts get 30 seconds of grace, green at arrival and red in the last 10 seconds. Urgent mail starts red and shortens remaining grace to at most 10 seconds. Flashes are best effort. Only clobber on eligible seats permits clearing a draft after grace and any WAIT snooze. Queued followups hold without a flash until clear. Plain notes are settled by recipient tap read; the courier never writes .done.
 Use installed `tap`, `bash scripts/tap.sh` (same grammar), or run ./install.sh once.
 
 ## Identity

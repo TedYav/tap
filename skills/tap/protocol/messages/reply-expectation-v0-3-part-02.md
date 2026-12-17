@@ -16,7 +16,11 @@
 
 **Retired for new sends (.96, 2026-09-06).** A plain send is a note with `reply=settle-only`; its recipient settles it with `tap read`. An ask requires `tap reply`. The courier never writes `.done`, including for already parked legacy `policy=autosettle` entries. Existing recipient or historical courier receipts remain immutable.
 
-A bare composer receives an ordinary note or ask immediately without a flash, unless existing queued siblings need one shared delivery. A human draft receives one 30-second grace: green at park, red in the final 10 seconds, then the existing backup/clear/submit recovery. An urgent draft has a 10-second grace and an immediate red warning. Uppercase WAIT grants one snooze per draft for all mail, lasting up to two minutes or until confirmed empty after submission. Positive queued-followup evidence holds ordinary delivery without a flash until that list clears. Explicit interrupt delivery is immediate for a bare composer; it respects draft grace, WAIT, identity, copy-mode and clear-fence gates. A footer advertising “tab to queue” is not queued-input evidence.
+A bare composer receives an ordinary note or ask immediately without a flash, unless queued siblings need one shared delivery. Ordinary mail behind a draft gets 30 seconds of grace. Urgent mail caps the remaining grace at 10 seconds. TAP tries to flash green on arrival and red in the last 10 seconds, starting red for urgent mail. A late or missed flash does not change the deadline.
+
+Uppercase `WAIT` grants one snooze per draft for all mail, lasting up to two minutes or until TAP confirms the composer is empty. Once grace and any snooze expire, only `clobber` on an eligible seat permits the backup/clear/submit path. With `wait`, TAP leaves the draft in place.
+
+A visible list of queued follow-ups holds ordinary delivery without a flash until the list clears. A footer advertising “tab to queue” alone does not establish queued input. Explicit interrupt delivery is immediate for a bare composer and respects draft grace, WAIT, identity, copy-mode and clear-fence gates.
 
 `--wake` remains accepted as a compatibility spelling for a recipient-settled note; all new notes already have that settlement rule. It changes neither arrival nor the order-shaped-note guard. `--fyi` remains an alias of a plain note. Explicit `--polite`, safety holds, unbound relay and `--no-spool` contracts retain their own boundaries.
 

@@ -20,7 +20,8 @@ import { INCOMPLETE_DRAFT_NOTICE } from "./input-backup";
 // Every decided outcome answers at exit 0 with a verdict; a refusal carries the
 // incumbent's class and detail with the canonical retained.
 
-import { closeSync, mkdirSync, openSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 
@@ -28,7 +29,8 @@ import { bunBinary } from "./courier-argv";
 import { atomicWrite, jsonObj } from "./fsatomic";
 import { harnessQueueMessage, harnessQueued } from "./harness-queue";
 import { snoozedInputForPane } from "./input-protection";
-import { acquirePaneLock } from "./panelock";
+import { acquireFlock } from "./remind-lock";
+import { acquirePaneLock, lockRoot } from "./panelock";
 import { queueExplanation } from "./queue-explanation";
 import { recoveryHold } from "./recovery/state";
 import { withResetCustody } from "./reset";
@@ -37,7 +39,7 @@ import { ParkRefusal, parkPlaced, type ParkInput, type Parked } from "./spool-pa
 import { backlogThresholds, spoolBacklog } from "./spool-backlog";
 import { tintPane, untintPane } from "./pane-tint";
 import { unresolvedInjection } from "./submit-phase";
-import { observePaneResult, serverEpochFromRaw, tmux } from "./tmux";
+import { observePaneResult, physicalSocketPath, serverEpochFromRaw, tmux } from "./tmux";
 import { ownBunFlags } from "./own-bun";
 
 // --- the pane-effect flash ------------------------------------------------------------
@@ -127,20 +129,31 @@ export const CUE_DWELL_MS = 400;
 export const CLOBBER_BLINK = { count: 2, onMs: 300, offMs: 200 } as const;
 export const STALE_CUE_TOKEN_MS = 5000;
 
-/** A tint this process applied under its token; `ino` names that exact mint. */
-export interface PaneCue { home: string; paneId: string; epoch: string; path: string; ino: number; env: NodeJS.ProcessEnv }
+/** The token is local to a bus, but the pane it paints is shared by all senders. */
+export interface PaneCue { home: string; paneId: string; epoch: string; path: string; mint: string; env: NodeJS.ProcessEnv }
 
-function tokenIno(path: string): number | null {
-  try { return statSync(path).ino; } catch { return null; }
+function tokenMint(path: string): string | null {
+  try {
+    const st = lstatSync(path, { bigint: true });
+    return st.isFile() ? `${st.dev}:${st.ino}` : null;
+  } catch { return null; }
 }
 
-/**
- * The first half of `tap_pane_effect_flash_body`, for a caller holding the pane's
- * submit lock. Observe the ADDRESS first (a recycled pane is not ours); mint the
- * effect token exclusively; tint once. An existing token means another effect is
- * in flight, unless it is older than any dwell (its owner never finished) or the
- * caller takes over (the clobber's lead-time blink outranks a cue).
- */
+// A delayed clear cannot hold the submit lock through dwell or assume its bus is
+// the last one to paint. Serialize just the paint/clear with a separate flock.
+// Its stable inode carries the current token identity, never a path to follow.
+// Lock order: submit (if held) -> cue -> nonblocking reset custody for file changes.
+function withCueLock<T>(paneId: string, env: NodeJS.ProcessEnv, wait: number, body: (fd: number, owner: string) => T): T | null {
+  const key = createHash("sha256").update(`${physicalSocketPath(env)}\0${paneId}`).digest("hex");
+  try {
+    const lock = acquireFlock(join(lockRoot(env), `pane-cue-${key}.lock`), wait, true);
+    if (!lock) return null;
+    try { return body(lock.fd, readFileSync(lock.fd, "utf8")); }
+    finally { lock.release(); }
+  } catch { return null; } // Cosmetic failure never prevents delivery.
+}
+
+/** Called under the submit lock. A clobber blink takes precedence over a dwelling cue. */
 export function beginPaneCue(input: FlashInput, takeOver = false): PaneCue | null {
   const env = input.env ?? process.env;
   const style = input.style ?? "bg=red";
@@ -148,48 +161,70 @@ export function beginPaneCue(input: FlashInput, takeOver = false): PaneCue | nul
   const first = observe(input.pane, env);
   if (!first || first.paneId !== input.paneId || !first.epoch) return null;
   const path = paneEffectTokenPath(input.home, input.paneId);
-  // `json.dump(…, sort_keys=True)` with Python's default separators, then a newline.
   const token = `{"applied_style": ${JSON.stringify(style)}, "owner_id": ${JSON.stringify(input.ownerId)}, "pane": ${JSON.stringify(input.pane)}, "pane_id": ${JSON.stringify(input.paneId)}, "server_epoch": ${JSON.stringify(first.epoch)}, "v": 2}\n`;
-  let ino: number | null = null;
-  // The token lives in pane-effects/, which a team reset checkpoints, so each token
-  // write takes reset custody for just that write; the tmux calls between them never
-  // hold it (tap-12ys6). Custody refused, busy or fenced: no cue, or the token stays.
-  withResetCustody(input.home, "pane-effect cue", () => {
-    try { mkdirSync(dirname(path), { recursive: true }); } catch { /* the create below reports it */ }
-    let fd: number;
-    try { fd = openSync(path, "wx", 0o600); }
-    catch {
-      let age = 0;
-      try { age = Date.now() - statSync(path).mtimeMs; } catch { return; }
-      if (!takeOver && age < STALE_CUE_TOKEN_MS) return;
-      // A fresh file (new inode) retires the old owner's pending `end` as a no-op.
-      try { atomicWrite(path, token); ino = tokenIno(path); } catch { /* no cue */ }
-      return;
-    }
-    try { writeFileSync(fd, token); } finally { closeSync(fd); }
-    ino = tokenIno(path);
-  }, 0);
-  if (ino === null) return null;
-  const live = observe(input.paneId, env);
-  if (live && live.paneId === input.paneId && live.epoch) tintPane(input.paneId, style, env);
-  return { home: input.home, paneId: input.paneId, epoch: first.epoch, path, ino, env };
+  return withCueLock(input.paneId, env, takeOver ? 250 : 0, (fd, owner) => {
+    if (!takeOver && owner && Date.now() - fstatSync(fd).mtimeMs < STALE_CUE_TOKEN_MS) return null;
+    const created = withResetCustody(input.home, "pane-effect cue", () => {
+      mkdirSync(dirname(path), { recursive: true });
+      let file: number;
+      try { file = openSync(path, "wx", 0o600); }
+      catch {
+        if (!takeOver && Date.now() - statSync(path).mtimeMs < STALE_CUE_TOKEN_MS) return null;
+        atomicWrite(path, token);
+        return tokenMint(path);
+      }
+      try { writeFileSync(file, token); } finally { closeSync(file); }
+      return tokenMint(path);
+    }, 0);
+    if (!created.ok || !created.value) return null;
+    const mint = created.value;
+    const live = observe(input.paneId, env);
+    if (live?.paneId !== input.paneId || live.epoch !== first.epoch) return null;
+    ftruncateSync(fd, 0);
+    writeSync(fd, mint, 0);
+    tintPane(input.paneId, style, env);
+    return { home: input.home, paneId: input.paneId, epoch: first.epoch, path, mint, env };
+  });
 }
 
-/**
- * The second half: clear only while the token is still the one `begin` minted
- * (a later mint makes this a no-op), verify, drop the token. Needs no lock.
- * The token stays when the clear cannot be verified and the server generation
- * has not moved; the drain's orphan repair or a stale takeover reclaims it.
- */
+/** The drain's filename snapshot can name a live cue or a replacement. */
+export function repairPaneCue(home: string, path: string, env = process.env): void {
+  const mint = tokenMint(path);
+  if (!mint) return;
+  const record = JSON.parse(readFileSync(path, "utf8"));
+  const paneId = record?.pane_id, epoch = record?.server_epoch;
+  if (typeof paneId !== "string" || !paneId || typeof epoch !== "string" || !epoch) return;
+  const lock = acquirePaneLock(paneId, 0, env);
+  if (!lock) return;
+  try {
+    if (!recoveryHold(paneId, env)) clearPaneCue({ home, paneId, path, epoch, mint, env }, true);
+  } finally { lock.release(); }
+}
+
 export function endPaneCue(cue: PaneCue): void {
-  const ours = () => tokenIno(cue.path) === cue.ino;
-  const drop = (): void => {
-    withResetCustody(cue.home, "pane-effect cue", () => { if (ours()) { try { rmSync(cue.path, { force: true }); } catch { /* best effort */ } } }, 0);
-  };
-  if (!ours()) return;
-  if (paneEffectClearVerified(cue.paneId, cue.epoch, cue.env)) { drop(); return; }
-  const now = serverEpochNow(cue.env);
-  if (now && now !== cue.epoch) drop();
+  clearPaneCue(cue, false);
+}
+
+function clearPaneCue(cue: PaneCue, repair: boolean): void {
+  const ours = () => tokenMint(cue.path) === cue.mint;
+  withCueLock(cue.paneId, cue.env, 250, (fd, owner) => {
+    if (!ours()) return;
+    // A different bus took over. Retire only our obsolete token. An empty
+    // stamp also admits repair of tokens left by pre-upgrade senders.
+    if (!owner || owner === cue.mint) {
+      if (repair && owner && Date.now() - lstatSync(cue.path).mtimeMs < STALE_CUE_TOKEN_MS) return;
+      // Dwell is over even if the pane cannot be observed. Only the bus
+      // token must survive failed verification for the next repair pass.
+      ftruncateSync(fd, 0);
+      if (!paneEffectClearVerified(cue.paneId, cue.epoch, cue.env)) {
+        const now = serverEpochNow(cue.env);
+        if (!now || now === cue.epoch) return;
+      }
+    }
+    withResetCustody(cue.home, "pane-effect cue", () => {
+      if (ours()) rmSync(cue.path, { force: true });
+    }, 0);
+  });
 }
 
 const pendingCues = new Set<{ cue: PaneCue; due: number }>();
@@ -236,11 +271,15 @@ export function flashPaneLocked(input: FlashInput, blink?: { onMs: number; offMs
   const count = input.count ?? 1;
   for (let i = 0; i < count; i++) {
     const live = observe(input.paneId, env);
-    if (!live || live.paneId !== input.paneId || !live.epoch) break;
+    if (!live || live.paneId !== input.paneId || live.epoch !== cue.epoch) break;
     if (i) tintPane(input.paneId, input.style ?? "bg=red", env);
     if (!blink) continue;
     Bun.sleepSync(blink.onMs);
-    if (i < count - 1) { untintPane(input.paneId, env); Bun.sleepSync(blink.offMs); }
+    if (i < count - 1) {
+      if (observe(input.paneId, env)?.epoch !== cue.epoch) break;
+      untintPane(input.paneId, env);
+      Bun.sleepSync(blink.offMs);
+    }
   }
   endPaneCue(cue);
 }

@@ -429,7 +429,7 @@ describe("tap health (review fixes)", () => {
   test("unreadable canonical payload stays in the census as an unsettled obligation (r4046473742)", () => {
     const fx = fixture(DEAD_TMUX);
     writeRegistry(fx.worktree, PANE_SEATS);
-    // A mode-000 payload file makes readFileSync throw (EACCES) — the
+    // A mode-000 payload file makes the read throw (EACCES) — the
     // unreadable shape the incumbent's frontmatter() fallback survived.
     const broken = join(fx.worktree, ".tap", "bus", "payloads", "broken-001.md");
     writeFileSync(broken, "---\nid: broken-001\n---\nbody\n");
@@ -669,6 +669,29 @@ exec ${quote(process.execPath)} "$@"
       "b-002",
       "c-003",
     ]);
+  });
+
+  test("health reads only headers for open mail and settled supervision", () => {
+    const fx = fixture(DEAD_TMUX);
+    writeRegistry(fx.worktree, { alpha: { delivery: "poll", status: "active", instance: "alpha|1" } });
+    const bus = join(fx.worktree, ".tap", "bus");
+    const body = "kind: ignored\n" + "x".repeat(128 * 1024);
+    for (const [id, kind] of [["open", "question"], ["settled", "notice"]]) {
+      const path = join(bus, "payloads", `${id}.md`);
+      writeFileSync(path, `---\nid: ${id}\nfrom: peer\nto: alpha\nkind: ${kind}\npath: ${path}\n---\n${body}`);
+    }
+    writeFileSync(join(bus, "receipts", "settled.done"), "");
+    const run = spawnSync(process.execPath, [join(import.meta.dir, "support/health-reads-entry.ts")], {
+      cwd: fx.worktree, env: env(fx), encoding: "utf8",
+    });
+    expect(run.status, run.stderr).toBe(2);
+    const report = JSON.parse(run.stdout);
+    expect(report.unsettled).toMatchObject([{ id: "open", kind: "question" }]);
+    expect(report.supervision).toMatchObject([{ id: "settled", kind: "notice" }]);
+    const reads = JSON.parse(run.stderr);
+    expect(reads.whole).toBe(0);
+    expect(reads.bytes).toBeGreaterThan(0);
+    expect(reads.bytes).toBeLessThan(body.length);
   });
 
   test("recent supervision reports all three supervision kinds, progress included (tap-7rpf0)", () => {

@@ -1,5 +1,30 @@
 # Public seat lifecycle
 
+## Machine restart
+
+`tap admin down` and `tap admin up` use the machine index and selected tmux
+socket. Bare down/up require a seat. `--dry-run` previews. `--yes` confirms
+and is required for changes with JSON or redirected IO. JSON results name
+team, handle (null for team), crew, outcome and detail.
+
+Down retains rows and mail, stopping verified panes crews first. In a
+terminal, show teams then blockers. Skip (`s`, `--skip-blocked`) leaves
+blockers running. Kill (`k`, `--stop-blocked`) includes verified panes beside
+unrelated panes or without resume (`would_stop_without_resume`, then
+`stopped_without_resume`). Doctor (`d`) diagnoses and rescans without repair.
+Exit (`e`), Esc or Enter cancels. Confirm the selected list before stopping.
+Without a choice blockers halt down. Never stop the caller or uncertain
+targets. Skips, refusals and failures exit 1.
+
+Private `machine-resume.json` pins targets before effects. Retry down only
+on that generation and those pins. Up checks the registry, instance and
+conversation for parents only. Crew pins expire after down or confirmed up.
+JSON groups paused_crews by owner. Success consumes an entry. Blockers stay
+pending for retry. Down cannot replace pending work.
+
+## Named operations
+
+
 The caller's cwd selects the default team. A qualified `team/handle` (also
 `team:handle`) or `--team team` selects that team before any read or effect.
 Combining these two selectors refuses, even when they name the same team.
@@ -9,8 +34,8 @@ An unresolved explicit target never reports successful retirement. Nameless
 | Public action | Durable membership | Process | Owned crew |
 | --- | --- | --- | --- |
 | `out` / `unregister` | Retire row with history | Preserve | Preserve |
-| `down` | Suspend row; keep instance and recipe | Stop exact session | Remove rows; stop with owner |
-| `up` | Resume retained row through launcher | Resume stored conversation | Never recreate |
+| `down` | Suspend row; keep instance and recipe | Stop exact session | Pause linked crews, remove unlinked legacy crews |
+| `up` | Resume retained row through launcher | Resume stored conversation | Leave paused for `tap crew resume` |
 | `shutdown` | Retire row with history | Stop exact session | Retire rows with history; stop with owner |
 | `out --hard` / `out --kill` | Same hard-removal mechanism as shutdown | Same exact stop | Same retirement |
 | `team out` | Retire selected parent families with per-seat history; keep team initialized | Preserve every process | Retire owned crew rows; preserve independently running processes |
@@ -77,17 +102,14 @@ verified replacement, TAP stops that exact replacement child. Unknown process or
 tmux observations retain the crew and retry supervision. The finite helper and
 repair contract is in [crew lifetime supervision](../delivery/cli-surface-the-whole-thing-part-03.md).
 
-`lifecycleDisposition` supplies the fate that selects each existing effect
-owner. The shared fate names a mechanism; receipts retain the requested action.
-`shutdown` and `out --hard` share `hard-removal`, while crew out/shutdown share
-`crew-dismiss`. `--kill` is a spelling of `out-hard`. Up/team-up use
-`registry_fate=resume-rows`, because launcher reservation/publication mutates the
-retained rows. An already-live or empty cohort outcome still reports that no
-resume was needed. Team down/shutdown retain their cohort stop owner; the matrix
-selects suspend versus clear. Team shutdown remains the separate no-tombstone
-team operation. Team out has distinct plain and hard family fates: both retire
-selected rows with history while preserving team initialization; only hard out
-stops exact selected families.
+`lifecycleDisposition` selects the effect owner. Receipts keep the requested
+action. Seat `shutdown` and `out --hard` share `hard-removal`, crew out and
+shutdown share `crew-dismiss`, and `--kill` also selects `out-hard`. Up and
+team up use `registry_fate=resume-rows` because launcher reservation and
+publication edit retained rows. Empty or already-live cohorts report no resume.
+Team down suspends rows. Team shutdown clears them without tombstones. Team
+out retires selected rows with history and keeps the team initialized. Only
+hard out stops the selected families.
 
 The registry-only retirement leaf owns reset then registry custody, validates
 the selected authority and exact incarnation, and releases both before returning.
@@ -95,13 +117,16 @@ Callers hold no lock. D calls this leaf directly, never a public out command.
 Hard removal owns its reset/registry transaction and shares the inner lossless
 row/history codec; it never reacquires the leaf's locks.
 
-Per-seat hard removal validates the selected socket, canonical session, pane identity,
-server generation and crew ownership under the registry lock. Other durable
-co-tenants refuse. Publication always precedes the guarded tmux effect: history,
-registry retirement, generation stamp, then requested-action event. The shared
-stop helper guards immutable session/pane identities at the effect. A positively
-stopped seat can be retired without a kill; an unreadable tmux server does not
-prove it stopped.
+Seat down and hard removal refuse durable co-tenants. A suspended
+`session_stopped` row in a different session can share the owner's pane number
+after tmux restarts. Ignore that claim only on the verified owner pane when
+same-socket generation evidence proves reuse.
+
+Hard removal validates socket, canonical session, pane, generation and crew
+ownership under the registry lock. It publishes history, retirement, generation
+stamp and requested-action event before the stop helper checks immutable
+session and pane IDs at the effect. A proven stopped seat needs no kill.
+An unreadable server cannot prove a stop.
 
 After an attempted stop, a positive surviving identity restores the registry and
 records `registry_restored`. Failed restoration retains its history and names

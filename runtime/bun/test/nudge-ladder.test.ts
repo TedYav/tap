@@ -296,3 +296,54 @@ test("default fan-out skips a recovered seat before any key and never rechecks a
   expect(modal.effects.map(e=>e.action)).toContain("nudge type");
   expect(reads).toBe(1);
 });
+
+// OpenCode 2.x Ctrl+P at 74 columns. The filter placeholder and esc share
+// a foreground. A literal Search query instead has the typed foreground.
+const muted = "\x1b[38;2;128;128;128m", reset = "\x1b[0m";
+const palette = [
+  "     -     Commands                                         " + muted + "esc" + reset + "    right",
+  "", "           " + muted + "Search" + reset, "", "           Suggested",
+  "           Switch session                              ctrl+x l",
+  "           New session                                 ctrl+x n",
+  "  ┃", "  ┃", "  ┃  Build · model · high", "  ╹" + "▀".repeat(69), "  ~/demo       ctrl+p commands",
+].join("\n");
+
+test("only explicit aggressive recovery dismisses an empty OpenCode palette", () => {
+  const options = opts("opencode", { allowPalette: true, interrupt: false });
+  expect(previewLadder(options, palette, { kind: "unreadable" }, false)[0]).toContain("would dismiss opencode-commands");
+  for (const held of [
+    opts("opencode"), { ...options, deliver: false }, { ...options, stagedOnly: true },
+  ]) {
+    const p = pane({ frames: [palette] });
+    expect(() => runLadder(held, p.io)).toThrow();
+    expect(p.effects).toEqual([]);
+    expect(previewLadder(held, palette, { kind: "ready" }, false)[0]).toContain("would hold");
+  }
+  const p = pane({ frames: [palette, palette, palette, IDLE] });
+  expect(runLadder(options, p.io)).toBe(0);
+  expect(p.effects.map(e => e.keys)).toEqual([["Escape"], ["-l", WIRE], ["Enter"]]);
+  expect(p.stagedReobserve()).toBe(true);
+});
+
+test("changed, typed, unpainted and ambiguous filters get no key", () => {
+  const options = opts("opencode", { allowPalette: true });
+  for (const changed of [
+    palette.replace("Commands    ", "Select model"),
+    palette.replace("Commands    ", "Select agent"), palette.replace("Commands", "Themes  "),
+    palette.replace("Commands", "Sessions" + " ".repeat(28)),
+    palette.replace("Commands", "Sessions for project" + " ".repeat(16)),
+    palette + "\n" + palette,
+    palette.replace("Search", "do not close"), palette.replace("Search", "Searching"),
+    palette.replace(muted + "Search", "\x1b[38;5;49mSearch"), palette.replace("Suggested", "No results found"),
+    Bun.stripANSI(palette),
+  ]) {
+    for (const frames of [[changed], [palette, palette, changed]]) {
+      const p = pane({ frames });
+      expect(() => runLadder(options, p.io)).toThrow();
+      expect(p.effects).toEqual([]);
+    }
+  }
+  const draft = pane({ frames: [palette, palette, palette, IDLE], composer: [{kind:"draft"}] });
+  expect(runLadder(options, draft.io)).toBe(5);
+  expect(draft.effects.map(e => e.keys)).toEqual([["Escape"]]);
+});

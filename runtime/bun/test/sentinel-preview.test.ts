@@ -3,7 +3,7 @@ import { writeDigestIndex } from "../src/digest-index";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { renderSentinel as renderUnchecked, assertSentinelWire, parseSentinel } from "../src/sentinel";
+import { renderSentinel as renderUnchecked, assertSentinelWire, fitClaudeSentinel, parseSentinel } from "../src/sentinel";
 
 // Run every existing constructor case through the delivery gate.
 const renderSentinel: typeof renderUnchecked = fields => {
@@ -24,6 +24,30 @@ function setup(enabled: boolean, text = "Requesting gate authorization") {
   writeFileSync(path, `---\nid: message\nsentinel_preview: ${Buffer.from(text).toString("base64")}\n---\nBody is separate\n`);
   return {config, path, fields:{from:"alice",to:"bob",id:"message",kind:"discuss",reply:"expected",path}};
 }
+test("omitting a long explicit or derived hint never substitutes an eligible inline body", () => {
+  const body = "保留 ".repeat(17).trim();
+  const { fields, path } = setup(true, body);
+  for (const explicit of [true, false]) {
+    if (!explicit) writeFileSync(path, `---\nid: message\n---\n${body}\n`);
+    const raw = readFileSync(path, "utf8");
+    const wire = renderSentinel({ ...fields, reply: "settle-only", retry: true, body });
+    expect(wire).toContain(" retry preview=");
+    const cells = Bun.stringWidth(wire);
+    expect(fitClaudeSentinel(wire, cells, 1)).toBe(wire);
+    expect(fitClaudeSentinel(wire, cells - 1, 1)).toBe("[[TAP v0.23 note message retry]]");
+    expect(readFileSync(path, "utf8")).toBe(raw);
+  }
+});
+
+test("preview lookalikes inside pointers and inline bodies stay literal", () => {
+  const prefix = "[[TAP v0.23 ask North/message escalate urgent agent-interrupt";
+  const pointer = ' path=/bus preview(x)="file" name: here/message.md]]';
+  const hint = JSON.stringify('say "hello" path=/decoy preview(x)="text"');
+  expect(fitClaudeSentinel(prefix + " preview=" + hint + pointer, 40, 3)).toBe(prefix + pointer);
+  const inline = '[[TAP v0.23 note message: keep preview="literal" and preview(x)="item"]]';
+  expect(fitClaudeSentinel(inline, 40, 1)).toBe(inline);
+});
+
 test("off is byte-identical; render reads toggle again after queueing", () => {
   const {fields, config} = setup(false);
   expect(renderSentinel(fields)).toBe("[[TAP v0.23 ask message]]");

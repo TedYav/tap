@@ -1,3 +1,4 @@
+import { parentKey, recordTeamDown, readDownRecord } from "../src/team/down-record";
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -16,6 +17,38 @@ const row = (extra: Row = {}): Row => ({ instance: "retained", delivery: "pane",
   session: "t/a", harness: "claude", server_socket: "/s", server_epoch: "srv:20:20", boot_id: oldBoot, ...extra });
 const selected = (rows: Record<string, Row>, names = new Set<string>(), obs: Observation = observation) =>
   selectRestartCohort(new Map(Object.entries(rows)), names, obs, "/s", "t");
+
+test("the latest stop spans sessions, excludes a replacement and never exposes unrelated leftovers", () => {
+  const team: Row = {}, doc = { team }, run = { id: "operation", at: "2026-12-11T00:00:00Z" };
+  const a = row({ status: "suspended", status_reason: "session_stopped" });
+  const b = { ...a, instance: "second", session: "t/b" };
+  recordTeamDown(doc, run, new Map([["a", a]]));
+  recordTeamDown(doc, run, new Map([["b", b]]));
+  const stale = row({ session: "t/stale" });
+  const choose = (rows: Record<string, Row>, names: string[] = []) => [...selectRestartCohort(
+    new Map(Object.entries(rows)), new Set(names), observation, "/s", "t", false, readDownRecord(team)).rows.keys()];
+  expect(choose({ a, b, stale })).toEqual(["a", "b"]);
+  expect(choose({ a, b, stale }, ["t/a"])).toEqual(["b"]);
+  expect(choose({ a: { ...a, instance: "replaced" }, b: { ...b, harness_session_id: "changed" }, stale })).toEqual([]);
+  expect(choose({ stale })).toEqual([]);
+  expect(choose({ stale, returned: row({ registered_at: "2026-12-11T01:00:00Z" }) })).toEqual(["returned"]);
+  expect(choose({ a, b, stale, newer: row({ server_epoch: "srv:24:24", session: "t/newer" }) })).toEqual(["newer"]);
+  recordTeamDown(doc, { ...run, id: "new" }, new Map([["b", b]]));
+  expect(choose({ a, b, stale })).toEqual(["b"]);
+  expect(() => readDownRecord({ last_down: { parents: null } })).toThrow("invalid last team down");
+});
+
+test("a partial down preserves verified stragglers only after server loss", () => {
+  const team: Row = {}, a = row({ status: "suspended", status_reason: "session_stopped" });
+  const b = row({ session: "t/b", instance: "spared" });
+  recordTeamDown({ team }, { id: "down", at: "2026-12-11T00:00:00Z", observed: [parentKey("b", b)] }, new Map([["a", a]]));
+  const rows = new Map([["a", a], ["b", b], ["stale", row({ session: "t/stale" })]]);
+  const select = (obs: Observation) => [...selectRestartCohort(rows, new Set(), obs, "/s", "t", false, readDownRecord(team)).rows.keys()];
+  expect(select({ ...observation, boot: oldBoot, epoch: "srv:20:20" })).toEqual(["a"]);
+  expect(select(observation)).toEqual(["a", "b"]);
+  rows.set("b", { ...b, instance: "different" });
+  expect(select(observation)).toEqual(["a"]);
+});
 
 test("a live occupant excludes its seat without exposing an older generation", () => {
   expect([...selected({ newest: row(), older: row({ server_epoch: "srv:10:10", session: "t/old" }) }, new Set(["t/a"])).rows]).toEqual([]);

@@ -30,7 +30,7 @@ export interface RestartDeps {
   state(handle: string, cwd: string): string;
   run(record: LaunchRecord, live: boolean): Promise<number>;
 }
-const busyStates = new Set(["working", "blocked-on-approval", "rate-limited-error", "alert", "unknown"]);
+const busyStates = new Set(["working", "blocked-on-approval", "blocked-on-menu", "rate-limited-error", "alert", "unknown"]);
 
 export async function sessionSeatStates(record: LaunchRecord, state: RegistryState, read: RestartDeps["state"]): Promise<Map<string, string>> {
   const handles: string[] = [];

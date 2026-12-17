@@ -1,6 +1,6 @@
 ---
 name: pair
-description: "When one seat builds live and another reviews each range independently, coordinate one writer and reviewer. The driver builds by default, or plans and reviews while its partner builds."
+description: "Pair two agents so one writes and the other reviews each change independently."
 argument-hint: '[partner-handle] [plan-path] [who builds]'
 allowed-tools: 'Bash, Read, Grep, Glob, Edit, Write, Skill'
 # Either seat may hold the writer token, so the grant covers writing. What scopes
@@ -10,13 +10,13 @@ allowed-tools: 'Bash, Read, Grep, Glob, Edit, Write, Skill'
 
 # Pair — two seats, one writer
 
-> **Provenance.** This skill owns the verdict and re-review contracts, adapted from obra/superpowers
-> `subagent-driven-development` (MIT). The defects behind each rule are collected in
-> `docs/solutions/best-practices/what-a-pairing-partner-catches.md`.
+> Adapted from obra/superpowers `subagent-driven-development` (MIT). See
+> `docs/solutions/best-practices/what-a-pairing-partner-catches.md` for examples.
 
-Two seats on one piece of work: a **builder** who writes each unit, and a **reviewer** who challenges
-it, verifies it, and can send it back. On a finding neither outranks the other: evidence decides.
-Either may hold the pen — one at a time.
+The **builder** writes each unit. The **reviewer** looks for a way to break it, suggests a
+simpler design where one would help, and challenges choices that look wrong now that the code
+exists. Either seat can spot a flaw in the plan. Raise it while the other seat can still use
+the insight. Evidence settles disagreements. Only one seat writes at a time.
 
 Over code the builder executes the plan and the reviewer reviews each unit. Over a research pass, an
 analysis, or a document, a unit is whatever the builder publishes and the reviewer can independently
@@ -105,29 +105,34 @@ and a stale tree that gets reused reviews the wrong bytes.
 
 ## The rounds
 
-**Start from the spec.** A bounded unit needs no plan read-back handshake. Send a plan first for a new role, subsystem or one-way door under AGENTS.md; resolve only decisions the unit depends on before writing it.
+**Share the goal and constraints.** Both seats read the spec. The driver tracks requirements
+across units. Give the reviewer room to ask whether the proposed approach serves the goal.
+A bounded unit needs no plan read-back. Send a plan first for a new role, subsystem or one-way
+door under AGENTS.md. Resolve only decisions the unit depends on before writing it.
 
 **A review is triggered by a named range, never by a message arriving.** Over code: `BASE..HEAD` as
 commit SHAs, from a BASE recorded before the unit. Otherwise: a durable artifact path plus a content
 hash the reviewer can recompute. Both give the same property — the two seats can prove they hold the
 same bytes. "Almost done" is not a trigger.
 
-**A review request carries:** unit; `BASE..HEAD` or path+hash; review or re-review; the unit brief;
-the builder's report; the review package; on a re-review, the prior findings or the payload id holding
-them; and `reply=expected`.
+**Invite a challenge.** Name the goal, constraints, and open questions. Leave the verdict and
+severity to the reviewer. A useful invitation might read like this.
 
-**The brief, report, and package travel as content, not as paths.** Each lives in one seat's
-gitignored workspace, which is not in the other seat's checkout and does not survive that tree
-being rebased or reaped — so send them as body-files, or send the range and let the reviewer regenerate
-the package. A path into a gitignored workspace (today `.tap-execute/`) is a reference to something only one seat can read, and the
-review record needs to be re-readable by whoever comes next. These travel in the message body — a review package is a range, commits, a stat, and
-a diff, so sending it alone hands over the diff and withholds the contract. `review-contract.md` owns
-the verdict format.
+> I'm building the import. Review BASE..HEAD against the attached brief. What could break on
+> replay? Where would a future change be easy to get wrong? If the code gives you reason to
+> question the plan, tell me what you'd change and why.
+
+**Send the review request with `reply=expected`.** Name the unit, range or path and hash,
+and whether this is a review or re-review. Include the brief, the builder's report, and
+the review package (commits, stat, and diff) or enough information to regenerate it.
+For a re-review, include the previous findings or their payload ID. Put material from a
+private workspace in the message body so the reviewer can use it after the checkout is gone.
 
 **Pin each unit for review.** The builder may build independent work while the reviewer reviews a committed range. Track each unit’s base and findings, and integrate dependent changes after the relevant findings are resolved. Honor an explicit one-unit-in-flight assignment when one was given.
 
-**A finding names the concrete failure and proposes the correction**, with the reviewer's own anchor
-numbers where it computed any. A finding phrased as a question hands the work back and costs a round.
+**Ask early when a choice puzzles you.** Explain what prompted the question and what the
+answer would change. A finding names a concrete consequence and proposes a correction.
+Include your own figures where you computed them.
 
 ## Verification
 
@@ -137,13 +142,14 @@ against the code that computes it. A perfectly reproducible number can be wrong:
 instrument confirms it forever, and only reading the instrument against the claim catches it.
 Load-bearing is decidable — everything with a script, plus every number the summary leads with.
 
-**Inspect the CI receipt and recompute load-bearing claims.** The merge gate runs in CI at the final head. Use isolated focused probes where needed; a second local full is not independent review. Missing commands or output are missing evidence and warrant a finding.
+**Inspect the CI receipt at the final head.** Use isolated focused probes where needed.
+Flag missing commands or output for checks the builder claims to have run.
 
 ## Disagreement, and the cap
 
-- A spec miss, Critical, or Important standing NOT ADDRESSED **holds the unit open**. No stated
-  reasoning closes it; closure comes from ADDRESSED, withdrawal by the reviewer who raised it, or the
-  cap exit below.
+- **A spec miss or a Critical or Important finding holds the unit open.** If you disagree,
+  record a `Ruling:` with the evidence and keep the issue in scope. Only an ADDRESSED verdict,
+  withdrawal by the reviewer who raised it, or the cap exit below closes it.
 - Non-blocking taste — ordering, naming, a judgement call missing no spec line — is the driver's. A
   driver that builds **proceeds under a stated assumption on the record**: *proceeding on X; one word
   and I unwind it.* A driver that reviews may request the change, and the request spends a round like
@@ -157,13 +163,8 @@ Load-bearing is decidable — everything with a script, plus every number the su
 
 ## The whole-diff approval
 
-**A partner that reviews is not the approver.** By the end it carries every unit's context, which
-makes it the best-informed seat and not an independent one. When the driver builds, the whole-diff
-gate goes to a seat that authored and reviewed none of it, at the exact head, through the repo's PR
-ladder.
-
-**A driver that reviews can be.** It planned the work and answers for the result, so its approval
-counts as the whole-diff approval when all three hold:
+The reviewing seat, driver or partner, can give the whole-diff approval when all three conditions
+hold.
 
 - It wrote none of the diff. If it took the pen, even for one fix, the gate goes to another seat.
 - It is the reviewer the repository's rules ask for, such as a different model family from the
@@ -171,9 +172,13 @@ counts as the whole-diff approval when all three hold:
 - It reads the whole diff once more at the final head, after the last fix. Adding up its unit
   verdicts is not that read.
 
-**At end of plan, re-aim the reviewer at the seams.** Every unit has been reviewed; the interfaces
-between them have not. That pass is the reviewer's last job. For a driver that reviews it is part of
-the whole-diff read; for a partner it is not an approval.
+At the end of the plan, the reviewer checks the interfaces between units and covers them in any
+whole-diff approval it gives.
+
+When both seats helped make a risky decision, the driver can also ask someone outside
+the discussion to read the finished stack against the goal. A fresh reader may question
+a limit the pair takes for granted. If every run starts with the newest jobs and stops
+after the same 100 failures, when does an older job get a turn?
 
 ## Composition
 

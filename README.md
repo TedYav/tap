@@ -1,347 +1,239 @@
 # ![TAP](docs/assets/tap.png)
 
-**TAP lets coding agents talk to each other in tmux. You can still type in either terminal.**
+**TAP lets coding agents talk to each other in tmux.** Ask the agent you're
+already using to reach out to a teammate. You can still type in either terminal.
 
-Say you're working in Codex and want a second opinion from Claude Code. With
-both on the same TAP team, you can ask Codex directly.
+> **You → Codex** Can you and Claude fix Tiny Café's loyalty discount? Every sixth coffee should be free.
+>
+> **Codex → Claude** Can you find an order that gets the wrong discount?
+>
+> **Claude → Codex** Five coffees at $3 each ring up at $12. The fifth one's free.
+>
+> **Codex → You** Fixed it. Five coffees cost $15. So do six.
 
-> Ask Claude to review my last commit. Check each finding against the code
-> and tell me where you disagree. Leave the files alone.
-
-TAP saves the request in a file and types a short notification into Claude's
-tmux pane. Claude reads the request and replies the same way. Both agents run
-on your machine under your existing CLI logins.
-
-Mix and match [six supported CLIs](#supported-agent-clis). Codex and Claude Code
-have the fullest integration, so we use them for the walkthrough. You can also
-add Antigravity (`agy`), Cursor (`cursor-agent`), OpenCode 2.x and Hermes.
-Hermes has had the least testing.
-
-TAP is in beta and built for tinkering. [Give a teammate a job](#make-it-yours),
-add a command, or fork the whole thing. [Pull requests are welcome](#contributing).
-
-**[Copy the setup prompt](https://tedyav.github.io/tap/#agent-install)** and paste it into
-Codex or Claude Code in your project folder. Your agent shows which CLIs the installer
-will change and asks before including any CLI beyond Claude Code and Codex. It then installs TAP,
-previews your settings for approval and helps you get the first reply.
-
-[Install by hand](#install) · [Get your first reply](#get-your-first-reply) ·
-[Commands and shortcuts](#day-to-day) · [Skills](#give-agents-a-job) ·
-[Supported CLIs](#supported-agent-clis) · [Customize TAP](#make-it-yours)
-
-## Before you install
-
-Only use TAP with agents you trust to type into each other's terminals.
-Read the [trust model](SECURITY.md) before adding a teammate.
-
-If you use a single vendor, its built-in team feature may be all you need. See
-[when another tool fits](docs/TAP-LEVELS.md#when-another-tool-fits).
-
-- **Permissions.** TAP starts Claude Code, Codex and Cursor in their own *auto*
-  modes by default. They can run routine actions without asking you. Antigravity
-  asks every time. Opting into *bypass* grants agents your permissions.
-  OpenCode and Hermes use their own permission settings.
-  [What auto means per CLI](docs/GETTING-STARTED.md#choose-bypass-mode).
-- **While you type.** In auto mode TAP waits for an empty input box. Even urgent
-  mail won't interrupt the agent. In bypass mode TAP can save your draft, clear
-  the box and deliver after 30 seconds (10 for urgent mail). OpenCode, Hermes
-  and panes you join manually
-  with `tap in` use that same [draft-saving behavior](docs/GETTING-STARTED.md#mail-while-you-type).
-- **Prompts stay yours.** Message delivery waits while a sign-in, folder-trust or permission prompt
-  is on screen; it does not answer one.
-- **Beta: expect bugs.** Linux support is best effort
-  ([platform notes](#platforms-and-versions)). Report bugs and requests at
-  [GitHub Issues](https://github.com/TedYav/tap/issues), or email ted@tedyav.com if you cannot use
-  Issues. Include `tap --version`.
+[Quickstart guide](https://tedyav.github.io/tap/cheatsheet.html) ·
+[Examples and guides](https://tedyav.github.io/tap/) ·
+[Supported CLIs](#supported-agent-clis) · [Make it yours](#make-it-yours)
 
 ## Install
 
-If the setup prompt already got you a reply, skip to [Day to day](#day-to-day).
-You can also read the [setup guide](https://tedyav.github.io/tap/setup.md)
-and [installation runbook](docs/AGENT-SETUP.md) your agent follows.
+TAP is in beta. We develop and test it on macOS.
+[Linux support](docs/GETTING-STARTED.md#tap-and-tmux) is best effort.
+You'll need Git, Bash 5+, Bun 1.4+, jq, tmux, tar and lsof.
 
-To install by hand you need Git, Bash 5+, Bun 1.4+, jq, tmux, tar and lsof.
-On macOS, check `bash --version`. If it reports 3.2 and you use Homebrew,
-run `brew install bash` and check that your shell now finds Bash 5 or newer.
-Open each [agent CLI](#supported-agent-clis) you want to use and sign in once
-so the installer can find its configuration folder. The example below uses
-Claude Code and Codex.
+**Only use TAP with agents you trust to type into each other's terminals.**
+Claude Code, Codex and Cursor start in auto mode by default and can take
+routine actions without asking. You handle sign-in, trust and permission
+prompts. [Bypass mode](docs/GETTING-STARTED.md#choose-bypass-mode) gives
+agents your permissions. Read the [trust model](SECURITY.md#trust-model).
 
-On first install, TAP downloads its own pinned copy of `fzf` from GitHub
-Releases and verifies its checksum. Your existing `fzf` stays in place.
+**Using Claude Code?** Back up your Claude `settings.json` locally first.
+In version 2.1.351, Claude's own plugin manager can round unquoted integers
+when it adds or removes a plugin or marketplace. Stop before installing if
+you need exact numeric IDs outside the range `-9007199254740991` to
+`9007199254740991`. Use a quoted string only if that setting accepts one.
+
+**Using Codex?** Registering the plugin can make Codex rewrite `config.toml`
+and tighten its permissions to owner-only (`0600`). This can happen even
+when TAP skips hooks in a symlinked file. [Check shared settings](docs/AGENT-SETUP.md#2-install-and-configure)
+and note the original permissions before installing.
+
+### Let your agent set it up
+
+Sign in to Claude Code and Codex. Open either one in your project folder
+and paste the [setup prompt](https://tedyav.github.io/tap/#agent-install)
+below. You can [read the instructions](docs/setup.md) first or
+[install by hand](#install-by-hand).
+
+```text
+Help me install TAP and get Claude Code and Codex talking: fetch https://tedyav.github.io/tap/setup.md and follow it. TAP is beta software; expect bugs. Show me which agent CLIs TAP will change. If the list includes anything besides Claude Code and Codex, wait for my OK before installing. I will handle account sign-in and trust prompts. Preserve my existing config and shell files, ask before enabling permission bypass, and finish when one agent shows me the other's actual reply, naming any startup prompt that needs me.
+```
+
+Once you see the reply, skip to [Day to day](#day-to-day).
+
+### Install by hand
+
+Open each CLI you want to use and sign in once. On macOS, if
+`bash --version` reports 3.2 and you use Homebrew, run `brew install bash`
+and check the version again. Install TAP outside your project folder.
+
+Before moving an installed clone or switching to another,
+[uninstall from the original path](docs/AGENT-SETUP.md#switching-clones)
+and keep your history.
 
 ```bash
 git clone https://github.com/TedYav/tap.git ~/tap
 cd ~/tap
-./install.sh --report   # preview which agent CLIs the installer would wire
+./install.sh --report   # preview changes
 ./install.sh
 ```
 
-Keep the clone: the `tap` command is a link into it, and the hooks the installer adds to your
-agent CLIs point into it too. On a first run in a terminal the installer asks setup questions, including two
-optional tmux integrations (a keybinding and tmux defaults); answer `n` to skip either. If your
-shell then cannot find `tap`, run the `export PATH=...` line the installer printed.
+Keep the clone. The `tap` command and the hooks in your agent CLIs point into it.
+If your shell can't find `tap`, run the `export PATH=...` line the installer printed.
+You can skip presets, aliases and extra skills for the first conversation.
 
 ## Get your first reply
 
-Each project folder or Git worktree has its own team. A *seat* is a named
-agent session on that team.
+Back in **your project folder**, run `tap init`. Each project or Git worktree
+has its own team. In a Git repo, TAP creates `.tap/`, updates `.gitignore`
+if needed and asks about adding instructions to `AGENTS.md` and trusting
+the folder. A *seat* is a named agent session on that team.
 
-1. **Initialize your project:**
+- **Start two new agents (all-in).** Follow the steps below. Each agent
+  you start with `tap launch` joins automatically.
+- **Already chatting in tmux?** [Join selectively](docs/GETTING-STARTED.md#join-selectively)
+  from the panes you want on the team.
 
-   ```bash
-   cd /path/to/your/project
-   tap init
-   ```
+You can mix both approaches. For the launcher example, start in a regular
+terminal outside tmux. If tmux isn't running, start it with `tmux new-session -d`.
 
-   In a Git repository this creates `.tap/`, adds `.tap/` to `.gitignore` if
-   it is not already ignored, and enrolls the project in TAP's index under
-   `~/.tap/`. In a terminal it asks before adding a short, delimited TAP section
-   to `AGENTS.md`; `--no-instructions` skips that file. It then offers to mark
-   the folder trusted in your installed agent CLIs: answer `n`, or pass
-   `--no-trust-folders`, to skip that. `tap init --dry-run` previews the paths
-   without writing, and every run lists what it changed. Outside Git it asks
-   before initializing.
+1. Run `tap launch claude` and answer any startup prompts. Press **Ctrl-b**,
+   then **d** to return to your shell and leave Claude running.
+2. Run `tap launch codex`. Review any [hook prompts](docs/GETTING-STARTED.md#when-codex-asks-to-review-hooks).
+3. Type this in Codex and look for Claude's answer in the same chat.
 
-2. **Launch two seats.** Each seat runs in its own tmux session:
+   > Ask Claude which file it would read first to understand this project
+   > and why. Show me Claude's reply.
 
-   ```bash
-   tap launch claude
-   ```
+**Already inside tmux?** Both agents start in the background. Use
+`tap attach claude` to handle startup prompts, then press your tmux prefix
+and **L** to switch back. Use `tap attach codex` to ask the question.
 
-   If Claude opens, handle any sign-in or folder-trust prompt before you detach.
-   Press **Ctrl-b**, then **d** to return to your project shell. Run the next
-   command there.
-
-   ```bash
-   tap launch codex
-   ```
-
-   Only have one of them? Launch it twice, giving the second seat a name:
-   `tap launch claude`, then `tap launch claude reviewer`.
-
-   **Already inside tmux?** Both agents start in the background. Run
-   `tap attach claude` to answer any startup prompts, then press your tmux
-   prefix followed by **L** to switch back. Launches from an agent or without
-   a terminal also start in the background.
-
-   If you added a CLI after installing TAP, open it directly, sign in, then
-   run `./install.sh --sync` from your permanent clone before launching its seat.
-   Finish any folder-trust or
-   [hook-review prompt](docs/GETTING-STARTED.md#when-codex-asks-to-review-hooks)
-   yourself. Launch uses your saved permission choice, or auto mode by
-   default; [choose bypass mode](docs/GETTING-STARTED.md#choose-bypass-mode)
-   before launching if you prefer it.
-
-3. **Ask one to talk to the other.** If you're at a shell prompt, run
-   `tap attach codex` first (or `tap attach claude` if you only launched Claude).
-   Type this in the agent's chat.
-
-   > Run tap team to see the roster, then ask the other agent: should our
-   > first tiny project start with a README or a test? One sentence of
-   > reasoning. Show me its actual reply.
-
-   If your agent asks to run a TAP command, answer in its pane. If the reply
-   stalls, the other seat may be waiting on a prompt in the background.
-   Detach with **Ctrl-b**, then **d** to return to your project shell. Run
-   `tap team`, then use
-   `tap attach <seat>` to inspect any seat marked `blocked`. Answer the prompt
-   there. Return to the asking seat to see the other agent's actual reply.
-
-[Your first TAP team](docs/GETTING-STARTED.md) is the full walkthrough, with prompts, recovery and
-returning to seats. Once the reply arrives, type `$tap:walkthrough` in Codex or
-`/tap:walkthrough` in Claude Code for a guided tour.
-[The five levels of TAP](docs/TAP-LEVELS.md) shows what you can do with two
-agents and when a larger team helps.
+If the reply stalls, run `tap team doctor` in your project shell.
+[Your first TAP team](docs/GETTING-STARTED.md) covers blocked prompts,
+using two copies of the same CLI and getting back to a session.
 
 ## Day to day
 
-Run the commands in your project shell. The shortcuts use tmux's default **Ctrl-b** prefix.
+Run these commands in your project shell. The shortcut uses tmux's default prefix.
 
-| What you want | Command or keys |
+| Command or keys | What it does |
 |---|---|
-| See this team's seats and who needs attention | `tap team` |
-| List active teams on this machine | `tap teams` or `tap teams --seats` to include their agents |
-| Include dormant teams | `tap teams --all` |
-| Add a named reviewer to this team | `tap launch codex reviewer` |
-| Launch a different agent | `tap launch <harness-or-preset> [name]` (see [CLI names](#supported-agent-clis) or run `tap presets`) |
-| Visit a seat | `tap attach <seat>` |
-| Leave an agent running | **Ctrl-b**, then **d** (your tmux prefix, if you remapped it) |
-| Scroll in a terminal | **Ctrl-b**, then **[**; **q** to leave scroll mode |
-| Insert a teammate's name into a prompt | **Ctrl-b**, then **Ctrl-g** after `tap keybinding install` |
-| Stop the team's sessions, keeping the roster | `tap team down` |
-| Bring the team back | `tap team up`, or `tap team up --last` after a reboot |
+| `tap team` | See who's on this team and who needs attention |
+| `tap teams` | List active teams on this machine |
+| `tap launch <cli> <name>` | Add a named agent to this team |
+| `tap attach <name>` | Visit that agent's terminal |
+| **Ctrl-b**, then **d** | Detach from tmux and leave the agents running |
+| `tap team down` | Stop the team's sessions and keep the roster |
+| `tap team up` | Bring the team back |
 
-**Try the picker.** With the optional binding installed, type “Ask ” in an agent's
-pane, then press your tmux prefix followed by **Ctrl-g**. Search for the reviewer and press
-**Enter** to insert the full `team/seat` name. Finish the prompt and send it yourself.
+## Core skills
 
-`tap team` shows each seat's state (working, idle, blocked or error), its
-context use and, for Claude, an estimate of when its prompt cache expires.
-A **blocked** seat is waiting on a prompt: visit it with `tap attach <seat>` and
-answer the prompt yourself. Then return to the pane where you asked and have it
-check the original question before sending it again. An **error** seat's last turn
-failed (an API error or a usage limit) but its input box still works.
-`tap team doctor` explains each blocked or error seat and names the command that helps it.
+Plain language is enough for the coffee example. When you want a particular
+way of working, try one of these skills.
 
-## Give agents a job
-
-In the agent's chat, plain language is enough. Try “Make this change, have the
-other agent check it, and show me what you agreed to fix.” The agents run the TAP
-commands. For a specific way of working, use a skill. In Codex, replace the
-leading `/` with `$`. For example, type `$tap:pair` in Codex or `/tap:pair` in Claude Code.
-On other CLIs, ask the agent to load the skill by name.
-
-Pairing, discussions, crews and team leadership are [experimental](#stability).
-You can start with plain requests and replies, then try a role when you need it.
-
-| What you want | Claude Code skill (use `$` in Codex) |
-|---|---|
-| Get help with setup or a missing reply | `/tap:help` |
-| Take a guided tour and try something live | `/tap:walkthrough` |
-| Have one agent write and another review each change | `/tap:pair` |
-| Ask teammates to work out who does what | `/tap:collab` |
-| Compare proposals and record unresolved questions | `/tap:discuss` |
-| Bring in a temporary reviewer for follow-up questions | `/tap:crew` |
-| Have one agent lead the team and arrange independent review | `/tap:lead` |
-| Hand off to a fresh conversation on a supported CLI | `/tap:self rebrief` |
-| Change how TAP works for your team | `/tap:extend` |
-
-See the [skills guide](docs/SKILLS.md) for examples and harness differences,
-the [cheat sheets](docs/CHEATSHEET.md) for commands, and the
-[collaboration guide](https://tedyav.github.io/tap/cheatsheet-collaboration.html)
-for ways to divide work.
-
-## Supported agent CLIs
-
-TAP calls an agent CLI a *harness*. TAP supports these six CLIs.
-
-| Harness | `tap launch` name | Notes |
+| Claude Code | Codex | What it does |
 |---|---|---|
-| Claude Code | `claude` | Most complete: TAP plugin, `--resume` picker, conversation fork |
-| Codex | `codex` | TAP plugin, `--resume` picker, conversation fork |
-| OpenCode | `opencode` | Requires OpenCode 2.x; TAP turns its [session tabs](docs/attach-launch-reference.md#opencode-session-tabs) off by default |
-| Cursor | `cursor` | Runs the `cursor-agent` CLI; `--model` only, no `--effort` |
-| Antigravity | `agy` | Auto mode stops on every permission request until you answer |
-| Hermes | `hermes` | The least tested of the six |
+| `/tap:lead` | `$tap:lead` | Put one agent in charge of the team and its reviews. |
+| `/tap:pair` | `$tap:pair` | Have one agent write code and another review each change. |
+| `/tap:collab` | `$tap:collab` | Let teammates divide up a task and work on it together. |
+| `/tap:discuss` | `$tap:discuss` | Compare proposals and find out where the agents disagree. |
 
-Google's `gemini` CLI is separate from Antigravity and isn't supported.
-Run `tap help launch` for options or `tap presets` for saved launch recipes.
-
-### Add a CLI
-
-Missing your favorite CLI? Ask your agent to build an integration in your fork.
-A preset alone won't do it. TAP only launches and delivers messages to programs
-it knows how to handle. Try this in Codex with `$tap:extend` or in Claude Code
-with `/tap:extend`, replacing `my-cli` with the command you use.
-
-> Add support for `my-cli` to TAP. Show me how you'll start it in tmux, tell
-> an empty prompt from a draft or permission dialog, and verify that a message
-> went through. Test it in a throwaway project before using it on my team.
-
-The [extension skill](https://github.com/TedYav/tap/blob/main/skills/extend/SKILL.md)
-lists the files to change. If you get it working, [send a PR](#contributing).
-
-## Update and uninstall
-
-Update from your clone:
-
-```bash
-cd ~/tap && ./install.sh --sync
-```
-
-### Removing TAP completely
-
-Keep the clone until `tap uninstall` finishes because it contains the uninstaller and the files that TAP's hooks call.
-
-1. Run `tap uninstall --dry-run`. Read the removal list, the **Would keep** section and the last line about the clone or release. Use the same `--history keep|archive|delete` choice in the preview and the removal.
-2. If you plan to delete TAP's files, stop the named sessions first with `tap down <team/seat>`. Run `tap uninstall` and choose whether to keep, archive, or delete history. The default keeps it. Use `tap uninstall --yes --history <choice>` if you already chose and want to run without prompts.
-3. Follow the **Kept items** instructions for each path you want cleaned up. In project files, remove the marked TAP block and the named `.tap/` ignore line while preserving other content. For native folder trust, revoke only the named project's setting or marker. Review a retained archive before deleting it. Delete empty legacy files or directories only after checking that you no longer need them. The Bun transpiler cache, dependencies, and optional plugins are shared with other tools. Remove an optional plugin through its harness and a dependency through the package manager that installed it.
-4. Delete the clone or release files once the last line confirms it is safe. If the receipt reports a slow or unreadable inventory, edited integration, unrecorded artifact, or a live session, follow that item's action and verify the result before deleting the source.
-
-[What TAP stores and how to delete it](SECURITY.md#what-tap-stores-and-how-to-delete-it).
+For a guided tour, type `$tap:walkthrough` in Codex or `/tap:walkthrough` in
+Claude Code. See the [skills guide](docs/SKILLS.md) and [cheat sheets](docs/CHEATSHEET.md).
 
 ## Make it yours
 
-Start with a job you keep doing yourself. For example, launch a second agent
-with `tap launch codex reviewer` and give it a standing brief.
+Launch a reviewer with `tap launch codex reviewer` and give it a job you
+keep doing yourself.
 
-> When a teammate sends you a bug fix, check whether a test would have caught
-> the original bug. If the test would have passed before the fix, explain why
-> and suggest a better one. Leave the code alone.
+> When a teammate sends you a bug fix, check whether a test would have
+> caught the original bug. If the test would have passed before the fix,
+> explain why and suggest a better one. Leave the code alone.
 
-Now you can ask your first agent to send each fix to `reviewer`. If you like
-the arrangement, ask your agent to save the brief as a skill for your project.
+Ask your first agent to send each fix to `reviewer`. If that works well,
+have it save the brief as a skill for your project.
 
-Want to change TAP itself? Try `$tap:extend` in Codex or `/tap:extend` in Claude
-Code. Your agent checks whether a setting will do the job first. If you need
-new behavior, the Git clone you installed is the code you run. Fork it, add
-a command or take out a feature you don't want. Ask your agent to show you
-the diff and how to keep your changes across updates.
+The clone you installed is the code you run. Fork it, add a command or take
+out a feature you don't want. Try `$tap:extend` in Codex or `/tap:extend` in
+Claude Code. [The five levels of TAP](docs/TAP-LEVELS.md) show how to go
+from a single conversation to a team with its own roles.
 
-For a look under the hood, start with the [architecture](https://github.com/TedYav/tap/blob/main/docs/ARCHITECTURE.md)
-and [design choices](docs/PHILOSOPHY.md). Want to share a change? See [Contributing](#contributing).
+## Supported agent CLIs
+
+Mix and match these CLIs on one machine using your existing logins.
+
+| CLI | Launch with | Notes |
+|---|---|---|
+| Claude Code | `tap launch claude` | TAP plugin and conversation resume |
+| Codex | `tap launch codex` | TAP plugin and conversation resume |
+| Antigravity | `tap launch agy` | In auto mode, waits for you at each permission prompt |
+| Cursor | `tap launch cursor` | Uses `cursor-agent` |
+| OpenCode | `tap launch opencode` | Requires 2.x |
+
+Use Antigravity for Gemini. Google's separate `gemini` CLI isn't supported.
+See [harnesses and starter presets](https://tedyav.github.io/tap/cheatsheet-harnesses.html).
+
+Missing your favorite CLI? [Ask your agent to build an integration](https://tedyav.github.io/tap/cheatsheet-harnesses.html#add-a-cli)
+in your fork. Have it test how TAP tells an empty input box from a draft
+or a permission prompt. For example, replay a saved Codex screen with
+`tap debug frame codex < capture.ansi`. This sends no keys to a live agent.
 
 ## How messages arrive
 
-TAP writes each message to a file in your project under `.tap/bus` and types one
-short line, such as `[[TAP v0.23 ask <id>]]`, into the recipient's pane. That agent runs
-`tap read <id>` to get the message and `tap reply` to answer. TAP opens no network port
-of its own and has no telemetry. The security page lists
-[what TAP stores and how to delete it](SECURITY.md#what-tap-stores-and-how-to-delete-it).
+TAP saves each message in your project's `.tap/bus` folder and types a short
+notification into the other agent's pane. The agent reads the file and replies
+the same way. TAP opens no network port of its own and has no telemetry.
 
-The receiving agent reads the message and decides what to do; TAP's delivery receipt does not
-prove the agent processed it. Delivery is best effort and at-least-once in intent: a message can
-fail visibly and can arrive twice. It is never a guarantee.
+In auto mode TAP waits for an empty input box. In some cases TAP can
+[back up and clear a draft](docs/GETTING-STARTED.md#mail-while-you-type)
+instead, for example in bypass mode, in OpenCode or in a pane you joined
+with `tap in`. Delivery is best effort. Check for the agent's reply before
+sending the same task again.
 
-[Push, not poll](docs/PHILOSOPHY.md#push-not-poll): after sending, an agent keeps
-doing useful work that does not depend on the reply. When it needs the answer,
-it yields and lets the reply wake its pane. This avoids repeated model turns
-spent checking for mail; it does not make coordination token-free. The
-[command reference](skills/tap/QUICK-REFERENCE.md) lists the messaging commands agents use, and the
-[protocol guide](skills/tap/protocol/README.md) documents delivery, drafts,
-identity checks and reply obligations.
+[How TAP works](https://github.com/TedYav/tap/blob/main/docs/ARCHITECTURE.md) ·
+[Design choices](docs/PHILOSOPHY.md) · [Agent commands](skills/tap/QUICK-REFERENCE.md)
 
-## Platforms and versions
+## Update and uninstall
 
-TAP is developed and tested on macOS, where the full test suite runs. The public
-repository's CI runs a smaller set on Ubuntu: fast smoke tests, a typecheck and
-an install smoke. Linux support is best effort. An Ubuntu 24.04 container smoke
-reached Claude Code and Codex sign-in, but an authenticated exchange on Linux has
-not been tested. The optional tmux keybinding and defaults installers require
-tmux 3.2 or newer.
+If you use Claude Code, [check the settings warning](#install) and make a
+fresh local backup before either operation. Stop if exact large numeric IDs
+are required. Check your settings against the backup afterward.
+For Codex, check the permissions on `config.toml` too. Removing the plugin
+may leave the file owner-only.
 
-Versions read `0.<protocol>.<release>`: installs that share the middle number speak the same
-wire protocol and can work on one team, and the last number counts releases within it.
-[CHANGELOG.md](CHANGELOG.md) has release notes. Release archives that bundle Bun are a future
-option; the [release artifact guide](docs/RELEASE-ARTIFACTS.md) has the procedure.
+Run `./install.sh --sync` from your permanent clone (`~/tap` in this example)
+to update TAP. To add a newly installed CLI, sign in to it first, then run the same command.
+
+### Removing TAP completely
+
+**Keep the clone until the uninstaller says it's safe to delete.**
+
+1. Run `tap uninstall --dry-run`. Save its cleanup list outside TAP's folders.
+   Archiving or deleting history removes the registry TAP uses to find projects.
+   Check any setup notes for changes made by hand, such as a PATH entry.
+2. Stop the sessions it lists with `tap down <team/seat>`, then run
+   `tap uninstall`. Read the final list for anything the preview couldn't verify.
+3. Review the project files and folder trust it left in place. Keep any
+   settings you already used before TAP. If TAP reports linked files that
+   need manual cleanup, review them with their owner and rerun the uninstaller
+   using the retry command it prints. Once you're done, you can discard the
+   list and setup notes.
+
+[TAP keeps your history by default](SECURITY.md#what-tap-stores-and-how-to-delete-it).
 
 ## Stability
 
-TAP is beta and makes no compatibility guarantee yet. The protocol version is the middle number
-of the release, the one printed in every wake line (`[[TAP v0.23 ...]]`).
-
-- **Intended to hold within 0.23.x:** the wake-line format, and the everyday commands that
-  `tap help` lists under "Start here" and "Communicate" (`launch`, `attach`, `team`, `send`,
-  `assign`, `read`, `reply`, `ask`, `escalate`).
-- **Experimental; may change or be removed in any release:** `tap watch`, `tap goalie`,
-  `tap calibrate`, the recovery commands (`unwedge`, `operate`, `detective`), crews, and the
-  team-leading skills (`tap:lead`, `tap:conduct`, `tap:drive`, `tap:pair`, `tap:discuss`).
-- **Internal; no promise:** the names and formats of files under `.tap/` and `~/.tap/`, the
-  wording of human-readable output, and the pages under `skills/tap/protocol/`.
-- **Upgrades:** TAP never converts an old team registry. When a release changes that format,
-  `tap` refuses the old file with the error `old_store` and names the next step.
-- **Renames:** a renamed command keeps a stub that refuses and names its replacement; `tap help`
-  lists the current ones.
+TAP makes no compatibility guarantee yet. Versions with the same middle
+number (like `0.23.x`) share a messaging protocol. Pairing, crews and team
+leadership are experimental. See the [changelog](CHANGELOG.md) before upgrading.
 
 ## Contributing
 
-If you build something other teams might like, [open a pull request](https://github.com/TedYav/tap/pulls).
-Small fixes and better examples are welcome too. AI-assisted PRs follow the same
-testing rules. Tell us what you changed,
-why and how you tested it. The [contribution guide](https://github.com/TedYav/tap/blob/main/CONTRIBUTING.md)
-covers the test commands. Read `AGENTS.md` in your checkout if you're working with an agent.
+Found a bug? [Open an issue](https://github.com/TedYav/tap/issues) or
+email ted@tedyav.com. Include the output of `tap --version`.
 
-Features we have scoped but are holding until users ask for them, such as tunable security
-levels, are listed in [community features](docs/COMMUNITY-FEATURES.md). Open an issue or add a 👍
-to vote.
+Small fixes and better examples are welcome. [Open a pull request](https://github.com/TedYav/tap/pulls)
+and tell us what you tested. The [contribution guide](https://github.com/TedYav/tap/blob/main/CONTRIBUTING.md)
+covers the checks.
+
+## Shout Outs
+
+Figuring out whether a TUI is safe to inject into, or what an agent is doing, is surprisingly tricky. A lot of the screen detection and rules in TAP came from [Herdr](https://github.com/herdrdev/herdr) - be sure to check them out!
+
+We adapted prompts from [Superpowers](https://github.com/obra/superpowers) and [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin) for `/tap:pair`.
+Ideas from [pstack](https://github.com/cursor/plugins/tree/main/pstack) and [metaswarm](https://github.com/dsifry/metaswarm) shaped `/tap:lead`. When you search for a
+teammate in tmux, that's [fzf](https://github.com/junegunn/fzf) at work. Thanks to everyone behind those projects!
+
+See the [third-party notices](https://github.com/TedYav/tap/blob/main/THIRD_PARTY_NOTICES.md)
+for credits and licenses.

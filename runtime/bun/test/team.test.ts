@@ -228,6 +228,30 @@ function writeCatalog(f: ReturnType<typeof fixture>, body: string): void {
 }
 
 describe("native team roster", () => {
+  test("agy reports the picker separately from work without exposing the draft", () => {
+    const f = fixture();
+    seedPostFlip(f, { live: { status: "active", delivery: "pane", pane: "live-session:0.0", pane_id: "%7",
+      session: "live-session", server_epoch: "srv:1:1", harness: "agy" } });
+    f.env.STATE_FRAME = join(f.dir, "frame");
+    replaceTmux(f, String.raw`
+while [ "$1" = -L ] || [ "$1" = -S ]; do shift 2; done
+case "$1" in
+  list-sessions) printf 'live-session\t1:1\t1\n' ;;
+  list-panes) printf 'live-session\tlive-session:0.0\t%%7\tagy\t123\t1:1\t0\n' ;;
+  capture-pane) cat "$STATE_FRAME" ;;
+  display-message) printf '1:1\n' ;;
+  *) exit 1 ;;
+esac`);
+    const picker = readFileSync(join(import.meta.dir, "fixtures/agent-state/agy/slash-picker.txt"), "utf8");
+    for (const [prefix, state, reason] of [["", "idle", "slash_picker"], ["⡿  Working...\n", "working", "generating_working"]]) {
+      writeFileSync(f.env.STATE_FRAME, prefix + picker);
+      const result = run(["team", "--json"], f.worktree, f.env);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).agents[0]).toMatchObject({ agent_state: state, agent_state_reason: reason });
+      expect(result.stdout).not.toContain("/demo-");
+    }
+  });
+
   test("legacy roster projections classify live, gone, stale, and poll rows", () => {
     const f = fixture();
     const registry = seedPostFlip(f, {
@@ -3169,6 +3193,25 @@ esac`);
       json: (...extra: string[]) => { const r = run(["team", "--json", ...extra], f.worktree, f.env); expect(r.status, r.stderr).toBe(0); return JSON.parse(r.stdout); } };
   }
 
+  for (const [folder, flag] of [["payloads", "--context"], ["spool", "--stalled"]] as const) {
+    test(`a writerless pipe in ${folder} leaves inbound mail unknown for team ${flag}`, () => {
+      const { f, bus } = stalledFixture();
+      mkdirSync(join(bus, folder), { recursive: true });
+      expect(Bun.spawnSync(["mkfifo", join(bus, folder, "ask.md")]).exitCode).toBe(0);
+      // Keep a blocking open in a child the runner can kill and reap.
+      const child = Bun.spawnSync([shippedEntry, "team", flag, "--json"], {
+        cwd: f.worktree, env: f.env, timeout: 4000, killSignal: "SIGKILL",
+      });
+      expect(child.exitCode, child.signalCode ?? child.stderr.toString()).toBe(0);
+      const doc = JSON.parse(child.stdout.toString());
+      if (flag === "--context") expect(doc.agents[0].pending_inbound_ask).toBeNull();
+      else {
+        expect(doc.agents).toEqual([]);
+        expect(doc.unjudged).toEqual([{ handle: "live", reason: "inbound_unknown" }]);
+      }
+    }, 10_000);
+  }
+
   test("an idle seat past N that owes an ask is listed with its dated age; the JSON shape is additive", () => {
     const s = stalledFixture();
     s.send("ask-1", "kind: order\nreply: expected\n");
@@ -3665,7 +3708,7 @@ esac`);
   expect(unknown.stdout).not.toMatch(/2k ●/);
 },60_000);
 
-test("doctor seat-state matches roster reasons and remains read-only even with --fix", () => {
+test.each(["codex", "claude"])("doctor seat-state matches %s roster reasons and remains read-only even with --fix", harness => {
   const f = fixture();
   const frame = join(f.dir, "doctor-frame"), trace = join(f.dir, "doctor-trace");
   f.env.STATE_FRAME = frame; f.env.TMUX_TRACE = trace;
@@ -3674,18 +3717,20 @@ while [ "$1" = -L ] || [ "$1" = -S ]; do shift 2; done
 printf '%s\n' "$*" >> "$TMUX_TRACE"
 case "$1" in
  list-sessions) printf 'live-session\t1:1\t1\n' ;;
- list-panes) printf 'live-session\tlive-session:0.0\t%%7\tcodex\t123\t1:1\t0\n' ;;
+ list-panes) printf 'live-session\tlive-session:0.0\t%%7\t${harness}\t123\t1:1\t0\n' ;;
  capture-pane) cat "$STATE_FRAME" ;;
  display-message) case "$*" in *pane_title*) printf 'Demo\n' ;; *) printf '1:1\n' ;; esac ;;
  *) exit 1 ;;
 esac`);
   const registry = seedPostFlip(f, { live: { status: "active", delivery: "pane", pane: "live-session:0.0", pane_id: "%7",
-    session: "live-session", server_epoch: "srv:1:1", harness: "codex" },
+    session: "live-session", server_epoch: "srv:1:1", harness },
     daemon: { status: "active", delivery: "poll", harness: "daemon" },
     stopped: { status: "suspended", delivery: "pane", harness: "codex", pane: "old:0.0", session: "old" },
   });
   const before = readFileSync(registry, "utf8");
-  for (const [file, state, next] of [
+  for (const [file, state, next] of harness === "claude" ? [
+    ["errors/claude-context-limit.ansi", "error", "tap compact live"],
+  ] : [
     ["errors/codex-usage-limit.ansi", "error", "tap nudge roster/live"],
     ["codex/blocked-real.txt", "blocked", "tap attach roster/live"],
     ["codex/fresh-warning-fast.ansi", "idle", ""],

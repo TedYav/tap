@@ -1,5 +1,5 @@
 import { codexMainPane, CODEX_SIDEBAR_HOLD } from "./codex-sidebar";
-import { opencodeShellMode, OPENCODE_SHELL_MODE_REASON } from "./opencode-composer";
+import { opencodeSearchPanel, OPENCODE_SEARCH_REASON, opencodeShellMode, OPENCODE_SHELL_MODE_REASON } from "./opencode-composer";
 import { approvalPrompt, codexHookTrust, CODEX_HOOK_TRUST_REASON } from "./agent-state";
 import { textHasPasteCollapse } from "./pane/geometry";
 import { opencodeTerminalOverprint } from "./opencode-composer";
@@ -25,14 +25,16 @@ export type InputObservation =
   | { state: "rate_limited"; reason: string }
   | { state: "gone" };
 
+type ClaudeComposer = { columns: number; rows: number };
+
 export type PaneBand =
-  | { state: "ready" }
+  | { state: "ready"; claudeComposer?: ClaudeComposer }
   | { state: "busy"; text: string; queued?: boolean;
       /** Claude only: the visible composer rows as typed and the box width, for draft capture and restore proofs. */
       rows?: string[]; columns?: number;
       /** A full Claude viewport may hide earlier rows; exact control words need the whole composer. */
       mayBeTruncated?: true;
-      /** Claude only: the box sits at its height cap with every visible row blank; the draft lies above the viewport. */
+      /** Claude only: marked hidden rows or a blank viewport at its height cap. Never clear. */
       scrolled?: true }
   | { state: "unobservable"; reason: string; cause?: "pane_dead" | "overprint" | "shell-mode" | "feedback-draft" }
   | { state: "rate_limited"; reason: string }
@@ -43,7 +45,7 @@ export type PaneKind = "ready" | "draft" | "no-band" | "copy-mode" | "gone" | "r
 
 export type ClassifiedPane =
   | { kind: "queued"; text: string }
-  | { kind: "ready" }
+  | { kind: "ready"; claudeComposer?: ClaudeComposer }
   | { kind: "draft"; text: string; rows?: string[]; columns?: number; scrolled?: true; mayBeTruncated?: true }
   | { kind: "no-band"; reason: string; cause?: "pane_dead" | "overprint" | "shell-mode" | "feedback-draft" }
   | { kind: "copy-mode" }
@@ -97,6 +99,51 @@ function isClaudeBoxFence(line: string): boolean {
 function isClaudeCollapsedFence(line: string): boolean {
   // A long seat title leaves zero rule cells between the count and title.
   return /^─{2,} ↑ [1-9][0-9]* more (?:─+|─* [^─\r\n]+ ─)[ \t]*$/.test(plain(line));
+}
+
+/**
+ * Claude 2.1.347 marks hidden rows on either border. Read from the bottom:
+ * an older example above a new composer is transcript, and an indented rule
+ * or chevron inside this viewport is draft text. This is a privacy boundary
+ * even when an overlay prevents any key. No pane height or recapture needed.
+ */
+export function claudeScrolledViewport(capture: string) {
+  if (!capture.includes("↑") && !capture.includes("↓")) return null;
+  const lines = capture.split("\n");
+  for (let bot = lines.length - 1; bot >= 0; bot--) {
+    const bottom = plain(lines[bot]!).trimEnd();
+    const below = /^─{2,} ↓ [1-9]\d* more ─+$/.test(bottom);
+    if (!below && !/^─{10,}$/.test(bottom)) {
+      // The last fence can be the top of a clipped composer. The marker
+      // alone proves hidden input, even when no body row fits. It can
+      // never prove the end of a /compact payload.
+      if (isClaudeCollapsedFence(bottom)) {
+        const rows = lines.slice(bot + 1).map(line => plain(line).replace(/^  /, "").trimEnd());
+        return { start: bot + 1, bot: lines.length, columns: Bun.stringWidth(bottom), rows, suffix: false };
+      }
+      if (bottom.startsWith("──")) return null;
+      continue;
+    }
+    let fence = bot - 1;
+    while (fence >= 0 && !plain(lines[fence]!).startsWith("──")) fence--;
+    if (fence < 0 || fence + 1 === bot) return null;
+    const border = plain(lines[fence]!).trimEnd();
+    const above = isClaudeCollapsedFence(border);
+    if (!above && !(below && /^─{2,}(?: [^─\r\n]+ ─)?$/.test(border))) return null;
+    const columns = Bun.stringWidth(bottom);
+    if (Bun.stringWidth(border) !== columns || hasNewerClaudePrompt(lines, bot)) return null;
+    const start = fence + 1;
+    const body = lines.slice(start, bot).map(plain);
+    if (!above && !/^[›❯](?:\s|$)/.test(body[0]!)) return null;
+    const continuation = above ? body : body.slice(1);
+    if (continuation.some(line => line.trim() && !line.startsWith("  "))) return null;
+    const rows = body.map(line => line.slice(2).replace(/[ \t\u00a0]+$/, ""));
+    // Only the original nonblank, fully indented suffix is eligible for
+    // /compact's per-chunk proof. A middle window never shows the end.
+    const suffix = !below && body.every(line => line.startsWith("  ")) && body.some(line => line.trim());
+    return { start, bot, columns, rows, suffix };
+  }
+  return null;
 }
 
 /**
@@ -154,6 +201,13 @@ export function claudeFeedbackCard(capture: string): ClaudeFeedbackCard | null {
   while (prompt < lines.length && (!lines[prompt] || /^─{10,}/.test(lines[prompt]!))) prompt++;
   const card = rows.slice(top, bottom + 1).join("\n");
   if (prompt === lines.length) return { composer: textHint ? "text" : "hidden", card };
+  // The card hides a clipped viewport even if its hint claims empty input.
+  // With both rules visible, leave the marked draft to the normal readers,
+  // including the typed /compact suffix proof.
+  const viewport = claudeScrolledViewport(capture);
+  if (viewport && (viewport.start === prompt || viewport.start === prompt + 1)) {
+    return { composer: viewport.bot < rows.length ? "visible" : "text", card };
+  }
   if (!/^[›❯](?:\s|$)/.test(lines[prompt]!)) return null;
   if (claudeGeometryRange(capture)?.start === prompt) return { composer: "visible", card };
   // Only the composer's first rows are in view: any typed byte there is text.
@@ -215,7 +269,7 @@ export function claudeComposerCap(paneHeight: number): number {
  * verdict is unchanged. A whitespace-only draft
  * that happens to fill the cap also reads as held input. That is the safe side:
  * a held delivery is recoverable, typing over a human's hidden draft is not.
- * Revisit if Claude starts drawing a scroll indicator or the measured cap drifts.
+ * Explicit scroll indicators are handled separately by claudeScrolledViewport.
  */
 export function claudeScrolledBlank(capture: string, paneHeight?: number): boolean {
   if (!paneHeight || !Number.isInteger(paneHeight) || paneHeight < 1) return false;
@@ -232,7 +286,7 @@ export function claudeScrolledBlank(capture: string, paneHeight?: number): boole
  * neither the composer nor the backup keeps. Only the human can recover it.
  */
 export const CLAUDE_SCROLLED_DRAFT_REASON =
-  "Claude draft is scrolled above blank visible rows; it cannot be backed up, so it is never cleared -- submit or clear it in the pane";
+  "Claude draft has hidden rows and cannot be backed up in full -- submit or clear it in the pane";
 
 /**
  * Shared active-box geometry: the [top, bot) row span `claudeBox` reads, with
@@ -250,12 +304,29 @@ export function claudeActiveBoxRange(capture: string, allowCollapsed = false): {
 
 /** Geometry alone, also used to locate the composer below a feedback card without recursion. */
 function claudeGeometryRange(capture: string, allowCollapsed = false): { top: number; start: number; bot: number; collapsed?: true } | null {
+  const partial = claudeScrolledViewport(capture);
+  if (partial) return allowCollapsed && partial.suffix
+    ? { top: partial.start, start: partial.start, bot: partial.bot, collapsed: true } : null;
   const lines = capture.split("\n");
   let bot = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
     if (isClaudeBottomBorder(lines[i]!)) { bot = i; break; }
   }
-  if (bot < 0) return null;
+  if (bot < 0 || hasNewerClaudePrompt(lines, bot)) return null;
+  let top = 0;
+  for (let i = bot - 1; i >= 0; i--) {
+    if (isClaudeBoxFence(lines[i]!)) { top = i + 1; break; }
+  }
+  if (top > 0 && isClaudeCollapsedFence(lines[top - 1]!)) return null;
+  let start = -1;
+  for (let i = top; i < bot; i++) {
+    if (CLAUDE_PROMPT.test(plain(lines[i]!))) { start = i; break; }
+  }
+  if (start < 0) return null;
+  return { top, start, bot };
+}
+
+function hasNewerClaudePrompt(lines: string[], bot: number): boolean {
   // The idle background-agent tray has its own selection chevron below the
   // composer. Accept that row after either witness of a live tray: the agent
   // footer's count, or the tray's own structure — a "⏺ <name>" header row
@@ -275,7 +346,7 @@ function claudeGeometryRange(capture: string, allowCollapsed = false): { top: nu
   for (const line of lines.slice(bot + 1).map(plain)) {
     if (/⏵⏵.*← \d+ (?:agents?\b|agen…)/.test(line)) agentTray = true;
     if (CLAUDE_PROMPT.test(line)) {
-      if (!((agentTray || underTrayHeader) && selectedAgent.test(line))) return null;
+      if (!((agentTray || underTrayHeader) && selectedAgent.test(line))) return true;
       // The structural witness admits exactly one selected row — the tray's
       // single caret — and is consumed by it. A second detailed row below is
       // not witnessed by the header above the first: it reads as a newer
@@ -289,25 +360,7 @@ function claudeGeometryRange(capture: string, allowCollapsed = false): { top: nu
       underTrayHeader = trayHeader.test(line) || (underTrayHeader && unselectedAgent.test(line));
     }
   }
-  let top = 0;
-  for (let i = bot - 1; i >= 0; i--) {
-    if (isClaudeBoxFence(lines[i]!)) { top = i + 1; break; }
-  }
-  if (top > 0 && isClaudeCollapsedFence(lines[top - 1]!)) {
-    // Do not fall back to a transcript prompt above this fence, or treat a
-    // prompt-shaped word in the hidden-head draft as the start of its input.
-    if (!allowCollapsed || top === bot) return null;
-    const rows = lines.slice(top, bot).map(plain);
-    if (rows.some(row => !row.startsWith("  ")) || !rows.some(row => row.trim())) return null;
-    if (Bun.stringWidth(plain(lines[top - 1]!).trimEnd()) !== plain(lines[bot]!).trim().length) return null;
-    return { top, start: top, bot, collapsed: true };
-  }
-  let start = -1;
-  for (let i = top; i < bot; i++) {
-    if (CLAUDE_PROMPT.test(plain(lines[i]!))) { start = i; break; }
-  }
-  if (start < 0) return null;
-  return { top, start, bot };
+  return false;
 }
 
 /**
@@ -407,7 +460,7 @@ export function observeCopyMode(target: string): CopyModeObservation {
 
 export function toPaneBand(classified: ClassifiedPane): PaneBand {
   switch (classified.kind) {
-    case "ready": return { state: "ready" };
+    case "ready": return classified.claudeComposer ? { state: "ready", claudeComposer: classified.claudeComposer } : { state: "ready" };
     case "draft": return classified.rows
       ? { state: "busy", text: classified.text, rows: classified.rows, columns: classified.columns,
         ...(classified.scrolled ? { scrolled: true as const } : {}), ...(classified.mayBeTruncated ? { mayBeTruncated: true as const } : {}) }
@@ -446,26 +499,30 @@ export const CLAUDE_FEEDBACK_DRAFT_REASON = "Claude feedback-draft card hides th
 
 /**
  * `paneHeight` is the pane's real `#{pane_height}` when the caller read it with
- * this capture; only Claude's scrolled-draft witness uses it, and without it no
- * verdict changes.
+ * this capture. Claude uses it to recognize scrolled drafts and estimate the
+ * space for display hints in a ready composer.
  */
 export function classifyPane(capture: string, harness: string, copyMode: boolean, paneHeight?: number): ClassifiedPane {
   const classified = classifyFamily(capture, harness, copyMode, paneHeight);
   // Each family reader strips its own chrome; the blanking rule then decides once
   // for all of them, so a band of only whitespace reads ready on every harness.
-  // A scrolled Claude draft is the one exception: its text is above the viewport.
+  // A scrolled Claude draft can have text outside the viewport.
   return classified.kind === "draft" && !classified.scrolled && !hasInputText(classified.text) ? { kind: "ready" } : classified;
 }
 
 function classifyFamily(capture: string, harness: string, copyMode: boolean, paneHeight?: number): ClassifiedPane {
   if (copyMode) return { kind: "copy-mode" as const };
   if (familyOf(harness) === "opencode" && opencodeShellMode(capture)) return { kind: "no-band", reason: OPENCODE_SHELL_MODE_REASON, cause: "shell-mode" };
+  if (familyOf(harness) === "opencode" && opencodeSearchPanel(capture)) return { kind: "no-band", reason: OPENCODE_SEARCH_REASON };
   // agy's branch below reports its own overlay, which includes this rule.
   if (familyOf(harness) !== "agy" && approvalPrompt(harness, capture)) return { kind: "no-band", reason: codexHookTrust(harness, capture) ? CODEX_HOOK_TRUST_REASON : APPROVAL_PROMPT_REASON };
   if (familyOf(harness) === "claude") {
     // A card over a complete composer is not a hold; a composer it hides is (tap-89a57).
     const card = claudeFeedbackCard(capture);
     if (card && card.composer !== "visible") return { kind: "no-band", reason: CLAUDE_FEEDBACK_DRAFT_REASON, cause: "feedback-draft" };
+    const partial = claudeScrolledViewport(capture);
+    if (partial) return { kind: "draft", scrolled: true, text: partial.rows.join("\n"),
+      rows: partial.rows, columns: partial.columns };
     const box = claudeBox(capture);
     if (!box) return { kind: "no-band", reason: "no recognized Claude input box" };
     if (box.typed && !claudeDimChrome(capture, box.typed)) {
@@ -478,6 +535,10 @@ function classifyFamily(capture: string, harness: string, copyMode: boolean, pan
       // The rows are what is visible, nothing synthesized; delivery never clears this band.
       const drawn = claudeDraftRows(capture);
       if (drawn) return { kind: "draft", text: drawn.rows.join("\n"), ...drawn, scrolled: true };
+    }
+    // Use the narrower of Claude's two observed wrap widths (submit-frame.ts).
+    if (paneHeight && Number.isSafeInteger(paneHeight) && paneHeight > 0) {
+      return { kind: "ready", claudeComposer: { columns: box.columns - 4, rows: claudeComposerCap(paneHeight) } };
     }
     return { kind: "ready" };
   }

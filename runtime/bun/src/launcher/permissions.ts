@@ -91,9 +91,10 @@ export function codexAutoProfileArgv(env: NodeJS.ProcessEnv, name: string = code
     "-c", `default_permissions=${JSON.stringify(name)}`,
     "-c", `${p}.extends=":workspace"`,
     "-c", `${p}.network.enabled=true`,
-    // The proxy feature table is shared by every profile, so a name cannot isolate it: deny every domain here
-    // (a deny outranks an inherited allow) and pin its all-sockets escape hatch off.
-    "-c", 'features.network_proxy={enabled=true,domains={"**"="deny"},dangerously_allow_all_unix_sockets=false}',
+    // The proxy table is shared. An explicit deny wins over inherited allows.
+    // Codex 0.177.3 rejects "**" at startup. "?*" matches the first byte and
+    // the rest of every nonempty host, including IP literals.
+    "-c", 'features.network_proxy={enabled=true,domains={"?*"="deny"},dangerously_allow_all_unix_sockets=false}',
     // The random name is the defence against inherited profile keys; the escape hatch is also pinned off directly.
     "-c", `${p}.network.dangerously_allow_all_unix_sockets=false`,
     "-c", `${p}.network.unix_sockets={${JSON.stringify(socket)}="allow"}`,

@@ -8,7 +8,11 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { hasUnsettled, nextUnprobed, normField, normalizeVerdict, probedAppend, pyJsonTool, renderEvaluatorPrompt } from "../src/watch-evaluate";
+import { hasUnsettled, nextUnprobed, normField, normalizeVerdict, probedAppend, probeWorthy, pyJsonTool, renderEvaluatorPrompt } from "../src/watch-evaluate";
+
+test("a confirmed menu hold stays visible to the watcher", () => {
+  expect(probeWorthy("blocked-on-menu")).toBe(true);
+});
 import { removeScratchTree } from "./support/scratch";
 
 function py(program: string, argv: string[], stdin = ""): { out: string; err: string; status: number | null } {

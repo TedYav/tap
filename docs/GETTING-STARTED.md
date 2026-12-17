@@ -1,8 +1,12 @@
 # Your first TAP team
 
-Launch Claude and Codex with TAP, ask one to talk to the other,
-and see the actual answer. This walkthrough assumes both CLIs are installed and
-signed in. TAP supplies communication; the harnesses supply models and accounts.
+Get one agent to ask another a question and show you the answer. This example
+uses Claude Code and Codex, both installed and signed in. Two copies of one
+CLI also work.
+
+Install TAP and initialize the project first. Then [launch two new agents](#3-launch-both-harnesses)
+or [join chats already open in tmux](#join-selectively). You can mix the two.
+Running `tap launch` once doesn't change how you start other agents.
 
 ## 1. Install once
 
@@ -17,6 +21,11 @@ Your TAP clone holds the installed software; your project holds the agents'
 work. Keep the clone where it is.
 
 ## 2. Initialize your project
+
+Using Codex in auto mode? Run `tap init` and launch the agents at the Git
+root of a project you're comfortable sharing with them. From a subfolder,
+Codex may be unable to write a reply to the team's message folder at the
+root. A small practice repo works well for a first exchange.
 
 In a plain terminal, change to your existing project directory and run:
 
@@ -58,7 +67,34 @@ that run added. Remove only the block between `<!-- TAP:BEGIN -->` and
 `tap uninstall` removes recorded installation artifacts; it does not undo these
 project edits.
 
+### Join selectively
+
+After [initializing the project](#2-initialize-your-project), register each
+chat you want on the team from its own tmux pane. With aggressive delivery,
+TAP can [clear a draft in a pane you join by hand](#mail-while-you-type).
+
+| In this chat | Type this |
+|---|---|
+| Claude Code | `/tap:in` |
+| Codex | `$tap:in` |
+| A CLI with flat TAP skills | `/tap-in` |
+
+You can also ask each agent to run `tap in`. If the panes share a tmux
+session, give them distinct names, such as `tap in writer` and `tap in reviewer`.
+Older chats may need a restart to pick up new skills and hooks.
+
+If Codex's sandbox blocks tmux or TAP's files, [start Codex with TAP](#3-launch-both-harnesses)
+to get the access it needs. For OpenCode, use a 2.x session started with
+`opencode --standalone`.
+
+Run `tap team` in the project. Once you see both names, skip to
+[the first exchange](#4-ask-for-the-first-exchange). To leave later, ask that
+agent to run `tap out` after it finishes its outstanding work.
+
 ## 3. Launch both harnesses
+
+If no tmux server is running, start one from your terminal with
+`tmux new-session -d` or [configure startup](#tap-and-tmux).
 
 Run these from your project terminal, one at a time:
 
@@ -108,16 +144,15 @@ visit it and finish the prompt yourself.
 
 Type into either pane, in plain language:
 
-> Run tap team to see the roster, then ask the other agent: should our first
-> tiny project start with a README or a test? One sentence of reasoning.
-> Show me its actual reply.
+> Run tap team. Ask the other agent which file it would read first to
+> understand this project and why. Show me its actual reply.
 
-Done means the asking pane shows the other agent's actual answer text; a
-roster entry, accepted send, queued receipt or sentinel alone proves nothing.
+Look for the other agent's answer in the pane where you asked. A message
+can still arrive after TAP reports delivery as unconfirmed. Before resending,
+ask your agent to check the receipt with `tap show <id>`.
 
-If a seat parks on a prompt, detach (**Ctrl-b**, then **d**), visit it with
-`tap attach <seat>` — the seat names are the roster's — finish the prompt, and
-return. If no answer arrives, inspect the receiving seat before resending.
+If the other agent is waiting for you, detach (**Ctrl-b**, then **d**) and
+visit it with `tap attach <seat>`. Answer its prompt, then return.
 
 If a message arrives while you are typing, see
 [Mail while you type](#mail-while-you-type).
@@ -134,9 +169,9 @@ has a name you can address; the **team** is the group working in this project.
 | Scroll through output | **Ctrl-b**, then **[**; arrows or Page Up |
 | Leave scroll mode | **q** |
 
-Incoming mail may wait while the receiver works or has a draft; a red flash
-warns that TAP is about to use the input box. In auto mode, TAP waits for an
-empty composer. See the
+Incoming mail may wait while the receiver works or has a draft. A red flash
+means mail is waiting. In cautious or auto mode, TAP waits for an empty
+composer. See the
 [first-team sheet (web guide)](https://tedyav.github.io/tap/cheatsheet-first-team.html)
 for delivery and draft recovery.
 
@@ -195,21 +230,21 @@ without `--effort`; for OpenCode, `--effort` selects a model variant. Service-mo
 attached to each launch choice; they are not universal model capabilities.
 
 Presets save a combination you use often. Once you know which settings work
-with your account, save them using `$tap:config-wizard` in Codex or
-`/tap:config-wizard` in Claude Code. The interactive
+with your account, save them using `$tap:setup` in Codex or
+`/tap:setup` in Claude Code. The interactive
 `tap setup --machine` wizard also offers starter presets; detecting a CLI does
 not verify model access. Shell shortcuts and notifier customization can wait
 until now; see [Easy Mode](EASY-MODE.md#after-the-first-answer) and
 [notification setup](AGENT-SETUP.md#human-notification-setup).
 
 The wizard asks how messages should reach you while you type in an agent's
-prompt. **Interrupt** is the default; it delivers faster when the harness's
-permission mode allows delivery into text already typed. In auto mode, TAP
-waits for an empty composer. Interrupt may clear your draft. TAP saves only
-text it can capture; paste-back is conditional. Use `tap draft` to recover it.
-Pasted content or images may be missing. Type `WAIT` in caps to hold deliveries
-for two minutes when you need more time. **Wait** leaves your typing alone but
-holds messages until the agent's input is empty.
+prompt. **Cautious** (`wait`) is the default for new interactive setups. A
+forgotten draft can block even urgent mail indefinitely. **Aggressive**
+(`clobber`) can clear a draft to keep unattended teams moving. You can
+lose an image or a paste even if its label comes back. Long multiline input
+can get cut off or accidentally submitted. An agent may ask for missing text,
+but don't count on it. Existing setups keep their choice. Without a saved
+setting, including when a fresh `--answers` patch omits it, TAP uses `clobber`.
 
 ## Mail while you type
 
@@ -221,11 +256,15 @@ that seat's permission mode.
   clear a draft, and an urgent message is delivered as an ordinary one instead
   of interrupting the agent.
 - **Bypass mode**, OpenCode and Hermes seats, and panes joined by hand with
-  `tap in`: your draft gets a 30-second grace, or 10 seconds for an urgent
-  message. The pane flashes green while mail waits and red with 10 seconds
-  left. TAP then saves the draft, clears the input box and delivers. It pastes
-  the saved text back when it can; `tap draft` recovers it when it cannot.
-  Pasted content and images may not be captured.
+  `tap in`: ordinary messages get 30 seconds of grace and start with a green
+  flash. Urgent mail starts red and shortens the time left to at most 10
+  seconds. TAP tries to flash red in the last 10 seconds. The flash can be
+  late or missed. In cautious mode red is a reminder. Delivery waits for an
+  empty input box, even for urgent mail. In aggressive mode TAP may then clear
+  the draft. Use `tap draft list` to find and copy captured text. OpenCode
+  drafts and Codex drafts that span multiple screen rows need this manual
+  step. Check line breaks before pasting. A long line may have wrapped on
+  screen. Pasted content and images may be missing.
 
 `WAIT` and the `injection.behavior` setting matter where a draft can be
 cleared; `STOP` and `START` work in every mode:
@@ -279,7 +318,25 @@ This stops the team's sessions while preserving the roster. Run `tap team up`
 to resume them, then `tap attach <seat>` to visit each agent. Check its context
 before giving it more work.
 
-After a reboot or a tmux restart, bring back the seats that were running with:
+For a planned tmux restart across teams, use a terminal outside the seats.
+Finish current work and save drafts first. `tap admin down --dry-run` shows which
+conversations can come back. Run `tap admin down` and confirm the list. Wait for
+every stop to succeed before restarting tmux yourself. If a stop fails, fix
+the cause and rerun `tap admin down` on the same server. Avoid named seat
+or team stops here because they remove crew rows.
+
+Run `tap admin up` to review the list and resume parent conversations in
+detached panes. Crews stay paused. From each parent pane, run `tap crew resume`
+to bring back its crews. Previously stopped seats stay stopped. TAP does
+not restore your terminal layout or unsent input.
+
+If a seat fails, inspect it and retry `tap admin up`. A retired or replaced seat
+cannot resume under its old identity. Once you have recovered every seat
+you still want, you can move the remaining restart list aside. Run
+`tap admin down --dry-run` to see its exact path. Keep the file for reference.
+Moving it aside leaves the rosters and running seats untouched.
+
+After an unexpected reboot or tmux restart, recover one team's durable seats with:
 
 ```bash
 tap team up --last
@@ -394,9 +451,35 @@ be required), but it does not protect tmux inside a login session when
 for running it outside that session scope. Linger is irrelevant on hosts without
 systemd; this path was not tested in the Linux container smoke.
 
-When TAP starts a tmux server, it sets server-wide `exit-empty off`: the
-server stays alive after its last session closes. Existing servers keep their
-own value. `tap doctor` reports this setting; it does not need repair.
+If you want tmux to start in a particular directory and at a particular
+priority, set your server manager's start command as `launch_command` in
+the file shown by `tap config path`. With no command, TAP asks you to start
+tmux yourself. Edit the existing `[tmux]` section if present. An old
+`bootstrap = true` alone no longer starts tmux. Remove `bootstrap = false`
+to enable a configured command.
+
+For ordinary terminal use, this example starts the default server from your
+home directory at the caller's priority and keeps it alive when empty.
+
+```toml
+[tmux]
+launch_command = ["tmux", "start-server", ";", "set-option", "-s", "exit-empty", "off"]
+launch_wait_seconds = 15
+```
+
+On macOS, to avoid inheriting a background caller's priority cap, use an
+independently managed LaunchAgent. For example, with an already loaded job
+that runs `tmux -D` with `ProcessType` set to `Interactive` and your chosen
+`WorkingDirectory`, replace the command above with
+`launch_command = ["/bin/launchctl", "kickstart", "gui/501/com.example.tmux-server"]`.
+Substitute your numeric user ID and job label. TAP does not install jobs.
+
+Use literal arguments, without shell expansion or secrets. TAP reports the
+command and stderr on failure. The command must return after requesting
+startup and target the socket TAP will use. For a private socket, include its
+explicit path in the command. The timeout (1–300 seconds) applies separately
+to the command and the wait for tmux to answer. Running servers keep their
+settings.
 
 TAP runs every seat inside tmux. First-run setup can install two optional tmux
 integrations (never on a plain sync; both removable, and neither edits your

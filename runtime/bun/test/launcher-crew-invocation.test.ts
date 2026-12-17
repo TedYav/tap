@@ -135,6 +135,30 @@ test.each(["claude", "opencode", "cursor", "agy", "hermes"])("%s exact adoption 
   refusal(g, ["--model", "model-x", "--resume", otherId, `--harness-arg=--${key}=other-id`], "launch_arg_invalid", harness);
 });
 
+const agyById = ["-conversation", "--conversation", "-resume", "--resume", "-r", "--r"];
+const agyLatest = ["-continue", "--continue", "-c", "--c"];
+for (const flag of [...agyById, ...agyLatest]) {
+  const latest = agyLatest.includes(flag);
+  test(`agy refuses ${flag} in a fresh crew tail`, () => {
+    const tail = latest ? [flag] : [flag, resumeId];
+    const args = ["--model", "model-x", ...tail.map(arg => `--harness-arg=${arg}`)];
+    expect(refusal(fixture(), args, "launch_arg_invalid", "agy").detail).toContain(`${flag} selects a conversation`);
+  });
+
+  test(`agy refuses ${flag} in the tail alongside exact adoption`, () => {
+    const f = fixture(), id = nativeConversation(f, "agy");
+    const args = ["--model", "model-x", "--resume", id, `--harness-arg=${flag}=${latest ? "true" : "other-id"}`];
+    expect(refusal(f, args, "launch_arg_invalid", "agy").detail).toContain(`${flag} selects a conversation`);
+  });
+}
+
+test("agy preserves unrelated flags, non-flags and selector lookalikes in the tail", () => {
+  const tail = ["--help", "--remote-control", "--log-file=--resume", "--add-dir=-r",
+    "resume", "conversation", "continue", "r", "c", "--resume-later", "---r"];
+  const command = success(fixture(), "agy", ["--model", "model-x", ...tail.map(arg => `--harness-arg=${arg}`)]);
+  expect(command).toContain(tail.join(" "));
+});
+
 for (const harness of ["claude", "codex", "opencode", "cursor", "agy", "hermes"]) {
   test(`${harness}: fresh explicit model, no borrowed conversation`, () => {
     const f = fixture();
@@ -436,8 +460,7 @@ test("override refusals: same key twice, the env fence on unset keys, conversati
   for (const flag of ["--resume=abc", "--continue", "-c", "--session-id"]) {
     expect(refusal(f, ["--preset", "chosen", `--harness-arg=${flag}`], "launch_arg_invalid", "claude").detail).toContain("outside the crew's explicit selector");
   }
-  for (const [harness, flags] of [["codex", ["resume"]], ["codex", ["fork"]], ["cursor", ["--resume=abc"]], ["cursor", ["--continue"]],
-    ["agy", ["--conversation", "abc"]], ["agy", ["--continue"]]] as const) {
+  for (const [harness, flags] of [["codex", ["resume"]], ["codex", ["fork"]], ["cursor", ["--resume=abc"]], ["cursor", ["--continue"]]] as const) {
     const detail = refusal(fixture(), ["--model", "m", ...flags.map(flag => `--harness-arg=${flag}`)], "launch_arg_invalid", harness).detail;
     expect(detail).toContain("outside the crew's explicit selector");
   }

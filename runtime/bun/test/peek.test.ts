@@ -108,6 +108,32 @@ test("preserves native parser bytes, seats authority, draft stripping and no row
   expect(f.run(["a"]).status).toBe(0);
 });
 
+test("agy peek cuts before the slash draft, even when the selected completion also starts with >", () => {
+  const f = fixture();
+  f.save({ harness: "agy" });
+  const picker = readFileSync(join(import.meta.dir, "fixtures/agent-state/agy/slash-picker.txt"), "utf8");
+  const history = "> previous turn\n  Finished.";
+  writeFileSync(f.frame, history + "\n" + picker);
+  const env = { PEEK_COMMAND: "agy" };
+  const human = f.run(["a"], env);
+  expect(human).toEqual({ status: 0, stderr: "", stdout: `input_state: other-text\n---\n${history}\n` });
+  const json = f.run(["a", "--json"], env);
+  expect(json.status).toBe(0);
+  expect(json.stderr).toBe("");
+  expect(JSON.parse(json.stdout)).toMatchObject({ harness: "agy", input_state: "other-text", transcript: history });
+});
+
+test("a scrolled Claude composer stays out of both peek formats with one capture pair each", () => {
+  const f = fixture();
+  writeFileSync(f.frame, ["public", "─── ↑ 9 more ".padEnd(38, "─"), "  private", "  ❯ quoted", "  tail", "─".repeat(38)].join("\n"));
+  const json = f.run(["a", "--json"]), human = f.run(["a"]);
+  expect([json.status, human.status, json.stderr, human.stderr]).toEqual([0, 0, "", ""]);
+  expect(JSON.parse(json.stdout).input_state).toBe("other-text");
+  expect(human.stdout).toStartWith("input_state: other-text\n---\npublic\n");
+  expect(json.stdout + human.stdout).not.toMatch(/private|quoted|tail/);
+  expect(readFileSync(f.calls, "utf8").match(/capture-pane/g)).toHaveLength(4);
+});
+
 test("an agents axis beside seats refuses old_store before any pane read", () => {
   const f = fixture();
   const hybrid = JSON.stringify({ ...JSON.parse(readFileSync(f.registry, "utf8")), agents: { a: { pane: "foreign" } } });

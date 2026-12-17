@@ -16,6 +16,8 @@ import { acquireResetMutationLock, markResetGenerationReused } from "../reset";
 import { assertSelectionCurrent, selectCaller, SelectorError } from "../selector";
 import { bootId, observePaneResult, physicalSocketPath, type PaneObservation } from "../tmux";
 import { defaultProc, observeProcessStore, type Attribution } from "../session-store";
+import { isCrew } from "../crew-ownership";
+import { checkCrewRegistry } from "../crew-registry";
 import { harnessWorkdir } from "../launcher/workdir";
 import { duplicateIdentityOwner } from "../session-identity-owner";
 import { loads, type JsonMap } from "../watch-detect";
@@ -25,7 +27,7 @@ export interface Binding { pane: PaneObservation; identity: Attribution }
 export type BindingResult = { invalid: string; binding?: never; reason?: never; checked?: never; next?: never } | { binding: Binding; reason?: never; checked?: never; invalid?: never; next?: never } | { binding?: never; reason: string; checked?: never; invalid?: never; next?: string } | { binding?: never; reason?: never; checked: string; invalid?: never; next?: never };
 
 /** No caller environment IDs, directory guesses, or newest-file heuristics. */
-export function observeBinding(row: Seat): BindingResult {
+export function observeBinding(row: Seat, selection?: { registryLocation: string; rootReal: string }): BindingResult {
   const reRegister = "re-register from inside the seat's pane (run tap in there)";
   if (!row || typeof row !== "object" || Array.isArray(row)) return { reason: "malformed registry row", next: reRegister };
   if (row.delivery === "poll" || (Object.hasOwn(row, "status") && row.status !== "active") || row.status_reason || row.launch_token)
@@ -58,7 +60,25 @@ export function observeBinding(row: Seat): BindingResult {
       // Store evidence checks an existing binding; it cannot choose a new ID.
       return { checked: `${row.harness} bound store and session match` };
     }
-    const observed = observeProcessStore(defaultProc, String(row.harness), harnessWorkdir(row), homedir(), pane.panePid);
+    let workdir = harnessWorkdir(row);
+    // Crew recipes use cwd for the harness. registered_from_worktree is the
+    // owner's registry anchor, which can be a sibling of the actual checkout.
+    if (isCrew(row) && row.cwd !== undefined) {
+      if (!selection || typeof row.cwd !== "string" || !isAbsolute(row.cwd))
+        return { reason: "crew workdir is not verifiable", next: "inspect the saved crew recipe" };
+      try { checkCrewRegistry(row.cwd, selection.registryLocation, selection.rootReal); }
+      catch { return { reason: "crew workdir no longer selects this team", next: "inspect the saved crew recipe" }; }
+      workdir = row.cwd;
+    }
+    const observed = observeProcessStore(defaultProc, String(row.harness), workdir, homedir(), pane.panePid);
+    if (isCrew(row) && observed.identity) {
+      const expected = (row.identity_capture as Seat | undefined)?.expected_harness_session_id;
+      if ((expected && expected !== observed.identity.harness_session_id)
+        || row.identity_quarantine_reason || row.quarantined_harness_session_id || row.quarantined_transcript_path
+        || (row.identity_capture_result as Seat | undefined)?.decision === "quarantined"
+        || (row.crew_identity_capture as Seat | undefined)?.decision === "quarantined")
+        return { reason: "crew conversation is quarantined or differs from the expected ID", next: "inspect the crew before continuing" };
+    }
     const after = observePaneResult(row.pane_id);
     if (observed.identity && after.status === "ok" && JSON.stringify(after.observation) === JSON.stringify(pane))
       return { binding: { pane, identity: observed.identity } };
@@ -134,14 +154,17 @@ export function boundStoreMatches(row: Seat, home = homedir()): boolean {
 }
 
 export function bindingDiffers(row: Seat, binding: Binding): boolean {
-  return row.harness_session_id !== binding.identity.harness_session_id || row.transcript_path !== binding.identity.store_path;
+  const crewCapture = row.crew_identity_capture as Seat | undefined;
+  return row.harness_session_id !== binding.identity.harness_session_id || row.transcript_path !== binding.identity.store_path
+    || (isCrew(row) && (crewCapture?.decision !== "accepted" || crewCapture.observed_harness_session_id !== binding.identity.harness_session_id));
 }
 
 /** Operator repair changes only session attribution, retaining seat instance and custody. */
 export function applyBinding(row: Seat, binding: Binding): void {
   const identity = binding.identity;
   const previous = { harness_session_id: row.harness_session_id ?? null, transcript_path: row.transcript_path ?? null,
-    identity_capture: row.identity_capture ?? null, identity_capture_result: row.identity_capture_result ?? null };
+    identity_capture: row.identity_capture ?? null, identity_capture_result: row.identity_capture_result ?? null,
+    ...(isCrew(row) ? { crew_identity_capture: row.crew_identity_capture ?? null } : {}) };
   row.harness_session_id = identity.harness_session_id;
   row.transcript_path = identity.store_path;
   row.session_store_path = identity.store_path;
@@ -152,6 +175,8 @@ export function applyBinding(row: Seat, binding: Binding): void {
   row.derived_at = identity.derived_at || new Date().toISOString();
   row.identity_capture_result = { decision: "accepted", mode: "operator_rebind", observed_harness_session_id: identity.harness_session_id,
     previous, observed_at: new Date().toISOString() };
+  if (isCrew(row)) row.crew_identity_capture = { decision: "accepted", mode: "operator_rebind",
+    observed_harness_session_id: identity.harness_session_id, at: row.derived_at };
   // A repaired binding supersedes the old launch expectation, not seat ownership.
   delete row.identity_capture;
   delete row.quarantined_harness_session_id;
@@ -159,7 +184,7 @@ export function applyBinding(row: Seat, binding: Binding): void {
   delete row.identity_quarantine_reason;
 }
 
-export function cmdTeamDoctor(argv: string[], observe: (row: Seat) => BindingResult = observeBinding): number {
+export function cmdTeamDoctor(argv: string[], observe: typeof observeBinding = observeBinding): number {
   if (argv.includes("--json")) process.env.TAP_JSON = "1";
   let dryRun = true, json = false;
   let only: string | undefined;
@@ -199,7 +224,7 @@ export function cmdTeamDoctor(argv: string[], observe: (row: Seat) => BindingRes
         process.stderr.write(`\r\x1b[2K${label.slice(0, Math.max(1, (process.stderr.columns || 80) - 1))}`);
       }
       const row = initial[handle]!;
-      const observed = observe(row);
+      const observed = observe(row, selection);
       if (observed.invalid !== undefined) { results.push({ handle, outcome: "invalid", detail: observed.invalid }); continue; }
       if (observed.checked !== undefined) { results.push({ handle, outcome: "unchanged", detail: observed.checked }); continue; }
       if (!observed.binding) { results.push({ handle, outcome: "skipped", detail: observed.reason, ...(observed.next ? { next: observed.next } : {}) }); continue; }
@@ -217,7 +242,7 @@ export function cmdTeamDoctor(argv: string[], observe: (row: Seat) => BindingRes
           if (!current || pyJson(current, 0) !== pyJson(row, 0)) {
             results.push({ handle, outcome: "skipped", detail: "registration changed during observation" }); continue;
           }
-          const fresh = observe(current);
+          const fresh = observe(current, selection);
           if (!fresh.binding || fresh.binding.identity.harness_session_id !== observed.binding.identity.harness_session_id ||
               fresh.binding.identity.store_path !== observed.binding.identity.store_path ||
               JSON.stringify(fresh.binding.pane) !== JSON.stringify(observed.binding.pane)) {

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { armSelfCompact, compactReadiness, compactedAfter, escapeRefusal, latestTurnId, lockedCompactSubmit, parseOptions, resumeSendArgs, requestSeat, spawnRequest, runCompact, runWake, stageResumeBody, TERMINAL, type CompactEffects, type CompactReceipt, type CompactRequest, type WakeEffects, type WakeReceipt, type WakeRequest } from "../src/self-compact";
 import { detectAgentState } from "../src/agent-state";
 import type { SubmitResult } from "../src/courier";
-import { classifySubmitFrame } from "../src/submit-frame";
+import { classifySubmitFrame, composerHoldsExactly } from "../src/submit-frame";
 import { cmdSendOutcome } from "../src/verbs/send";
 import { AGENT_FAMILIES } from "../src/verbs/team";
 import { removeScratchTree } from "./support/scratch";
@@ -349,6 +349,32 @@ test("each custody hold stops the worker with zero Escape, zero submit, nothing 
   }
 });
 const compactMenu = readFileSync(new URL("fixtures/self-compact/codex-compact-menu.txt", import.meta.url), "utf8");
+// Codex 0.177.3 shows the completion above the input. At 72 columns the
+// status wraps after a separator, at 42 it splits "Context 97% left" itself.
+test("Codex keeps the painted status out of the compact and nudge input", () => {
+  const color = "\x1b[38;2;171;133;240m", end = "\x1b[39m";
+  const menu = "› /compact  summarize conversation to prevent hitting the context limit\n\n";
+  const wire = "[[TAP v0.23 nudge]]";
+  for (const effort of ["persistent", "high"]) {
+    const label = `\x1b[49m  ${color}model ${effort}${end} · `;
+    const tail = `${color}weekly 92% left · 29K used${end}`;
+    const status = `${label}${color}Context 97% left · 828K window · app ·${end}`;
+    for (const footer of [`${status} ${tail}`, `${status}\n  ${tail}`,
+      `${label}${color}Context 97%${end}\n  ${color}left · 828K window · app ·${end}\n  ${tail}`]) {
+      const frame = (input: string) => `${menu}› ${input}\n\n${footer}\n`;
+      expect(compactReadiness(frame("/compact"), "", true)).toBe("idle");
+      expect(compactReadiness(frame("/compact"), "⠋ Codex", true)).toBe("working");
+      expect(composerHoldsExactly(frame(wire) + "  ⚠ 3 warnings · f2 to view\n", "codex", wire)).toBe(true);
+      for (const extra of [" and more", "\n  still typing", "\n  weekly 92% left"]) {
+        expect(compactReadiness(frame("/compact" + extra), "", true)).not.toBe("idle");
+        expect(composerHoldsExactly(frame(wire + extra), "codex", wire)).toBe(false);
+      }
+    }
+    for (const extra of ["  human draft", "  weekly 92% left", "  tab to queue message", "  ↑ choose an option"]) {
+      expect(compactReadiness(`› /compact\n\n${status}\n${extra}`, "", true)).not.toBe("idle");
+    }
+  }
+});
 test("Codex compact autocomplete admits only the exact owned command", () => {
   expect(classifySubmitFrame(compactMenu, "codex", "/compact").state).toBe("staged");
   for (const changed of [compactMenu.replace("› /compact", "› /compact extra"), compactMenu + "human draft\n",
@@ -375,10 +401,10 @@ test("the locked submit accepts Codex compact autocomplete and gates custody at 
   writeFileSync(submitRegistry, JSON.stringify({ schema: "0.20", team: { name: "team" }, seats: { worker: SEAT } }));
   const authority = { registryPath: submitRegistry, recipient: "worker", busHome: root, agentFamilies: AGENT_FAMILIES, scriptsDir: root, expectedNativeSession: "old", singleEnter: true } as Parameters<typeof lockedCompactSubmit>[1];
   const bare = request({ bound: { paneId: "%5", instance: "original", serverEpoch: "epoch", harness: "codex", handle: "worker" } });
-  const base = (sticky = false, late?: { screen?: string; title?: string }) => {
+  const base = (sticky = false, late?: { screen?: string; title?: string }, staged = compactMenu) => {
     let text = "";
     const effects: string[] = [];
-    return { effects, readiness: (staged = false) => compactReadiness(text ? late?.screen ?? compactMenu : "› \x1b[2mAsk Codex to do anything\x1b[0m", late?.title ?? "", staged), fx: {
+    return { effects, readiness: (armed = false) => compactReadiness(text ? late?.screen ?? staged : "› \x1b[2mAsk Codex to do anything\x1b[0m", late?.title ?? "", armed), fx: {
       observePane: () => ({ paneId: "%5", session: "team/worker", serverEpoch: "epoch", panePid: "42", currentCommand: "codex" }),
       harnessEvidence: () => "alive" as const,
       paneState: () => ({ state: "ready" } as const),
@@ -387,7 +413,7 @@ test("the locked submit accepts Codex compact autocomplete and gates custody at 
       inputHasId: () => false,
       pressEnter: () => { effects.push("enter"); if (!sticky) text = ""; return true; },
       settle: () => {},
-      submitFrame: () => classifySubmitFrame(text ? compactMenu : "› \n", "codex", "/compact"),
+      submitFrame: () => classifySubmitFrame(text ? staged : "› \n", "codex", "/compact"),
     } };
   };
   const probes = (recovery: () => boolean) => ({
@@ -401,7 +427,34 @@ test("the locked submit accepts Codex compact autocomplete and gates custody at 
   expect(happy.effects).toEqual(["inject", "enter"]);
   expect(out.baselineOffset).toBe(statSync(ROLLOUT).size);
   expect(Number.isFinite(Date.parse(out.submitAt))).toBe(true);
-  for (const late of [{ title: "⠋ Codex" }, { screen: "• Working (1s • esc to interrupt)\n" + compactMenu },
+  // A highlighted completion ends at the top rule. tmux resets its style
+  // there, so the two identically painted rules have different byte prefixes.
+  const edge = "\x1b[38;2;112;112;112m" + "─".repeat(120);
+  const view = ["■ Conversation interrupted - use /feedback if something went wrong",
+    "\x1b[1;7m› /compact  \x1b[0;7msummarize conversation to prevent hitting the context limit\x1b[1m",
+    "\x1b[0m" + edge, "\x1b[1m\x1b[39m›\x1b[0m /compact", edge,
+    "\x1b[39m  \x1b[38;2;130;193;205mModel medium fast\x1b[39m · Context 87% left · sample", ""].join("\n");
+  const reset = base(false, undefined, view);
+  const submitted = lockedCompactSubmit(bare, authority, reset.readiness, reset.fx, probes(() => false));
+  expect(reset.effects).toEqual(["inject", "enter"]);
+  expect(submitted.result.status).toBe("injected");
+  expect(Number.isFinite(Date.parse(submitted.submitAt))).toBe(true);
+  const conflicting = view.replace("› /compact  ", "› /clear  ");
+  expect(compactReadiness(conflicting, "", true)).toBe("unknown");
+  expect(classifySubmitFrame(view.replace("›\x1b[0m /compact", "›\x1b[0m /clear"), "codex", "/clear").state).not.toBe("staged");
+  const transcript = conflicting.replace("\x1b[1;7m", "\x1b[1m").replace("\x1b[0;7m", "\x1b[0m");
+  expect(classifySubmitFrame(transcript, "codex", "/compact").state).toBe("staged");
+  for (const bad of [view.replace("\x1b[0m /compact", "\x1b[0m /compact x"),
+    conflicting, conflicting.replace("\x1b[0m" + edge, "\x1b[0m  /compact  summarize\n" + edge),
+    conflicting.replaceAll(";7m", "m\x1b[48;2;40;55;68m"),
+    conflicting.replaceAll(";7m", "m\x1b[48;5;236m"),
+    conflicting.replace("\x1b[0m" + edge, "    wrapped menu description\n\x1b[0m" + edge),
+    view.replace("\x1b[0m" + edge, "\x1b[1m" + edge), view + "someone is typing\n"]) {
+    const uncertain = base(false, undefined, bad);
+    lockedCompactSubmit(bare, authority, uncertain.readiness, uncertain.fx, probes(() => false));
+    expect(uncertain.effects).toEqual(["inject"]);
+  }
+  for (const late of [{ title: "⠋ Codex" }, { screen: conflicting }, { screen: "• Working (1s • esc to interrupt)\n" + compactMenu },
     { screen: compactMenu.replace("› /compact", "› foreign input") }, { screen: "unreadable" }, { screen: "› /compact\n  tab to queue message\n" }]) {
     const changed = base(false, late);
     expect(() => lockedCompactSubmit(bare, authority, changed.readiness, changed.fx, probes(() => false))).toThrow("readiness");
@@ -524,7 +577,7 @@ await Bun.sleep(30000);
 
 test("missing Enter proof preserves the courier refusal and does not observe or retry", async () => {
   const f = fakePane({ startState: "idle" });
-  const refusal = "input did not land on '%5'";
+  const refusal = "could not verify the full input on '%5'";
   let submissions = 0;
   f.fx.submit = () => { submissions++; return { result: { status: "unverified", detail: refusal }, submitAt: "", baselineOffset: -1 }; };
   f.fx.wait = async () => { throw new Error("must not await proof without an Enter boundary"); };
@@ -532,7 +585,7 @@ test("missing Enter proof preserves the courier refusal and does not observe or 
   expect(submissions).toBe(1);
   expect(f.receipts.at(-1)).toMatchObject({ state: "incomplete" });
   expect(f.receipts.at(-1)!.detail).toContain(refusal);
-  expect(f.receipts.at(-1)!.detail).toContain("submission proof clock unavailable");
+  expect(f.receipts.at(-1)!.detail).toContain("Inspect the composer for /compact");
   expect(f.log).toEqual([]);
 });
 

@@ -282,6 +282,8 @@ describe("accepted rows come from accepting cases", () => {
   test("setup help names every core skill as the fresh-install set", () => {
     const setup = lookupHelp(["setup"]).stdout;
     expect(setup).toContain("Claude and Codex use the complete tap plugin");
+    expect(setup).toContain("tap-setup");
+    expect(setup).not.toContain("tap-config-wizard");
     expect(setup).toContain("tap-help");
     expect(setup).not.toContain("tap-config only.");
   });
@@ -298,6 +300,7 @@ describe("accepted rows come from accepting cases", () => {
       expect(page).toContain("do not blindly retry");
       expect(page).toContain("delivery target unavailable; no message remains placed");
     }
+    expect(lookupHelp(["send"]).stdout).toContain("omit hints to fit a small Claude composer");
     const reply = lookupHelp(["reply"]).stdout.replace(/\s+/g, " ");
     expect(reply).toContain("--progress send a settle-only status; leave the ask open");
     expect(reply).toContain("Do not re-run tap reply: that would send a second answer");
@@ -375,6 +378,11 @@ describe("accepted rows come from accepting cases", () => {
     expect(setup).toContain("tap setup --machine --answers choices.json --dry-run --json");
     expect(setup).toContain("docs/EASY-MODE.md");
     expect(setup).toContain("Candidate config is inactive");
+    expect(setup).toContain("New interactive setups default to cautious (wait)");
+    expect(setup).toContain("block even urgent mail indefinitely");
+    expect(setup).toContain("lose an image or a paste");
+    expect(setup).toContain("Without a saved value, delivery uses clobber");
+    expect(setup).toContain("tap send --polite");
     expect(lookupHelp(["config"]).stdout).toContain("The one array exception: notifications.command");
     const presets = lookupHelp(["presets"]).stdout;
     expect(presets).toContain("tap session launch <preset> [name]");
@@ -395,9 +403,18 @@ describe("accepted rows come from accepting cases", () => {
     expect(init).toContain("\n    - on a fresh machine, ~/.tap/global-registry.json");
   });
 
+  test("Claude context exhaustion help points to explicit compaction", () => {
+    for (const topic of [["doctor"], ["team", "doctor"], ["team", "roster"], ["nudge"]]) {
+      const page = lookupHelp(topic).stdout;
+      expect(page).toContain("context_limit");
+      expect(page).toContain("tap compact");
+    }
+  });
+
   test("nudge page documents the ladder, interrupt rows, wire forms and tombstones (tap-xe42x)", () => {
     const nudge = lookupHelp(["nudge"]).stdout.replace(/\s+/g, " ");
     expect(nudge).toContain("no rung ever sends C-c");
+    expect(nudge).toContain("unsent text and search filters");
     expect(nudge).toContain("opencode: Escape Escape");
     expect(nudge).toContain("Enter at +5000 ms, then Enter +200 ms later");
     expect(nudge).toContain("hermes: the bare doorbell's submission is the interrupt");
@@ -635,6 +652,8 @@ describe("76m7 composite routing", () => {
 describe("register recovery and session door pages (docs lane 2)", () => {
   test("register help names the recovery flags and separates them from tap restore", () => {
     const page = lookupHelp(["register"]).stdout;
+    expect(page).toContain(".tap/.gitignore");
+    expect(page).toContain("git status");
     for (const flag of ["--list-history", "--restore <instance>", "--fresh", "--override-worktree"]) expect(page).toContain(flag);
     expect(page).toContain("tap restore <handle> --archive <archive>   restore a handle's archived state");
     expect(page).toContain("tap team reset                             stop and retire seats; keep the team");
@@ -698,8 +717,18 @@ describe("register recovery and session door pages (docs lane 2)", () => {
     const page = lookupHelp(["crew"]).stdout;
     for (const sub of ["add", "list", "resume", "shutdown", "relaunch", "rearm", "remove"]) expect(page).toContain(`tap crew ${sub} `.trimEnd());
     expect(page).toContain("tap crew shutdown --owner fable");
+    expect(page).toContain("a missing or dead pane confirms success");
     expect(page).toContain("tap crew resume reviewer");
     expect(page).toMatch(/rearm\s+retired:/);
+  });
+
+  test("late crew capture requires a fresh diagnosis even after an identity-only reply", () => {
+    const crew = lookupHelp(["crew", "add"]).stdout;
+    expect(lookupHelp(["doctor"]).stdout).toContain("registry.crew_identity_capture");
+    expect(crew).toContain("registry.crew_identity_capture says accepted");
+    expect(crew).toContain("tap send <team>/<crew> --ask -f - <<'EOF'");
+    expect(crew).toContain("Require a matching reply, then run tap doctor <crew> again");
+    expect(crew).toContain("do not rerun crew add");
   });
 
   test("crew add examples supply a model and draft help promises no full restoration", () => {
@@ -851,8 +880,8 @@ describe("causal fixtures: dropped subcommand, wrong-scoped help, routing gap", 
     const frozen = fixture("catalog-index.json");
 
     const index = JSON.parse(frozen) as ReturnType<typeof helpCatalogIndex>;
-    // 97 with the team history page and the teams roster page (the machine seat view alias).
-    expect(index.filter((row) => row.dedicated)).toHaveLength(97);
+    // Includes the two machine restart pages under admin.
+    expect(index.filter((row) => row.dedicated)).toHaveLength(99);
     expect(index.filter((row) => row.tombstone)).toHaveLength(3);
     expect(index.filter((row) => !row.dedicated && !row.tombstone && row.topic.length >= 2)).toHaveLength(48);
 
@@ -1006,6 +1035,14 @@ describe("team and admin family pages", () => {
     expect(page.stdout).toContain("tap help admin ps");
     expect(lookupHelp(["admin", "ps"]).exit).toBe(0);
   });
+});
+
+test.each(["down", "up"])("admin %s owns machine restart help and bare seat help points to it", verb => {
+  const page = lookupHelp(["admin", verb]);
+  expect(page.exit).toBe(0);
+  expect(page.stdout).toContain(`tap admin ${verb} [--dry-run] [--yes] [--json]`);
+  expect(helpArgv(["admin", verb, "--help"])).toEqual(page);
+  expect(lookupHelp([verb]).stdout).toContain(`tap admin ${verb}`);
 });
 
 test("admin ps has a dedicated process-scope help page", () => {

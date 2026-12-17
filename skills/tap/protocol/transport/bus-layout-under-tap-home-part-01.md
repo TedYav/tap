@@ -17,7 +17,22 @@ Before a bus write, a path that is provably a container is refused: `.tap` itsel
 
 TAP never upgrades or moves an old bus. `old_store` asks the operator to move the old location aside by hand before running `tap init`. The former `legacy_bus` class and the Bun `TAP_MIGRATING` bypass are retired. `doctor` and `whoami --verbose` report the bus and resolution rule.
 
-The `.tap/bus/` tree is self-ignored by a CLI-written `.tap/.gitignore`; `.tap/config` is committed. **That inner file is not the only ignore rule:** since v0.23 `tap init` also appends `.tap/` to the **Git-root** `.gitignore` when no existing rule covers it (§Repository ignore rule and the missing-local-team onboarding preflight). Two files, two jobs — the inner one keeps bus traffic out of git even where the outer rule is absent or removed, the outer one keeps the whole `.tap/` directory untracked. Every Bash and native writer also requires the bus root itself to accept the one-time `.tap-bus-authority` marker after its child directories exist; failure is the named `bus_authority_unwritable` refusal with the remedy to fix `TAP_HOME`'s own permissions, because accepting a send into writable children while leaving redelivery unauthorized is a silent-delivery trap.
+The CLI creates `.tap/.gitignore` on first bus use or the first direct Git
+enrollment by `tap register` or `tap in`. It covers itself, `bus/`,
+`team-registry.json`, `team-registry.json.lock`, `team-history/`,
+`team-registry.json.crew-*.lock`, `team-registry.json.self-last-journal.*.json`,
+`backup/session-kill/`, `opencode-unquiesced/` and `clear-latency.jsonl`.
+Other project files such as `.tap/config` remain eligible for tracking under
+these inner rules. The CLI preserves existing ignore files. Direct enrollment
+warns on stderr if it cannot install the rules or confirm that Git already
+ignores representative runtime paths. Review `git status`
+before staging project changes. Ignore rules cannot untrack existing files.
+
+Only `tap init` adds the outer `.tap/` rule at the Git root when needed.
+It covers the whole directory (§Repository ignore rule and the missing-local-team
+onboarding preflight).
+
+Every Bash and native writer also requires the bus root itself to accept the one-time `.tap-bus-authority` marker after its child directories exist; failure is the named `bus_authority_unwritable` refusal with the remedy to fix `TAP_HOME`'s own permissions, because accepting a send into writable children while leaving redelivery unauthorized is a silent-delivery trap.
 
 ```
 payloads/<id>.md          # the message blob (YAML-ish frontmatter + body)

@@ -41,6 +41,17 @@
   {
     "topic": [
       "admin",
+      "down"
+    ],
+    "key": "admin down",
+    "exit": 0,
+    "page": "admin down",
+    "dedicated": true,
+    "tombstone": false
+  },
+  {
+    "topic": [
+      "admin",
       "migrate-registry"
     ],
     "key": "admin migrate-registry",
@@ -102,6 +113,17 @@
     "exit": 0,
     "page": "admin",
     "dedicated": false,
+    "tombstone": false
+  },
+  {
+    "topic": [
+      "admin",
+      "up"
+    ],
+    "key": "admin up",
+    "exit": 0,
+    "page": "admin up",
+    "dedicated": true,
     "tombstone": false
   },
   {

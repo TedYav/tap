@@ -92,3 +92,45 @@ beneath the other two layers. The following details matter when changing code.
 
 For exact behavior, follow the [protocol index](../skills/tap/protocol/README.md).
 For why these choices matter, see the [design principles](PHILOSOPHY.md).
+
+## Replay a terminal screen
+
+A harness can be idle while a person is halfway through typing. TAP asks
+two questions about the screen. The [activity reader](../runtime/bun/src/agent-state.ts)
+looks for work, prompts and errors. The [input reader](../runtime/bun/src/pane-state.ts)
+looks for a usable composer, a draft or queued text.
+
+Try the same words with and without dim styling. From the checkout root, run
+
+```sh
+frames=runtime/bun/test/fixtures/agent-state/codex
+bin/tap debug frame codex < "$frames/idle.ansi"
+bin/tap debug frame codex --json < "$frames/idle.txt"
+```
+
+The painted placeholder gives `input: ready`. The plain words give
+`input: draft`. Stripping terminal colours would lose the evidence that
+distinguishes them. Replay shows the activity rule and the input result
+without printing the draft or contacting tmux.
+
+For a new CLI or a changed prompt, start a throwaway project with synthetic
+messages. Record the CLI version, launch mode and pane dimensions. Keep
+separate captures for startup, idle, a draft, a multiline paste, busy,
+a permission or trust dialog, a menu, submitted input and the stopped
+screen. Include a narrow pane that forces wrapping and a wide one.
+
+* Keep captures private until you remove account details, local paths, tokens,
+  conversation text and terminal hyperlinks. Preserve borders, spaces, wraps
+  and relevant colours. Check the scrubbed versions again.
+* Supply one screen at a time. For the input reader use the equivalent of
+  `tmux capture-pane -p -e -J`, omitting `-J` for OpenCode. A roster capture
+  uses physical rows and keeps colour for Codex only. Replay feeds the same
+  bytes to both readers. It has no pane title, copy mode or measured height.
+* Add paired cases to the two readers' tests. Include a near miss such as
+  prompt text in scrollback. Run
+  `bash runtime/bun/test/run.sh agent-state.test.ts pane-state.test.ts debug-frame.test.ts`.
+  A new harness needs its own recognizers before replay can accept its name.
+
+For the final check, send a harmless question between two test seats.
+Verify the answer contains a value from the question and an existing draft
+survives. A single frame cannot establish that either happened.

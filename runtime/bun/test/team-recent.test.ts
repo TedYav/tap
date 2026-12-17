@@ -3,7 +3,8 @@ import { expect, test } from "bun:test";
 import { TapError } from "../src/context";
 import { lastActiveCell } from "../src/routing";
 import { formatAge } from "../src/roster-activity";
-import { latestActivity, recentCount, recentOrder, seatLastActive, takeCount, type LastActive } from "../src/team/recent";
+import { latestActivity, recentOrder, seatLastActive, type LastActive } from "../src/team/recent";
+import { recentCount, takeCount } from "../src/team/roster-options";
 import { offlineActivity } from "../src/team/stale";
 
 const NOW = Date.parse("2026-08-27T00:20:00Z") / 1000;

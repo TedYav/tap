@@ -148,12 +148,14 @@ run_install_without_inherited_targets PATH="$PRIMARY_HOME/.local/bin:$PATH" HOME
 [ -L "$PRIMARY_HOME/.tap/ingest/README.md" ] || { echo "install-primary-guard: (3) primary install did not create its ingest contract link" >&2; exit 1; }
 echo "install-primary-guard: (3) primary checkout real targets allowed: ok"
 
-# Reinstall refreshes an existing stale or dangling contract symlink in place.
+# A replacement is no longer the recorded target, even if it dangles.
 ln -sfn "$WORK/stale-ingest-contract" "$PRIMARY_HOME/.tap/ingest/README.md"
-run_install_without_inherited_targets PATH="$PRIMARY_HOME/.local/bin:$PATH" HOME="$PRIMARY_HOME" TAP_INSTALL_HOOK=0 bash "$PRIMARY/install.sh" >/dev/null
-[ "$(readlink "$PRIMARY_HOME/.tap/ingest/README.md")" = "$PRIMARY/skills/lead/references/ingest/README.md" ] \
-  || { echo "install-primary-guard: (3a) reinstall did not refresh a stale ingest contract link" >&2; exit 1; }
-echo "install-primary-guard: (3a) stale ingest contract link refreshed: ok"
+link_notice="$(run_install_without_inherited_targets PATH="$PRIMARY_HOME/.local/bin:$PATH" HOME="$PRIMARY_HOME" TAP_INSTALL_HOOK=0 bash "$PRIMARY/install.sh" 2>&1 >/dev/null)"
+[ "$(readlink "$PRIMARY_HOME/.tap/ingest/README.md")" = "$WORK/stale-ingest-contract" ] \
+  || { echo "install-primary-guard: (3a) reinstall replaced an unrecorded dangling link" >&2; exit 1; }
+[[ "$link_notice" == *"skipped ingest contract"*"$PRIMARY_HOME/.tap/ingest/README.md"*"next:"* ]] \
+  || { echo "install-primary-guard: (3a) missing recovery: $link_notice" >&2; exit 1; }
+echo "install-primary-guard: (3a) user replacement of ingest contract link preserved: ok"
 
 # A user-owned README is evidence, not an installer target. Refuse to replace it.
 rm "$PRIMARY_HOME/.tap/ingest/README.md"

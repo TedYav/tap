@@ -50,8 +50,11 @@ Preserve the evidence and investigate.
 
 ## Retry measures
 
-An explicit same-ID retry ([reliability](./reliability.md#explicit-same-id-retry))
-writes one record stream per message, `receipts/<id>.retries.jsonl`. One retry
+A [same-ID retry](./reliability.md#explicit-same-id-retry) records its trigger
+in `receipts/<id>.retries.jsonl`. A [draft clear](./reliability.md#first-paste-after-a-draft-clear)
+can spend the original attempt before any paste. With a courier request marked
+`trigger=draft-clear`, the first admitted retry counts as the first ring in
+both nightly and rolling counts. A later retry still counts as an extra ring. One retry
 UUID names the request, its license `<id>.retry-<uuid>.attempted`, its
 `submit-phases.jsonl` attempt and its outcome. Join by bus and canonical ID in the
 original `.placed` cohort. `tap debug stats` reads these records without debug
@@ -62,7 +65,7 @@ archive with their canonical ID.
 
 | Measure | Definition |
 |---|---|
-| Extra ring | Each admitted retry license: a new possible-effect doorbell for an already-attempted ID |
+| Extra ring | Each admitted retry after an earlier possible doorbell for that ID |
 | Known-redundant | Extra rings whose observation evidence predates the retry effect; a lower bound, shown with numerator, denominator and unknowns |
 | Suppressed | Requests or retry rows retired because the message was already observed, settled or cancelled; no pane effect |
 | First observation after retry | Recipient-observed evidence first appearing after a retry effect; not proof the retry rescued it |

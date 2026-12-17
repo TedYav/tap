@@ -22,6 +22,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { tmuxSessionNamespace } from "../../src/tmux";
 
 /**
  * The bus authority marker's bytes, PINNED as historical fixture input: the
@@ -716,7 +717,15 @@ sleep 300
     try {
       for (let i = 0; i < (inside.clients ?? 0); i++) this.attachPtyClient(scratchFixture, session);
       const rcPath = join(dir, "rc");
-      for (let i = 0; i < 600 && !existsSync(rcPath); i++) Bun.sleepSync(100);
+      const deadline = performance.now() + 60_000;
+      for (let i = 1; !existsSync(rcPath) && performance.now() < deadline; i++) {
+        Bun.sleepSync(100);
+        // Only self-stop cases can lose the shell that writes rc. An absent
+        // session ends the wait early. The independent check below still decides.
+        if (!options.allowPaneDeath || i % 10 !== 0 || existsSync(rcPath)) continue;
+        const sessions = tmuxSessionNamespace(tmuxEnv());
+        if (sessions.observable && !sessions.names.has(session)) break;
+      }
       if (!existsSync(rcPath)) {
         // A self-last kill takes the pane running the verb with it: the rc
         // file never lands because the shell that would write it is gone.

@@ -1,3 +1,4 @@
+import { tmuxLaunchConfig } from "./support/tmux-launch";
 import { afterEach, expect, test } from "bun:test";
 // tap-7t3ag: a launch is a registry mutation, not a structural cut. It holds
 // reset custody SHARED across its whole transaction (harness start included),
@@ -43,7 +44,7 @@ function launchFixture() {
     TAP_HOME: bus, TAP_TMUX_SOCKET: socket, TAP_LAUNCH_SHELL: "/bin/bash", SHELL: "/bin/bash", PATH: `${root}/bin:${original.PATH}` };
   for (const key of ["TMUX", "TMUX_PANE", "TAP_SELF", "TAP_TMUX_SOCKET_PATH", "TAP_SERVER_EPOCH", "TAP_BOOT_ID", "TAP_LOCK_DIR", "TAP_LAUNCHER", "TAP_JSON"]) delete env[key];
   writeFileSync(join(root, ".bash_profile"), `export PATH='${env.PATH}'\n`);
-  writeFileSync(join(root, ".config/tap/config.toml"), 'version = 3\n[presets.testseat]\nharness = "claude"\n');
+  writeFileSync(join(root, ".config/tap/config.toml"), 'version = 3\n[presets.testseat]\nharness = "claude"\n' + tmuxLaunchConfig(socket, "-L"));
   if (process.platform === "linux") copyFileSync("/bin/sleep", join(root, "real/claude"));
   else symlinkSync("/bin/sleep", join(root, "real/claude"));
   writeFileSync(join(root, "bin/claude"), `#!/bin/bash

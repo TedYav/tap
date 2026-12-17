@@ -26,13 +26,13 @@ Cwd walks stop at Git roots and only default a team; `unanchored_bus` or an enro
 
 `tap team doctor --fix` repairs attribution, not ownership; refuses ambiguous/duplicate-owned identities.
 
-Precheck; preemption needs `--delivery interrupt`/`--urgent`. [Input](../protocol/delivery/operator-input-holds.md) gates all pane effects: STOP until START/10m, across empty/views; WAIT per draft. [Prompt holds; update Skip](../protocol/delivery/default-deny.md). First effect requires atomic [attempt-id evidence](../protocol/delivery/submit-verify-helper-lib-sh-tap-submit-verify-part-01.md); no id, no receipt. Never combine attempts. Idle Enter (`.idle-submit`), [copy-mode cancel](../protocol/delivery/nudge.md) and exact START cleanup own byte-free licenses; same-ID resend owns `.retry-<uuid>`, no interrupt. Never collapse placement/submission/settlement/cancellation/uncertainty into "delivered."
+Precheck; preemption needs `--delivery interrupt`/`--urgent`. [Input](../protocol/delivery/operator-input-holds.md) gates all pane effects: STOP until START/10m, across empty/views; WAIT per draft. [Prompt holds; update Skip](../protocol/delivery/default-deny.md). First effect requires atomic [attempt-id evidence](../protocol/delivery/submit-verify-helper-lib-sh-tap-submit-verify-part-01.md); no id, no receipt. Never combine attempts. Idle Enter (`.idle-submit`), [copy-mode cancel](../protocol/delivery/nudge.md) and exact START cleanup own byte-free licenses; same-ID retries use `.retry-<uuid>`, no interrupt. Never collapse placement/submission/settlement/cancellation/uncertainty into "delivered."
 
 [Monitors](../protocol/supervision/monitor.md) sample; leaders check age and recover.
 
 [`error` vs `blocked`](../protocol/identity/agent-state.md).
 
-After send/reply, work; never sleep/poll. Check obligations before yielding. Recovery observes first; never auto-retry possible effects. [Park expiry](../protocol/delivery/reliability.md#park-retention-tap-nzjvi) keeps evidence, records withdrawal; no pane effects. Daily upkeep needs no watcher.
+Work after sends/replies. Never sleep/poll. Check duties before yielding. Observe first. Never replay possible pane effects. [Park expiry](../protocol/delivery/reliability.md#park-retention-tap-nzjvi) keeps evidence, records withdrawal; no pane effects. Daily upkeep needs no watcher.
 
 All readers treat `suspended/incapable` as stopped-like. Only public re-registration from its recorded pane clears it, never repair/rebuild/attach/resume.
 

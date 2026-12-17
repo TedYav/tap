@@ -1,3 +1,4 @@
+import { tmuxLaunchConfig } from "./support/tmux-launch";
 // tap-6g90c: a launcher-started Claude seat must be bound by its own
 // SessionStart registration (env capture), even while another TAP mutation —
 // in production, an assign still delivering to the new pane — holds the team's
@@ -43,7 +44,7 @@ function fixture() {
     PATH: `${root}/bin:${original.PATH}` });
   for (const key of ["TMUX", "TMUX_PANE", "TAP_SELF", "TAP_TMUX_SOCKET_PATH", "TAP_SERVER_EPOCH", "TAP_BOOT_ID", "TAP_LOCK_DIR"]) delete process.env[key];
   writeFileSync(join(root, ".bash_profile"), `export PATH='${process.env.PATH}'\n`);
-  writeFileSync(join(root, ".config/tap/config.toml"), `version = 3\n[presets.testseat]\nharness = "claude"\n`);
+  writeFileSync(join(root, ".config/tap/config.toml"), `version = 3\n[presets.testseat]\nharness = "claude"\n` + tmuxLaunchConfig(socket, "-L"));
   return { root, bus, registry };
 }
 

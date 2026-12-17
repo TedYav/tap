@@ -1,17 +1,31 @@
 ---
 name: discuss
-description: "When co-reviewing finished plans, reviews, or decisions, bound adversarial convergence in a driver-owned issue ledger."
+description: "Ask teammates to challenge a plan or decision and settle on a recommendation."
 argument-hint: '[plan|review|decide] [--thread ID] [--round-cap N] [CONTEXT...]'
 allowed-tools: Bash, Read, Grep, Glob, Edit, Write, Skill
 ---
 
-# /tap:discuss — the TAP-native convergence engine
+# /tap:discuss — compare ideas with teammates
 
-> The bracketed cross-reference codes (`KD*`/`F*`/`L*`) are provenance footnotes from this skill's original design work in another repo; the prose here is self-contained and does not depend on them. They are kept because they make the dogfood receipts traceable for anyone who goes looking, not because the documents are reachable from this one.
+Use this for a plan, review or decision that benefits from disagreement. One
+driver keeps the issue list. Peers challenge the work and propose changes. A
+thread ends when the issues are resolved or the round limit sends the
+remaining decisions back to the owner.
 
-`/tap:discuss` runs a bounded, adversarial loop between a driver and one or more peer CLI agents over `/tap` until they converge — measured by a **durable issue ledger draining**, not by the agents sounding satisfied (L7). Transport is the dumb TAP bus (`tap send`/`reply`/`poll`/`done`/`outstanding`); this skill is the convergence loop on top of it, plus a driver-owned ledger that makes agreement mean something. TAP moves messages and wakes panes; it decides nothing about convergence — that logic lives here (KD6).
+## Choose how to start
 
-**Why it exists:** independent models can catch errors a single model misses. In practice, joint review has corrected a hash guard, narrowed an evaluation, and resolved an existing-system boundary that individual application would have shipped incorrectly (L13). The benefit comes from peers reaching their own judgments before comparing them.
+- **Blind** (default, `mode:blind`). “What am I missing?” Get each peer's
+  own answer before sharing yours. Use this for an independent assessment.
+- **Open** (`mode:open`). “Here’s my proposal. What would break it?” Put
+  the proposal in the first ask so peers can improve it right away.
+
+Follow the caller's choice. If they leave it to you, start open when the
+proposal itself is what needs work. Otherwise start blind. No extra setup
+question. You can ask in plain language or write, for example,
+`/tap:discuss decide mode:open Should we keep this fallback?`
+
+This choice is separate from `plan`, `review` and `decide`. An open discussion
+doesn't count as an independent assessment, even when everyone agrees.
 
 ## Prerequisites
 
@@ -51,7 +65,7 @@ Every ledger/convergence sink reads `opened_by` and rejects a writer whose handl
 One thread, one driver, any number of peers. The initiator opens the thread and is its driver for the thread's life; there is no driver transfer, and a different ledger owner means a new thread. A team leader who joins as a peer carries peer weight only: leader authority covers charter changes and one-way doors, raised outside the ledger, never an item's disposition. Everything here is additive and switched on by `peers`; a thread with one peer and no `peers` field behaves exactly as before.
 
 - **Declare the participants.** At open, write `peers` into `metadata.json`: a map of handle to a hyphen-free alias, the driver included, e.g. `{"opened_by":"lead","peers":{"lead":"lead","astra-nparty":"astra","argon-nparty":"argon"}}`. Every `add` on the thread then uses `<alias>-N` (`astra-1`, `lead-clean`); `fold.sh` refuses an add under another alias or from a sender outside the map, so ids cannot collide. Map a late joiner before folding its payload. One claim per add: a bundled item cannot be half accepted. The seed may give each peer one optional lens line (what to look at first); a peer may counter it, and it never limits what a peer may raise. Identity limit: the fold verifies the bare `from` handle only (a cross-team payload also carries a courier-stamped `from_team`, which this contract does not key on), so do not seat two peers that share one bare handle on one thread.
-- **Seed every peer blind, reveal once.** Send the same round-0 ask to each peer. Reveal your candidates and every position together, only after each peer has answered or you have recorded a coverage decision for one that has not (below). A late reply is accepted and labeled not blind; a peer who had already seen your candidates is recorded in `threads/<tid>/exposure.md`, and its position counts, but not as a blind pass. Peers do not read each other's positions or the thread directory before the reveal; the files cannot enforce that, so say it in the seed.
+- **Give every peer the same starting material.** Name the opening in the first ask. For a blind opening, tell peers to avoid the thread directory and each other's answers until the reveal. Record prior exposure in `threads/<tid>/exposure.md` and label late answers after the reveal. For an open start, everyone sees the proposal up front.
 - **One round, one fold.** A round is one driver turn, the replies it requested, and the driver's fold and synthesis. Increment the counter once per round, never per peer or payload, so the cap means the same at any n. Collect the round's proposals and fold them in one `fold.sh` invocation; the fold applies them in courier placed order.
 - **Contest, then adjudicate.** When senders move one item to different statuses in one fold, or a late payload contradicts an event it could not have seen, `fold.sh` reports a `CONFLICT` and applies none of those ops; the item keeps its status. Like any unapplied op, a conflict stops that payload's ordered tail, because a later op may rest on its premise. Decide on substance, not count: write your own transition with a rationale citing both op keys, run `dispose.sh <tid> <payload>#<i> --reason <text> --by <me>` for each conflicted op (it disposes only an op a fold has refused), then re-fold so the tails resume and the thread can converge. Same-status transitions from several peers all apply, so each seat's agreement stays on the record. A peer does not accept its own finding; it may withdraw or defer one it raised, and the clean-result record's add and close travel as one batch by design. Self-acceptance never supplies another seat's agreement. Omitting an item from a payload is abstention, not assent.
 - **Account for participation.** Before any reveal, fold receipt, terminal or decision packet, account for every peer you asked: answered, or a recorded coverage decision (lens handed to another peer, scope narrowed, or the gap carried into the terminal as missing coverage). Recover with the existing moves (`tap nudge` once, re-poll on wake); no timer, no polling, and silence is never consent. When you record a coverage decision for an unanswered ask, withdraw that ask (`tap withdraw <id> -m <reason>`) so it leaves `tap outstanding` and a late reply cannot land in a thread you have closed; otherwise keep the thread open. `is-converged.sh` reads the ledger and saved proposals only; coverage is your check, and the terminal names it.
@@ -65,22 +79,24 @@ Load `references/modes.md` for the mode-specific ledger rules. In brief:
 - **review** — adversarial review of an artifact. Findings enter the ledger as `proposed`; the loop **auto-pivots correctness → polish** once correctness items drain.
 - **decide** — resolve a bounded question; returns a `decision_packet` (load `references/decision-packet.md`).
 
-## Seed without exposing the driver's candidates
+## Round 0
 
-Open with two driver payloads separated by each peer's independent reply:
+Include the thread, task, opening, round cap, question and evidence in the
+first ask. For a review, share the artifact in either opening.
 
-1. Send an **ask** containing the thread, mode, round cap, question, source pointers
-   and relevant on-disk state. Ask for the peer's own gap list or position. Keep the
-   driver's candidate answers and findings out of this payload and its linked brief.
-   Each peer reads the evidence and sends **one `tap reply` with its own view**.
-2. Only after every reply lands, send an **ask** containing the driver's candidates
-   and the questions to triage (with several peers, every position too). Each peer
-   now compares the positions and returns one proposal turn using the schema below.
+**Blind.** Keep your findings and preferred answer out of the ask and any
+linked brief. Each peer sends one `tap reply` with their own view. Account
+for every peer before revealing anything. Then share your proposal, every
+position and the questions to settle in a single second ask to each peer.
 
-For a review, the target artifact is shared evidence; the driver's review findings
-stay private until step 2. If a peer has already seen the candidates, disclose
-that exposure and do not claim a blind initial pass. Seeding is round 0; the driver
-increments the existing counter after each subsequent proposal/response cycle.
+**Open.** Include the proposed answer, its rationale and the questions to
+settle in the first ask. Ask for the strongest objection or a case the
+proposal misses. Peers can counter, refine or recommend leaving things alone.
+Skip the separate position exchange.
+
+Both paths now take one proposal turn per peer. Fold together and count once
+per proposal/response cycle. Keep the same coverage, bounds and terminal
+message. Name the opening and any prior exposure in the result.
 
 ## One proposal payload per turn
 

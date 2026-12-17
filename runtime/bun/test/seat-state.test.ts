@@ -77,6 +77,15 @@ describe("registry row gates", () => {
 
 // seat-activity.test.ts's Bash-stub cases, now native.
 describe("claude busy footer", () => {
+  test("a marked Claude draft cannot turn recent activity into idle-at-prompt", () => {
+    const rule = "─".repeat(44), up = "─── ↑ 9 more ".padEnd(44, "─"), down = "─── ↓ 9 more ".padEnd(44, "─");
+    for (const box of [[up, "  tail", rule], [rule, "❯ first", down], [up, "  middle", down], [up, "  clipped"]]) {
+      const frame = ["❯ old prompt", "✻ Working… (12s)", ...box].join("\n");
+      expect(observe({ frame, activity: "999" })).toBe("working");
+      expect(observe({ frame, activity: "1" })).toBe("unknown");
+      expect(observe({ frame, activity: "999", deps: { claudeActivity: () => "idle" } })).toBe("working");
+    }
+  });
   const idle = claude("done-real");
   // The live prompt row is "❯" + NBSP; a plain "❯ " first matches scrollback.
   const typed = (text: string) => idle.replace("❯\u00a0", `❯\u00a0${text}`);
@@ -191,6 +200,12 @@ describe("ladder", () => {
   test("R2 busy footer > R3 liveness: opencode generating over an empty box is working", () => {
     expect(observe({ row: { harness: "opencode" }, frame: "┃ \n╹▀▀▀\n esc interrupt\n" })).toBe("working");
   });
+  test("a literal OpenCode prompt glyph is a draft when checking liveness", () => {
+    const sample = (text: string) => observe({ row: { harness: "opencode" }, activity: "1000", fresh: true,
+      frame: `  ┃\n  ┃  ${text}\n  ┃\n  ┃  Build · Fixture\n  ╹▀▀▀\n` });
+    expect(sample("")).toBe("idle-at-prompt");
+    for (const glyph of ["›", "❯", "┃"]) expect(sample(glyph)).toBe("working");
+  });
   test("R3 liveness > R4 shortcuts: an empty prompt with fresh activity and transcript is idle", () => {
     expect(observe({ row: { harness: "codex" }, frame: "done\n› \n", activity: "1000", fresh: true })).toBe("idle-at-prompt");
   });
@@ -290,6 +305,12 @@ describe("real approval prompts are blocked-on-approval", () => {
 
 // Review finding: OpenCode's shell composer is blocked for delivery but is not an
 // approval prompt, so seatState keeps it out of blocked-on-approval.
+test("OpenCode Commands blocks a seat without requesting approval", () => {
+  // Real 160x42 screen, unrelated transcript rows removed and the handle replaced.
+  const frame = read("runtime/bun/test/fixtures/opencode-capture/commands-sidebar-160.txt");
+  expect(observe({ row: { harness: "opencode" }, frame })).toBe("blocked-on-menu");
+});
+
 test("an OpenCode shell-mode frame is not blocked-on-approval", () => {
   const frame = read("runtime/bun/test/fixtures/opencode-capture/shell-mode-staged-160.ansi");
   expect(observe({ row: { harness: "opencode" }, frame })).not.toBe("blocked-on-approval");

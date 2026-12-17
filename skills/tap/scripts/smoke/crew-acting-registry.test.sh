@@ -168,9 +168,12 @@ for destination in missing-lane unknown-team/lane not/a/seat driver; do
   cmp "$WORK/reply-to.before" "$WORK/CrewRegistry/.tap/team-registry.json"
 done
 assign_rc=0
-bash "$ROOT/scripts/tap.sh" crew add codex-test assignment-unavailable --assign "$WORK/brief.md" > "$WORK/assignment-unavailable.log" 2>&1 || assign_rc=$?
-[ "$assign_rc" = 1 ] && grep -q 'started.*not assigned' "$WORK/assignment-unavailable.log" || {
-  cat "$WORK/assignment-unavailable.log"; echo 'unverified assignment did not report the started crew'; exit 1;
+before_windows="$(wc -l < "$CREW_WINDOWS")"
+bash "$ROOT/scripts/tap.sh" crew add codex-test assignment-unavailable --assign "$WORK/brief.md" > "$WORK/assignment.out" 2> "$WORK/assignment.err" || assign_rc=$?
+[ "$assign_rc" = 1 ] && [ "$(wc -l < "$CREW_WINDOWS")" -eq "$((before_windows+1))" ] &&
+  grep -q 'started CrewRegistry/assignment-unavailable' "$WORK/assignment.out" &&
+  grep -q 'not assigned.*do not rerun crew add.*tap doctor assignment-unavailable.*accepted.*tap assign CrewRegistry/assignment-unavailable' "$WORK/assignment.err" || {
+  cat "$WORK/assignment.out" "$WORK/assignment.err"; echo 'expected one crew and a conditional assignment retry'; exit 1;
 }
 python3 - "$WORK" <<'PY'
 import json,pathlib,sys

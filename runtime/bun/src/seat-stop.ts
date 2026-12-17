@@ -3,7 +3,8 @@ import { crewFamilyHandles } from "./crew-ownership";
 import { TapError } from "./context";
 import type { Seat } from "./registry";
 import { destructiveSessionTarget, isPaneId } from "./lifecycle-target";
-import { bootId, bootIdsMatch, serverEpochFromRaw, tmuxReadOnly, type Run } from "./tmux";
+import { staleSeatGeneration } from "./launcher/generation";
+import { bootId, bootIdsMatch, physicalSocketPath, serverEpochFromRaw, tmuxReadOnly, type Run } from "./tmux";
 function fail(errorClass: string, detail: string): never {
   throw new TapError(1, errorClass, "inspect the seat and selected tmux server", detail);
 }
@@ -71,6 +72,24 @@ export function liveOwnerSeat(seats: Record<string, Seat>, owner: string, snapsh
     if (members.every(p => owned.has(p.id))) return undefined;
   }
   return liveSeat(row, String(row.session), snapshot);
+}
+
+/** After liveOwnerSeat, use that same observation for the co-tenant check.
+ * A stopped seat can keep the number tmux has since reassigned to the owner.
+ * A session claim or a claim on any other live pane still blocks the stop. */
+export function sharesStopSession(owner: Seat, other: Seat, snapshot: SeatSnapshot): boolean {
+  if (other.session === owner.session) return true;
+  const pane = snapshot.panes.find(p => p.id === other.pane_id && p.session === owner.session);
+  if (!pane) return false;
+  if (pane.id !== owner.pane_id || typeof other.session !== "string" || !other.session
+      || other.status !== "suspended" || other.status_reason !== "session_stopped"
+      || !other.server_epoch || other.server_epoch === snapshot.epoch
+      || owner.server_epoch !== snapshot.epoch || snapshot.epoch !== `srv:${pane.rawEpoch}`
+      || owner.server_socket !== physicalSocketPath()) return true;
+  return !staleSeatGeneration(other, {
+    socket: owner.server_socket, epoch: snapshot.epoch,
+    boot: typeof owner.boot_id === "string" ? owner.boot_id : null,
+  });
 }
 
 /** The final predicate and kill run on the same tmux server, using immutable ids. */

@@ -153,17 +153,18 @@ TAP refuses to claim more than it can see.
 
 **What can happen.** Seats launched in auto mode, the default for Claude Code, Codex, Cursor and
 Antigravity, receive mail only when the composer is empty, so their drafts are left alone. In a
-bypass-mode seat, an OpenCode or Hermes seat, or a pane joined with `tap in`, a human draft is
-ephemeral by policy. It gets a
-30-second grace window (10 seconds for interrupts) and one `WAIT` snooze of two minutes; after that
-the courier backs the draft up, clears the composer and delivers. Restoration is best-effort. A
-collapsed paste label does not contain the pasted bytes, and some harnesses restore manually only.
+bypass-mode seat, an OpenCode or Hermes seat, or a pane joined with `tap in`, cautious delivery
+(`wait`, the new interactive setup default) preserves detected drafts. A forgotten draft can
+block even urgent mail indefinitely. Aggressive delivery
+(`clobber`, also the fallback without a setting) may clear a draft after 30 seconds of grace
+(at most 10 seconds for urgent mail). Typing `WAIT` snoozes once per draft for up to two minutes.
+Long multiline text can be truncated or accidentally submitted. You can lose an image or
+a paste even if its label comes back. Some harnesses require manual recovery.
 
 **Who can cause it.** Any sender — any message arriving while you type.
 
-**Why it is accepted.** Pipeline continuity wins: a courier that never touches an occupied
-composer parks every time a human is mid-thought. The retained backup and `tap draft` recovery
-are the trade.
+**Why it is accepted.** Aggressive delivery keeps a forgotten draft from stalling an unattended
+team. The courier saves what it can capture for recovery with `tap draft`.
 
 **Owned by.** [Pending input](skills/tap/protocol/delivery/pending-input-standard-grace-then-the-clobber-pipeline-part-01.md)
 and [draft grace](skills/tap/protocol/delivery/pending-input-standard-grace-then-the-clobber-pipeline-part-02.md).

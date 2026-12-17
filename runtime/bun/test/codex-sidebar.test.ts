@@ -42,6 +42,7 @@ test("read the main draft and verify only the main wire", () => {
   expect(classifySubmitFrame(draft, "codex", wire, "118", true).state).toBe("changed");
   expect(composerHoldsExactly(split(wire), "codex", wire)).toBe(true);
   expect(classifySubmitFrame(split(wire), "codex", wire, "118", true).state).toBe("staged");
+  expect(composerHoldsExactly(split(wire).replace("ultra fast", "persistent"), "codex", wire)).toBe(true);
 });
 
 test("sidebar keyboard focus withholds delivery including a wire shown in the side chat", () => {

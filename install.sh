@@ -78,6 +78,9 @@ Usage: ./install.sh [--sync] [--setup] [--verbose] [--report]
              reason), absent. After installing a missing harness, run
              ./install.sh --sync once to wire it.
 
+             A warning about the hook command path means installation will
+             stop before wiring. Use a TAP path without spaces or shell punctuation.
+
   default  Relink tap + skills from THIS checkout. Real/default targets are
            refused from a linked worktree (run from the persistent primary).
            After relink, reports whether origin/main is an ancestor of HEAD.
@@ -119,6 +122,11 @@ Repository-local policy (git attributes; a checkout that sets none gets neither)
 Installs TAP's pinned fzf in its private tools directory before relinking.
 The initial install downloads and verifies a platform archive; later installs
 can reuse its verified cache offline. User fzf installations are untouched.
+If another command occupies the install path, set TAP_INSTALL_BIN to a
+directory with no tap command. TAP preserves unrecognized ingest links.
+With linked Claude settings, Cursor hooks or Codex config.toml, TAP skips
+the session and shell hooks. Before installing, check how TAP handles
+Claude's permission observer, Codex AGENTS.md and Antigravity hooks separately.
 
 Claude and Codex use the complete TAP skill plugin; other hosts use prefixed
 skill links. Disabled plugins are not refreshed. Codex refresh uses native add,
@@ -379,6 +387,55 @@ for target_spec in "${INSTALL_TARGET_SPECS[@]}"; do
 done
 unset target_spec target_var target_env_and_default target_env target_default
 
+INGEST_DIR="$INDEX_HOME/ingest"
+INGEST_CONTRACT_TARGET="$INGEST_DIR/README.md"
+INGEST_CONTRACT_SOURCE="$REPO/skills/lead/references/ingest/README.md"
+
+# Capture evidence before --init changes the manifest's repo. Only a link
+# still matching that record may be replaced, even if its target is gone.
+tap_install_prior_link() {
+  [ -L "$1" ] || return 0
+  [ "$(readlink "$1" 2>/dev/null || true)" != "$REPO/$2" ] || return 0
+  tap_bun "$REPO/runtime/bun/src/install-hooks.ts" prior-link "$INDEX_HOME/install-manifest.json" "$1" "$2" || true
+}
+
+tap_install_link_action() {
+  local path="$1" source="$2" prior="$3" current parent="${1%/*}"
+  if [ ! -d "$parent" ] && { [ -L "$parent" ] || [ -e "$parent" ]; }; then
+    echo blocked; return
+  fi
+  if [ -L "$path" ]; then
+    current="$(readlink "$path" 2>/dev/null || true)"
+    if [ "$current" = "$source" ]; then echo keep; return; fi
+    if [ -n "$prior" ] && [ "$current" = "$prior" ]; then echo relink; return; fi
+    # Keep relative links to this checkout without claiming them in the manifest.
+    if [ "$path" -ef "$source" ]; then echo keep; return; fi
+  elif [ ! -e "$path" ]; then
+    echo create; return
+  fi
+  echo preserve
+}
+
+tap_install_refuse_command() {
+  local cause="refusing to replace user-owned $BIN_DIR/tap" next="set TAP_INSTALL_BIN to an absolute directory with no tap command"
+  if [ "$1" = blocked ]; then
+    cause="$BIN_DIR is not a usable directory"
+  elif [ -L "$BIN_DIR/tap" ]; then
+    cause="refusing to replace unrecognized symlink $BIN_DIR/tap"
+    next="if this is a leftover TAP link, move it aside; otherwise $next"
+  fi
+  echo "install: $cause; next: $next and rerun ./install.sh" >&2
+  exit 1
+}
+
+tap_install_check_links() {
+  local action
+  old_bin_target="$(tap_install_prior_link "$BIN_DIR/tap" bin/tap)"
+  action="$(tap_install_link_action "$BIN_DIR/tap" "$REPO/bin/tap" "$old_bin_target")"
+  case "$action" in blocked|preserve) tap_install_refuse_command "$action" ;; esac
+  old_ingest_target="$(tap_install_prior_link "$INGEST_CONTRACT_TARGET" skills/lead/references/ingest/README.md)"
+}
+
 # --- Which harness homes to wire (tap-gjwtw) -----------------------------------
 # A harness home is wired only when its command is on PATH or its hooks file
 # already exists (an existing file means someone set that harness up). A bare
@@ -394,6 +451,24 @@ unset target_spec target_var target_env_and_default target_env target_default
 # tap_install_harness_wired so the report and the writes cannot differ.
 HARNESS_KEYS=()
 HARNESS_LABELS=()
+# Every unquoted hook path has the same directory and a fixed, shell-safe
+# basename. Check the actual guard command shared by all four writers. The
+# checkout uses its physical root, the release its stable installation link.
+unsafe_hook_char=""
+tap_install_check_hook_path() {
+  local LC_ALL=C
+  case "$TAP_SHELL_BODY_GUARD" in
+    *[!a-zA-Z0-9/._+@%,:-]*)
+      # Keep international folder names, including decomposed accents. Quote
+      # the offending character for display even when it is a control byte.
+      unsafe_hook_char="$(jq -an --arg path "$TAP_SHELL_BODY_GUARD" \
+        '$path | match("[^\\p{L}\\p{M}0-9/._+@%,:-]") | .string')" ;;
+  esac
+}
+if [ "$SYNC" = 0 ] && [ "${TAP_INSTALL_HOOK:-1}" = 1 ]; then
+  tap_install_check_hook_path
+fi
+
 tap_install_harness_probe_all() {
   local out key label state reason
   HARNESS_KEYS=(); HARNESS_LABELS=()
@@ -407,6 +482,19 @@ tap_install_harness_probe_all() {
     printf -v "HREASON_$key" '%s' "$reason"
     HARNESS_KEYS+=("$key"); HARNESS_LABELS+=("$label")
   done <<< "$out"
+  if [ -n "$unsafe_hook_char" ]; then
+    for key in claude codex cursor gemini; do
+      tap_install_harness_wired "$key" || continue
+      local action="REFUSED"
+      if [ "$REPORT" = 1 ]; then action="WARNING: install would refuse hook wiring"; fi
+      printf 'install: %s — %s in the hook command path %q can prevent %s hooks from running.\n' \
+        "$action" "$unsafe_hook_char" "$TAP_SHELL_BODY_GUARD" "$key" >&2
+      echo "install: next: clone or unpack TAP into a path without spaces or shell punctuation, then install there." >&2
+      echo "install: if already installed here, run ./bin/tap uninstall from this installation before moving it." >&2
+      if [ "$REPORT" = 1 ]; then return 0; fi
+      exit 1
+    done
+  fi
 }
 
 tap_install_harness_wired() {
@@ -445,7 +533,14 @@ tap_install_harness_report() {
             opencode) text="$text; session plugin wiring skipped (TAP_INSTALL_HOOK=0); skill links still managed" ;;
             gemini) text="$text; hook wiring skipped (TAP_INSTALL_HOOK=0); skill links still managed" ;;
           esac
+        elif [ "$key" = codex ] && [ -L "$CODEX_HOME/config.toml" ]; then
+          text="skipping hooks ($CODEX_HOME/config.toml is a symlink). TAP handles AGENTS.md separately"
+        elif [ "$key" = cursor ] && [ -L "$CURSOR_HOME/hooks.json" ]; then
+          text="skipping hooks ($CURSOR_HOME/hooks.json is a symlink)"
         elif [ "$key" = claude ]; then
+          if [ -L "$CLAUDE_HOME/settings.json" ]; then
+            text="skipping SessionStart and PreToolUse hooks ($CLAUDE_HOME/settings.json is a symlink)"
+          fi
           text="$text; permission-request observer $(tap_claude_permission_outcome || true)"
         fi ;;
     esac
@@ -482,7 +577,12 @@ tap_install_report_actions() {
     *) echo "install:   PATH: $BIN_DIR is not on PATH; the installer prints the export line to add and edits no shell file itself" ;;
   esac
   echo "install:   zsh completion: links $completion_dir/_tap -> $REPO/completions/_tap"
-  echo "install:   TAP state: creates $INDEX_HOME with install-manifest.json (the list tap uninstall works from) and ingest/README.md (a link into this directory); $HOME/.tap/install.lock exists only while the installer runs"
+  local ingest="ingest/README.md (a link into this directory)"
+  case "$(tap_install_link_action "$INGEST_CONTRACT_TARGET" "$INGEST_CONTRACT_SOURCE" "$old_ingest_target")" in
+    blocked) ingest="skips the ingest contract ($INGEST_DIR is not a usable directory)" ;;
+    preserve) ingest="preserves user-owned $INGEST_CONTRACT_TARGET" ;;
+  esac
+  echo "install:   TAP state: creates $INDEX_HOME with install-manifest.json (the list tap uninstall works from) and $ingest; $HOME/.tap/install.lock exists only while the installer runs"
   echo "install:   fzf: installs TAP's own pinned fzf under $INDEX_HOME/tools/fzf; the first install downloads it from github.com/junegunn/fzf and verifies its checksum, later installs reuse it; your own fzf is untouched"
   if [ -d "$AGENTS_HOME" ]; then
     echo "install:   shared skills: links TAP's skills into $AGENTS_HOME"
@@ -515,6 +615,7 @@ tap_install_report_actions() {
 }
 
 if [ "$REPORT" = 1 ]; then
+  tap_install_check_links
   tap_install_harness_report
   tap_install_report_actions
   exit 0
@@ -1098,6 +1199,11 @@ elif [ "$ARTIFACT" = 0 ] && { [ -z "$primary_root" ] || [ "$REPO" != "$primary_r
   fi
 fi
 
+# Only a suspect path needs an early read. Refuse before creating ~/.tap,
+# then check the authoritative harness list again under the normal home lock.
+# --sync has already updated the primary and re-executed its installer.
+if [ -n "$unsafe_hook_char" ]; then tap_install_harness_probe_all; fi
+
 # --- The home install lock (tap-7r3fn.207) ------------------------------------
 # Two overlapping plain installs sharing install destinations both exited 0 while
 # one left partial-failure warnings (skipped skill links, inert hooks). Every
@@ -1152,7 +1258,6 @@ tap_install_home_lock_reclaim() { # <lock> <dead_pid>
 # Repository-owned inputs are checked before the home-lock section creates
 # anything beneath $HOME, so a bad source package is refused without leaving
 # state in the user's home (install-primary-guard arm 6).
-INGEST_CONTRACT_SOURCE="$REPO/skills/lead/references/ingest/README.md"
 [ -f "$INGEST_CONTRACT_SOURCE" ] || {
   echo "install: missing ingest contract source: $INGEST_CONTRACT_SOURCE" >&2
   exit 1
@@ -1164,6 +1269,9 @@ _home_lock_start="$SECONDS"
 _home_lock_held_dir="$HOME/.tap/install.lock"
 _home_lock_announced=0
 _home_lock_holder=""
+# Avoid leaving even the lock parent on a first-run command collision.
+# Check again under the lock in case another installer got there first.
+if [ ! -d "$HOME/.tap" ]; then tap_install_check_links; fi
 mkdir -p "$HOME/.tap" 2>/dev/null || true
 while :; do
   if mkdir "$_home_lock_held_dir" 2>/dev/null; then
@@ -1238,6 +1346,7 @@ done
 export TAP_INSTALL_MANIFEST="${TAP_INDEX_HOME:-$HOME/.tap}/install-manifest.json"
 export TAP_INSTALL_REPO="$REPO"
 # Preserve prior ownership before --init changes the manifest's repo field.
+tap_install_check_links
 COMPLETION_DIR="$(dirname "$BIN_DIR")/share/zsh/site-functions"
 old_completion_target="$(tap_bun "$REPO/runtime/bun/src/install-manifest.ts" --owned-completion "$COMPLETION_DIR/_tap" 2>/dev/null || true)"
 for target_spec in "${INSTALL_TARGET_SPECS[@]}"; do
@@ -1260,8 +1369,6 @@ tap_install_mkdir() {
 # after one primary-checkout install, while preserving a user-owned regular
 # file. The source existence check runs in the source-validation section above
 # the home lock; only the target side is handled here.
-INGEST_DIR="$INDEX_HOME/ingest"
-INGEST_CONTRACT_TARGET="$INGEST_DIR/README.md"
 tap_install_harness_report
 # Release the install locks (if this run holds them) after the manifest is recorded.
 trap 'tap_install_record; tap_install_home_lock_release; tap_install_sync_lock_release' EXIT
@@ -1271,11 +1378,18 @@ trap 'exit 143' TERM
 tap_bun "$REPO/runtime/bun/src/install-fzf.ts"
 tap_install_record --init
 tap_install_record
-tap_install_mkdir "$INGEST_DIR"
-if [ -e "$INGEST_CONTRACT_TARGET" ] && [ ! -L "$INGEST_CONTRACT_TARGET" ]; then
-  echo "install: skipped ingest contract — $INGEST_CONTRACT_TARGET exists and is not a symlink (refusing to replace)" >&2
+ingest_action="$(tap_install_link_action "$INGEST_CONTRACT_TARGET" "$INGEST_CONTRACT_SOURCE" "$old_ingest_target")"
+if [ "$ingest_action" = blocked ]; then
+  echo "install: skipped ingest contract — $INGEST_DIR is not a usable directory; next: repair the path and rerun ./install.sh" >&2
+elif [ "$ingest_action" = preserve ]; then
+  reason="exists and is not a symlink"
+  if [ -L "$INGEST_CONTRACT_TARGET" ]; then reason="is an unrecognized symlink"; fi
+  echo "install: skipped ingest contract — $INGEST_CONTRACT_TARGET $reason; next: to use TAP's copy, move that path aside and rerun ./install.sh" >&2
 else
-  [ "$(readlink "$INGEST_CONTRACT_TARGET" 2>/dev/null || true)" = "$INGEST_CONTRACT_SOURCE" ] || ln -sfn "$INGEST_CONTRACT_SOURCE" "$INGEST_CONTRACT_TARGET"
+  case "$ingest_action" in
+    create) tap_install_mkdir "$INGEST_DIR"; ln -s "$INGEST_CONTRACT_SOURCE" "$INGEST_CONTRACT_TARGET" ;;
+    relink) ln -sfn "$INGEST_CONTRACT_SOURCE" "$INGEST_CONTRACT_TARGET" ;;
+  esac
   install_detail "install: linked ingest contract $INGEST_CONTRACT_TARGET -> $INGEST_CONTRACT_SOURCE"
 fi
 
@@ -1347,11 +1461,12 @@ link_user_skills() {
 }
 
 tap_install_mkdir "$BIN_DIR"
-if [ -e "$BIN_DIR/tap" ] && [ ! -L "$BIN_DIR/tap" ]; then
-  echo "install: refusing to replace user-owned $BIN_DIR/tap; next: choose TAP_INSTALL_BIN or move that file" >&2
-  exit 1
-fi
-[ "$(readlink "$BIN_DIR/tap" 2>/dev/null || true)" = "$REPO/bin/tap" ] || ln -sfn "$REPO/bin/tap" "$BIN_DIR/tap"
+bin_action="$(tap_install_link_action "$BIN_DIR/tap" "$REPO/bin/tap" "$old_bin_target")"
+case "$bin_action" in
+  create) ln -s "$REPO/bin/tap" "$BIN_DIR/tap" ;;
+  relink) ln -sfn "$REPO/bin/tap" "$BIN_DIR/tap" ;;
+  blocked|preserve) tap_install_refuse_command "$bin_action" ;;
+esac
 if [ -z "${TAP_INSTALL_BIN:-}" ]; then tap_install_record --migrate-bin; fi
 echo "install: linked $BIN_DIR/tap -> $REPO/bin/tap"
 
@@ -1402,7 +1517,9 @@ if tap_install_harness_wired claude; then
   # even on a run that opts out of installing NEW hooks (tap-pkoq precedent —
   # "stop adding" leaves every already-installed seat still spammed until
   # something actively removes it).
-  tap_bun "$REPO/runtime/bun/src/install-roster-hook-cleanup.ts" claude "$CLAUDE_HOME/settings.json"
+  if [ ! -L "$CLAUDE_HOME/settings.json" ] && [ -f "$CLAUDE_HOME/settings.json" ]; then
+    tap_bun "$REPO/runtime/bun/src/install-roster-hook-cleanup.ts" claude "$CLAUDE_HOME/settings.json"
+  fi
 fi
 
 # --- Hermes: user-level skills ------------------------------------------------
@@ -1453,7 +1570,9 @@ if [ "${TAP_INSTALL_HOOK:-1}" = 1 ] && tap_install_harness_wired cursor; then
   # repaired by ./install.sh --sync; idempotent when there is nothing
   # to remove. Logic lives in its own script so a smoke test can drive it
   # without running this installer.
-  tap_bun "$REPO/runtime/bun/src/install-roster-hook-cleanup.ts" cursor "$CURSOR_HOME/hooks.json"
+  if [ ! -L "$CURSOR_HOME/hooks.json" ] && [ -f "$CURSOR_HOME/hooks.json" ]; then
+    tap_bun "$REPO/runtime/bun/src/install-roster-hook-cleanup.ts" cursor "$CURSOR_HOME/hooks.json"
+  fi
 elif [ "${TAP_INSTALL_HOOK:-1}" = 1 ] && ! tap_install_harness_skipped cursor; then
   install_detail "install: skipped Cursor hooks — $CURSOR_HOME does not exist"
 fi
@@ -1675,8 +1794,8 @@ config_path="${XDG_CONFIG_HOME:-$HOME/.config}/tap/config.toml"
 if [ "$SETUP" = 1 ] || { [ "$SYNC" = 0 ] && [ "${TAP_INSTALL_SYNC_REEXEC:-0}" != 1 ] && [ -t 0 ] && [ -t 1 ] && [ ! -e "$config_path" ]; }; then
   tap_install_record
   if bash "$REPO/bin/tap" setup --machine; then SETUP_RAN=1; else SETUP_RAN=2; echo "install: setup incomplete: rerun tap setup --machine" >&2; fi
-  # Offered with the same first-run setup, never on an ordinary sync; one source line in tmux.conf, removable with `tap keybinding remove`.
-  if [ -t 0 ] && [ -t 1 ] && [ "$TMUX_FLOOR_OK" = 1 ]; then
+  # A cancelled or failed setup must not offer more changes to the user's terminal.
+  if [ "$SETUP_RAN" = 1 ] && [ -t 0 ] && [ -t 1 ] && [ "$TMUX_FLOOR_OK" = 1 ]; then
     printf '%s [Y/n] ' "$TMUX_KEYBINDING_QUESTION"
     read -r _kb_answer || _kb_answer=n
     case "${_kb_answer:-Y}" in

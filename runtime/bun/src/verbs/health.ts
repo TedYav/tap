@@ -7,7 +7,7 @@ import { repoRoot, resolveBus } from "../bushome";
 import { debugAttention } from "../debug-capture";
 import { injectionFaultOrRefuse } from "./injection-fault";
 import { ensureAscii } from "../fsatomic";
-import { envelopeField } from "../envelope";
+import { envelopeField, readEnvelopeHeader } from "../envelope";
 import { registryEventsPath } from "../events";
 import { dispatcherLiveness, pidAlive } from "../watch-sidecar";
 import { armPath, notifyPath } from "../watch-notice";
@@ -112,7 +112,7 @@ function readPayloads(busHome: string, now: number): PayloadEntry[] {
     // can still be an unsettled obligation — dropping it would let an
     // unhealthy bus read healthy.
     try {
-      raw = readFileSync(file.path, "utf8");
+      raw = readEnvelopeHeader(file.path);
     } catch {
       raw = "";
     }

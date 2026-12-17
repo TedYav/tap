@@ -11,12 +11,30 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { digestDraftPlan } from "../src/injection-behavior";
+import { inputBackupBody } from "../src/input-backup";
 import { acquirePaneLock } from "../src/panelock";
+import { recordLockPark } from "../src/lock-attribution";
+import { queueExplanation } from "../src/queue-explanation";
 import { AGENT_INTERRUPT_ATTRIBUTION, phaseRows, interruptNotice } from "../src/submit-phase";
+import { assertSentinelWire, attributeInterrupt } from "../src/sentinel";
 
 import { effects, fixture, flashes, notices, releaseScratch, run, routeOf } from "./support/send-delivery-fixture";
 
 afterAll(releaseScratch, 40_000);
+
+test("parked interrupt attribution touches only the producer's urgent tag", () => {
+  for (const suffix of ["", ' preview="urgent agent-interrupt"', " path=/dir/urgent agent-interrupt", ": body urgent"]) {
+    const start = "[[TAP v0.23 note team/urgent escalate urgent";
+    const tagged = attributeInterrupt(start + suffix + "]]");
+    expect(tagged).toBe(start + " agent-interrupt" + suffix + "]]");
+    assertSentinelWire(tagged);
+    expect(attributeInterrupt(tagged)).toBe(tagged);
+  }
+  for (const body of ["note urgent", "ask team/id retry", "note id: urgent", 'ask id preview="urgent"', "nudge"]) {
+    const original = `[[TAP v0.23 ${body}]]`;
+    expect(attributeInterrupt(original)).toBe(original);
+  }
+});
 
 const attemptedCount = (fx: ReturnType<typeof fixture>): number => {
   const receipts = join(fx.bus, "receipts");
@@ -58,6 +76,46 @@ function expireAndDrain(fx: ReturnType<typeof fixture>) {
 }
 
 describe("U4: the interrupt class delivers natively", () => {
+  test("the real waiter flashes through edits, then delivers once when the last draft is forgotten", async () => {
+    const fx = fixture({ draft: "synthetic draft", harness: "cursor" });
+    fx.env.FAKE_CLEAR_INPUT = "1";
+    expect(run(fx, ["send", "rb", "-m", "hello", "--id", "typing"]).receipt.status).toBe("queued");
+    const record = protectionRecord(fx);
+    const state = () => JSON.parse(readFileSync(record, "utf8"));
+    const base = Date.now() + 1800;
+    writeFileSync(record, JSON.stringify({ ...state(), graceUntil: base }));
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/spool-waiter.ts"), "typing"], {
+      cwd: fx.wt, env: { ...fx.env, TAP_HOME: fx.bus, TAP_SPOOL_DELIVERER_DELAYS: "1" }, stdout: "pipe", stderr: "pipe",
+    });
+    try {
+      let last = "";
+      const red = () => flashes(fx).filter(c => c === "bg=red").length;
+      for (let tick = 0; tick < 28 && (tick < 12 || red() < 2); tick++) {
+        await Bun.sleep(250);
+        last = "synthetic draft " + tick;
+        writeFileSync(fx.env.FAKE_BAND!, last);
+        expect(attemptedCount(fx)).toBe(0);
+      }
+      const held = state();
+      expect(held.graceUntil).toBe(base);
+      expect(held.quietUntil).toBeGreaterThan(Date.now());
+      expect(JSON.stringify(held)).not.toContain("synthetic");
+      expect(red()).toBeGreaterThanOrEqual(2);
+      const exit = await Promise.race([child.exited, Bun.sleep(15000).then(() => "timeout")]);
+      if (exit === "timeout") { child.kill(); await child.exited; }
+      const stderr = await new Response(child.stderr).text();
+      expect(exit, stderr).toBe(0);
+      expect(existsSync(join(fx.bus, "receipts/typing.sent"))).toBe(true);
+      const keys = readFileSync(fx.keys, "utf8").split("\n");
+      expect(keys.filter(line => line.includes(" C-u"))).toHaveLength(1);
+      expect(keys.filter(line => line.includes("[[TAP"))).toHaveLength(1);
+      const backups = join(fx.bus, "input-backups");
+      expect(readdirSync(backups).map(file => inputBackupBody(readFileSync(join(backups, file), "utf8")))).toEqual([last]);
+      // This fake accepts send-keys but cannot restore via paste-buffer.
+      expect(stderr).not.toContain("input backup restored");
+    } finally { if (child.exitCode === null) child.kill(); await child.exited; }
+  }, 25000);
+
   for (const hold of ["recovery", "lock"] as const) {
     test(`copy-mode cancellation waits for ${hold} ownership before any key`, () => {
       const fx = fixture({ copyMode: true, recoveryHold: hold === "recovery" });
@@ -100,6 +158,98 @@ describe("U4: the interrupt class delivers natively", () => {
     const state = JSON.parse(readFileSync(join(fx.env.TAP_INDEX_HOME!, "input-protection", records[0]!), "utf8"));
     expect(state.graceUntil - Date.now()).toBeGreaterThan(7000);
     expect(state.graceUntil - Date.now()).toBeLessThanOrEqual(10000);
+  }, 120_000);
+
+  function waitingDraft() {
+    const fx = fixture({ draft: "still typing" });
+    const dir = join(fx.env.XDG_CONFIG_HOME!, "tap");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "config.toml"), 'version=3\n[injection]\nbehavior="wait"\n');
+    fx.env.FAKE_INTERRUPT_CLEARS = fx.env.FAKE_CLEAR_INPUT = "1";
+    return fx;
+  }
+
+  test("wait warns about ordinary and urgent mail but repeated drains leave the draft alone", () => {
+    const fx = waitingDraft();
+    expect(run(fx, ["send", "rb", "-m", "one", "--id", "ordinary"]).receipt.status).toBe("queued");
+    expect(flashes(fx)).toEqual(["bg=green"]);
+    const deadline = Math.floor(JSON.parse(readFileSync(protectionRecord(fx), "utf8")).graceUntil / 1000);
+    expect(drainFixture(fx, deadline - 10).exitCode).toBe(0);
+    expect(flashes(fx)).toContain("bg=red");
+    const beforeUrgent = flashes(fx).length;
+    expect(run(fx, ["send", "rb", "-m", "two", "--id", "urgent", "--urgent"]).receipt.status).toBe("queued");
+    expect(flashes(fx).slice(beforeUrgent)).toContain("bg=red");
+    expect(expireAndDrain(fx).exitCode).toBe(0);
+    expect(drainFixture(fx).exitCode).toBe(0);
+    expect(existsSync(fx.keys)).toBe(false);
+    expect(readFileSync(fx.env.FAKE_BAND!, "utf8")).toBe("still typing");
+    expect(attemptedCount(fx)).toBe(0);
+    unlinkSync(fx.env.FAKE_BAND!);
+    fx.env.FAKE_WORKING = "1";
+    expect(drainFixture(fx).exitCode).toBe(0);
+    Bun.sleepSync(260); // The second empty observation confirms the draft is gone.
+    const released = drainFixture(fx);
+    expect(released.exitCode).toBe(0);
+    const receipts = readdirSync(join(fx.bus, "receipts"));
+    for (const id of ["ordinary", "urgent"]) expect(receipts, released.stderr.toString()).toContain(id + ".sent");
+    const keys = readFileSync(fx.keys, "utf8").split("\n");
+    expect(keys.filter(key => /Escape|C-c/.test(key))).toHaveLength(0);
+    expect(keys.filter(key => key.includes(" -l -- "))).toHaveLength(2);
+    expect(readFileSync(join(fx.bus, "payloads", "urgent.md"), "utf8")).toContain("urgency: urgent");
+  }, 120_000);
+
+  test("an urgent draft cleared inside grace retains one interrupt and one delivery", () => {
+    const fx = waitingDraft();
+    expect(run(fx, ["send", "rb", "-m", "now", "--id", "timely", "--urgent"]).receipt.status).toBe("queued");
+    recordLockPark(join(fx.bus, "spool", "timely.meta.json"), join(fx.bus, "already-released.lock"));
+    unlinkSync(fx.env.FAKE_BAND!);
+    fx.env.FAKE_WORKING = "1";
+    expect(drainFixture(fx).exitCode).toBe(0);
+    Bun.sleepSync(260);
+    expect(drainFixture(fx).exitCode).toBe(0);
+    const keys = readFileSync(fx.keys, "utf8").split("\n");
+    expect(keys.filter(key => key.includes("Escape"))).toHaveLength(1);
+    expect(keys.filter(key => key.includes(" -l -- "))).toHaveLength(1);
+    expect(existsSync(join(fx.bus, "receipts", "timely.sent"))).toBe(true);
+  }, 120_000);
+
+  for (const refused of ["before", "at"]) test(`a lock refusal ${refused} expiry keeps late urgent mail interrupt-free`, () => {
+    const fx = waitingDraft();
+    const id = "contended", metaPath = join(fx.bus, "spool", id + ".meta.json");
+    const meta = () => JSON.parse(readFileSync(metaPath, "utf8"));
+    expect(run(fx, ["send", "rb", "-m", "hold", "--id", id, "--urgent"]).receipt.status).toBe("queued");
+    if (refused === "at") expect(expireAndDrain(fx).exitCode).toBe(0);
+    const before = meta();
+    recordLockPark(metaPath, join(fx.bus, "already-released.lock"));
+    expect(queueExplanation(fx.bus, id, Date.now() / 1000 + 60, fx.env)).toContain("Lock refusal observed at");
+    expect(meta().deadline_epoch).toBe(before.deadline_epoch);
+    if (refused === "at") {
+      expect(drainFixture(fx).exitCode).toBe(0);
+      expect(meta().escalated_at).toBeUndefined();
+    }
+    expect(attemptedCount(fx)).toBe(0);
+    expect(existsSync(fx.keys)).toBe(false);
+    unlinkSync(fx.env.FAKE_BAND!);
+    fx.env.FAKE_WORKING = "1";
+    expect((refused === "at" ? drainFixture(fx) : expireAndDrain(fx)).exitCode).toBe(0);
+    Bun.sleepSync(260);
+    expect(drainFixture(fx).exitCode).toBe(0);
+    const keys = readFileSync(fx.keys, "utf8").split("\n");
+    expect(keys.filter(key => /Escape|C-c/.test(key))).toHaveLength(0);
+    expect(keys.filter(key => key.includes(" -l -- "))).toHaveLength(1);
+    expect(existsSync(join(fx.bus, "receipts", id + ".sent"))).toBe(true);
+  }, 120_000);
+
+  test("cancelling a held urgent draft delivery prevents a late interrupt", () => {
+    const fx = waitingDraft();
+    expect(run(fx, ["send", "rb", "--ask", "-m", "cancel me", "--id", "held", "--urgent"]).receipt.status).toBe("queued");
+    expect(expireAndDrain(fx).exitCode).toBe(0);
+    const cancelled = run(fx, ["cancel", "held", "--by", "ua", "--spooled"]);
+    expect(cancelled.code, cancelled.stderr).toBe(0);
+    expect(existsSync(join(fx.bus, "receipts", "held.cancelled"))).toBe(true);
+    unlinkSync(fx.env.FAKE_BAND!);
+    expect(drainFixture(fx).exitCode).toBe(0);
+    expect(existsSync(fx.keys)).toBe(false);
   }, 120_000);
 
   test("urgent shortening makes older cohort mail due despite its future per-id deadline", () => {
@@ -235,6 +385,43 @@ describe("U4: the interrupt class delivers natively", () => {
     expect(flashes(fx)).toEqual(["bg=blue", "bg=blue"]);
   }, 120_000);
 
+  test("a permission prompt at urgent clobber expiry leaves a readable ask and tells its sender once", () => {
+    const fx = fixture({ draft: "still typing" });
+    const id = "draft-prompt";
+    const queued = run(fx, ["send", "rb", "--ask", "-m", "hi", "--urgent", "--id", id]);
+    expect(queued.spool).toMatchObject([{ reason: "pending-input", policy: "urgent" }]);
+    writeFileSync(fx.env.FAKE_MODAL!, readFileSync(join(import.meta.dir, "fixtures/agent-state/claude/blocked-real.txt")));
+    expect(expireAndDrain(fx).exitCode).toBe(0);
+    const held = JSON.parse(readFileSync(join(fx.bus, "spool", id + ".meta.json"), "utf8"));
+    expect(held.waiter_lifetime).toBe("grace-window");
+    expect(held.escalated_at).toBeTruthy();
+    const notice = join(fx.bus, "payloads", id + "-draft-held.md");
+    expect(existsSync(notice)).toBe(true);
+    const body = readFileSync(notice, "utf8");
+    expect(body).toContain("to: ua\n");
+    expect(body).toContain("tap read " + id);
+    expect(body).toContain("tap cancel " + id + " --spooled");
+    expect(body).not.toContain("tap resend");
+    expect(run(fx, ["show", id], false).code).toBe(0);
+    expect(run(fx, ["resend", id, "--by", "ua"]).receipt.status).toBe("pending");
+    unlinkSync(fx.env.FAKE_MODAL!);
+    unlinkSync(fx.env.FAKE_BAND!);
+    expect(drainFixture(fx).exitCode).toBe(0);
+    Bun.sleepSync(260);
+    expect(drainFixture(fx).exitCode).toBe(0);
+    const keys = readFileSync(fx.keys, "utf8");
+    expect(keys).not.toContain("-t %7 ");
+    expect(keys.split("\n").filter(key => key.includes(" -l -- "))).toEqual([
+      expect.stringContaining(`-t %6 -l -- [[TAP v0.23 note ${id}-draft-held`),
+    ]);
+    expect(existsSync(join(fx.bus, "receipts", id + ".attempted"))).toBe(false);
+    expect(existsSync(join(fx.bus, "receipts", id + ".sent"))).toBe(false);
+    const read = run(fx, ["read", id, "--by", "rb"], false);
+    expect(read.code, read.stderr).toBe(0);
+    expect(read.stdout).toContain("hi");
+    expect(existsSync(join(fx.bus, "spool", id + ".md"))).toBe(false);
+  }, 120_000);
+
   test("urgent delivery continues its own attempt after cancelling copy mode", () => {
     const fx = fixture({ copyMode: true });
     fx.env.FAKE_CANCEL_CLEARS = "1";
@@ -294,6 +481,58 @@ describe("U4: the interrupt class delivers natively", () => {
     expect(read.stdout).toContain(`tap read: WARNING: ${AGENT_INTERRUPT_ATTRIBUTION}`);
     expect(shown.stdout).toContain(AGENT_INTERRUPT_ATTRIBUTION);
     expect(v.keys).toContain("send-keys -t <rb> -l -- [[TAP v0.23 note <id> urgent agent-interrupt]]");
+  }, 120_000);
+
+  test("an urgent ask that interrupts on its first drain attributes the Escape on the wire", () => {
+    const fx = fixture({ draft: "still typing" });
+    const id = "draft-interrupt";
+    const queued = run(fx, ["send", "rb", "--ask", "-m", "hi", "--urgent", "--id", id]);
+    expect(queued.receipt.status).toBe("queued");
+    expect(queued.keys).toEqual([]);
+    unlinkSync(fx.env.FAKE_BAND!);
+    fx.env.FAKE_WORKING = "1";
+    expect(drainFixture(fx).exitCode).toBe(0);
+    Bun.sleepSync(260);
+    expect(drainFixture(fx).exitCode).toBe(0);
+    const keys = readFileSync(fx.keys, "utf8").split("\n");
+    expect(keys.filter(key => key.endsWith(" Escape"))).toHaveLength(1);
+    expect(phaseRows(fx.bus, id).filter(row => row.phase === "interrupt-sent")).toHaveLength(1);
+    expect(interruptNotice(fx.bus, id)).toContain(AGENT_INTERRUPT_ATTRIBUTION);
+    expect(existsSync(join(fx.bus, "receipts", id + ".sent"))).toBe(true);
+    expect(keys.filter(key => key.includes(" -l -- "))).toEqual([
+      expect.stringContaining(`[[TAP v0.23 ask ${id} urgent agent-interrupt]]`),
+    ]);
+  }, 120_000);
+
+  test("a permission downgrade before drain keeps urgency without attributing an interrupt", () => {
+    const fx = fixture({ draft: "still typing" });
+    const id = "draft-auto";
+    expect(run(fx, ["send", "rb", "--ask", "-m", "hi", "--urgent", "--id", id]).receipt.status).toBe("queued");
+    const registry = JSON.parse(readFileSync(fx.registry, "utf8"));
+    registry.seats.rb.permissions = "auto";
+    writeFileSync(fx.registry, JSON.stringify(registry));
+    unlinkSync(fx.env.FAKE_BAND!);
+    expect(drainFixture(fx).exitCode).toBe(0);
+    Bun.sleepSync(260);
+    expect(drainFixture(fx).exitCode).toBe(0);
+    const keys = readFileSync(fx.keys, "utf8");
+    expect(keys).not.toContain("Escape");
+    expect(keys).toContain(`[[TAP v0.23 ask ${id} urgent]]`);
+    expect(interruptNotice(fx.bus, id)).toBeNull();
+  }, 120_000);
+
+  test("a Hermes queue submission cannot claim a bare interrupt", () => {
+    const fx = fixture({ draft: "still typing", harness: "hermes" });
+    const id = "draft-hermes";
+    expect(run(fx, ["send", "rb", "--ask", "-m", "hi", "--urgent", "--id", id]).receipt.status).toBe("queued");
+    unlinkSync(fx.env.FAKE_BAND!);
+    expect(drainFixture(fx).exitCode).toBe(0);
+    Bun.sleepSync(260);
+    expect(drainFixture(fx).exitCode).toBe(0);
+    const keys = readFileSync(fx.keys, "utf8");
+    expect(keys).toContain(`/queue [[TAP v0.23 ask ${id} urgent]]`);
+    expect(keys, JSON.stringify(phaseRows(fx.bus, id))).toContain(" Enter");
+    expect(interruptNotice(fx.bus, id)).toBeNull();
   }, 120_000);
 
   for (const chip of [false, true]) test(`the visible draft is retained before Escape can erase it (chip=${chip})`, () => {

@@ -1,3 +1,4 @@
+import { restoreDownRecord } from "./down-record";
 // Clear / restore / rollback for the TeamStop engine (U3 of the libsh-bun
 // TeamStop ladder). Port of `_tap_team_stop_clear_registry`,
 // `_tap_team_stop_restore_self_rows`, `_tap_team_stop_rollback_self_snap`,
@@ -636,6 +637,7 @@ export function rollbackSelfSnap(input: RollbackSelfSnapInput): RollbackSelfSnap
       if (!pyIsDict(cur)) continue;
       if (h in post && pyEquals(cur, postEnt)) agents[h] = ent;
     }
+    restoreDownRecord(reg, (journal as PyDoc).down);
     reg[seatKey] = agents;
     try {
       saveDoc(input.registryPath, reg);

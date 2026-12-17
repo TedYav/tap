@@ -252,6 +252,22 @@ test("co-tenants refuse under the current registry lock; stale poll membership d
   expect(f.get().seats.poll).toEqual(poll);
 }, 10_000);
 
+test("down distinguishes a recycled owner pane from a current co-tenant", () => {
+  const f = fixture();
+  const pane = tm(f.env, "new-session", "-d", "-s", "team/seat", "-P", "-F", "#{pane_id}", "sleep 120").stdout.trim();
+  const stopped = { session: "team/old", pane_id: pane, status: "suspended", status_reason: "session_stopped" };
+  f.put({ seat: row(pane), old: { ...stopped, server_epoch: "srv:1:1" } });
+  const before = f.get().seats;
+  const preview = f.run("down", "seat", "--dry-run", "--json");
+  expect(JSON.parse(preview.stdout).outcome).toBe("would_stop");
+  expect(f.get().seats).toEqual(before);
+  expect(tm(f.env, "has-session", "-t", "=team/seat").status).toBe(0);
+  expect(f.run("down", "seat", "--json").status).toBe(0);
+  expect(f.get().seats.old).toEqual(before.old);
+  expect(f.get().seats.seat.status).toBe("suspended");
+  expect(tm(f.env, "has-session", "-t", "=team/seat").status).not.toBe(0);
+}, 15_000);
+
 test("absent-session dry-run preserves rows; explicit down retires its retained crew", () => {
   const f = fixture();
   f.put({ seat: row(), crew: { crew: true, session: "team/seat", pane_id: "%2" } });
@@ -324,7 +340,21 @@ test.each(["down", "out"])("%s from a surviving crew stops that caller after its
   while (Date.now() < deadline && tm(f.env, "list-panes", "-a", "-F", "#{pane_id}").stdout.trim().split("\n").includes(child)) await Bun.sleep(50);
   const detail = [receipt, receipt + ".err"].map(path => existsSync(path) ? readFileSync(path, "utf8") : `missing ${path}`).join("\n");
   expect(tm(f.env, "list-panes", "-a", "-F", "#{pane_id}").stdout.trim().split("\n"), detail).not.toContain(child);
-  expect(f.get().seats.child).toBeUndefined();
+  if (verb === "out") expect(f.get().seats.child).toBeUndefined();
+  else expect(f.get().seats.child).toMatchObject({ status: "suspended", status_reason: "session_stopped",
+    crew_owner: "seat", crew_owner_instance: "seat|stable", instance: "child|fixture" });
   expect(JSON.parse(readFileSync(receipt, "utf8")).outcome).toBe("stop_requested");
   expect(existsSync(survived)).toBe(false);
 }, 10000);
+
+test("a parent can stop again while an earlier linked crew is still paused", () => {
+  const f = fixture();
+  const pane = tm(f.env, "new-session", "-d", "-s", "team/seat", "-P", "-F", "#{pane_id}", "sleep 120").stdout.trim();
+  f.put({ seat: row(pane), child: { crew: true, crew_owner: "seat", crew_owner_instance: "seat|stable",
+    session: "team/seat", status: "suspended", status_reason: "session_stopped" } });
+  const prior = f.get().seats.child;
+  const result = f.run("down", "seat", "--json");
+  expect(result.status, result.stderr + result.stdout).toBe(0);
+  expect(JSON.parse(result.stdout)).toMatchObject({ outcome: "stopped", crews: [] });
+  expect(f.get().seats.child).toEqual(prior);
+});

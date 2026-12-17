@@ -471,10 +471,11 @@ function nudge(argv: string[], scriptsDir: string, families: ReadonlySet<string>
     const buses = [...new Set([ctx.bus.home, ...(argvSel?.rootReal ? [busForRoot(argvSel.rootReal)] : [])])];
     return buses.flatMap(bus => typedWires(ladderPaneId, { epoch, bus }));
   };
+  const allowPalette = policy.source === "config" && policy.mode === "aggressive" && !boundary && !parentRun;
   if (dryRun) {
     const staged = sentinelInputTail(frame, paneCmd) ?? "";
-    const lines = previewLadder({ harness: paneCmd, interrupt, wire, label: toLabel || pane, deliver: deliver && ladderHandle !== "" },
-      tmuxReadOnly(["capture-pane", "-p", "-e", "-J", "-t", pane]).stdout, composerRead(pane, paneCmd),
+    const lines = previewLadder({ harness: paneCmd, interrupt, wire, label: toLabel || pane, deliver: deliver && ladderHandle !== "", allowPalette },
+      frame, composerRead(pane, paneCmd),
       anchoredSentinelInput(staged) && visibleSentinel(frame, paneCmd) !== null || typedWireTail(staged, typedForLadder()));
     out(`tap nudge: dry run plan for ${toLabel || pane} (${pane}); nothing sent\n${lines.map(line => `  ${line}\n`).join("")}`);
     return 0;
@@ -522,7 +523,7 @@ function nudge(argv: string[], scriptsDir: string, families: ReadonlySet<string>
     } finally { if (prior === undefined) delete process.env.TAP_RECOVERY_RUN; else process.env.TAP_RECOVERY_RUN = prior; }
   };
   try {
-    exitCode = runLadder({ harness: paneCmd, interrupt, wire, label: toLabel || pane, deliver,
+    exitCode = runLadder({ harness: paneCmd, interrupt, wire, label: toLabel || pane, deliver, allowPalette,
       guard: boundary?.check, selection, stagedOnly: Boolean(boundary?.stagedId) },
       ladderIo(ensureRun, pane, ladderPaneId, paneCmd, stagedInRun, out));
     return exitCode;
@@ -730,7 +731,7 @@ function ladderIo(run: () => string, pane: string, paneId: string, harness: stri
   staged: (reobserve: boolean) => number | null, out: (text: string) => void): LadderIO {
   return {
     frame() {
-      const captured = tmuxReadOnly(["capture-pane", "-p", "-e", "-J", "-t", paneId]);
+      const captured = tmuxReadOnly(["capture-pane", "-p", "-e", ...(harness === "opencode" ? [] : ["-J"]), "-t", paneId]);
       if (captured.code !== 0 || captured.rateLimited) throw new Error(`pane '${pane}' frame unavailable`);
       return captured.stdout;
     },

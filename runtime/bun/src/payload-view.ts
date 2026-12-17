@@ -11,7 +11,7 @@ import { isOldStoreRefusal } from "./register-authority";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { addresseeGrant, historyDirForBus } from "./addressee-grant";
-import { envelopeField, validateEnvelope } from "./envelope";
+import { envelopeField, readEnvelopeHeader, validateEnvelope } from "./envelope";
 import { TapError, type Context } from "./context";
 import { markerSelectedIndex, readIndexJson } from "./index-home";
 import { archivedHistoryPayload, archivedIdsWithSuffix } from "./bus-archive-index";
@@ -503,7 +503,7 @@ export interface GrantContext { busHome?: string; registryPath: string; marker: 
 export function spoolAuthorized(payload: string, actor: string, grant: GrantContext): boolean {
   const id = basename(payload).slice(0, -3);
   let raw: string;
-  try { raw = readFileSync(payload, "utf8"); } catch { return false; }
+  try { raw = readEnvelopeHeader(payload); } catch { return false; }
   if (!validateEnvelope(raw).ok) return false;
   const field = (key: string) => envelopeField(raw, key) ?? "";
   if (field("id") !== id) return false;

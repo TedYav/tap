@@ -1,11 +1,14 @@
 ---
 name: conduct
-description: "When chartered by a skip-level TAP leader, run the lane round-loop for staffing, dispatch, review routing, and escalation."
+description: "Coordinate teammates, triage updates, and flag what needs the leader’s attention."
 argument-hint: '[charter-payload-id]'
 allowed-tools: 'Bash, Read, Grep, Glob, Edit, Write'
 ---
 
-# /tap:conduct — conducting a lane under a skip-level leader
+# /tap:conduct — keep the team leader focused
+
+Handle routine coordination directly with teammates. Batch progress into
+short updates and bring the leader decisions, blockers and changes of scope.
 
 The optional compatibility wrapper is named `conductor`; `lieutenant` is retired.
 Use `tap-conduct` in new charters and prose.

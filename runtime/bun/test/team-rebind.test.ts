@@ -327,3 +327,39 @@ test("skipped rows render and serialize their remediation next", () => {
   expect(finding.next).toBe("retry tap team doctor after the seat's next turn");
   expect(finding.detail.next).toBe("retry tap team doctor after the seat's next turn");
 });
+
+test("doctor can repair a crew in a linked worktree without changing its owner or adopting a different expected ID", () => {
+  const sid = "11111111-1111-4111-8111-111111111111";
+  const ps = "100 1 Fri Sep  5 01:00:00 2026 /bin/zsh\n101 100 Fri Sep  5 01:00:01 2026 claude\n";
+  const { f, row, home, door } = processTierFixture("claude", ps, "");
+  const cwd = join(home2(), "linked");
+  for (const args of [["init", "-q"], ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "fixture"], ["worktree", "add", "-qb", "crew", cwd]]) {
+    const r = spawnSync("git", args, { encoding: "utf8" });
+    expect(r.status, r.stderr).toBe(0);
+  }
+  const sessions = join(home, ".claude/sessions"); mkdirSync(sessions, { recursive: true });
+  writeFileSync(join(sessions, "101.json"), JSON.stringify({ pid: 101, sessionId: sid, cwd, procStart: "Fri Sep  5 01:00:01 2026", kind: "interactive" }));
+  const missing = { decision: "unavailable", reason: "timeout" };
+  const crew = { crew: true, cwd, crew_owner: "owner", crew_owner_instance: "owner-one", crew_identity_capture: missing,
+    identity_capture: undefined, launch_workdir: undefined };
+  expect(door(crew)[0].detail.outcome).toBe("would_repair");
+  expect(f.get().seats.seat.crew_identity_capture).toEqual(missing);
+  const fix = () => {
+    const result = spawnSync(process.execPath, [resolve(import.meta.dir, "../main.ts"), "team", "doctor", "--fix", "--only", "session-binding", "--json"],
+      { encoding: "utf8", env: process.env, cwd: process.cwd() });
+    expect(result.status, result.stderr).toBe(0);
+    return JSON.parse(result.stdout).findings[0].detail.outcome;
+  };
+  expect(fix()).toBe("repaired");
+  expect(f.get().seats.seat).toMatchObject({ crew_owner: "owner", crew_owner_instance: "owner-one", registered_from_worktree: row.registered_from_worktree,
+    harness_session_id: sid, crew_identity_capture: { decision: "accepted", observed_harness_session_id: sid },
+    identity_capture_result: { mode: "operator_rebind" } });
+  const repaired = f.raw();
+  expect(fix()).toBe("unchanged");
+  expect(f.raw()).toBe(repaired);
+  expect(door({ ...crew, crew_identity_capture: { decision: "quarantined" } })[0].detail.outcome).toBe("skipped");
+  door({ ...crew, identity_capture: { mode: "exact_resume", expected_harness_session_id: "different" } });
+  const before = f.raw();
+  expect(fix()).toBe("skipped");
+  expect(f.raw()).toBe(before);
+});

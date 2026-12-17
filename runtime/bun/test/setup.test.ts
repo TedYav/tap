@@ -181,6 +181,41 @@ test("user diagnostics remain read-only and malformed shapes abort before repo c
   }
 });
 
+for (const shape of ["settings link", "directory link", "hard link"]) {
+  test(`repo cleanup leaves a ${shape} and its retired hook for manual review`, () => {
+    const f = fixture(true, "project"), dir = join(f.cwd, ".claude"), shared = join(f.root, "shared");
+    const path = join(dir, "settings.json"), other = join(shared, "settings.json");
+    const raw = JSON.stringify({theme:"dark",hooks:{SessionStart:[{hooks:[{command:retired}]}]}});
+    mkdirSync(shared); writeFileSync(other, raw);
+    if (shape === "directory link") symlinkSync(shared, dir);
+    else {
+      mkdirSync(dir);
+      if (shape === "hard link") linkSync(other, path);
+      else symlinkSync(other, path);
+    }
+    const before = lstatSync(path);
+    const result = run(f, ["--yes"]);
+    expect(result.code).toBe(0);
+    expect(lstatSync(path).ino).toBe(before.ino);
+    expect(readFileSync(other, "utf8")).toBe(raw);
+    expect(result.err).toContain(".claude/settings.json");
+    expect(result.err).toContain(retired);
+    expect(result.out).not.toContain("stripped retired");
+  });
+}
+
+test("repo cleanup preserves unrelated empty hook groups and an existing neighbor file", () => {
+  const f = fixture(true, "project"), dir = join(f.cwd, ".claude"), path = join(dir, "settings.json");
+  const spare = path + ".tap-tmp";
+  mkdirSync(dir); writeFileSync(spare, "private note");
+  writeFileSync(path, JSON.stringify({hooks:{SessionStart:[{hooks:[]},{hooks:[{command:retired}]}]}}), {mode:0o600});
+  const result = run(f, ["--yes"]);
+  expect(result.code).toBe(0);
+  expect(readFileSync(spare, "utf8")).toBe("private note");
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({hooks:{SessionStart:[{hooks:[]}]}});
+  expect(statSync(path).mode & 0o777).toBe(0o600);
+});
+
 test("repo cleanup removes only the exact hook and preserves metadata and wide numbers", () => {
   const f = fixture(true, "project"); mkdirSync(join(f.cwd, ".claude")); const path = join(f.cwd, ".claude/settings.json");
   const command = JSON.stringify(retired), other = JSON.stringify(retired + " --keep");

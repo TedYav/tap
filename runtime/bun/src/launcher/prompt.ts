@@ -161,24 +161,26 @@ function choiceRow([key, label, gloss, unavailable]: ChoiceOption, labelWidth: n
   return unavailable && grey ? `${GREY}${text}${UNGREY}\n` : `${text}\n`;
 }
 
+type ChoiceKeys = { quit: string; ignoreCase?: boolean };
+
 /** prompt_choice: a single-key chooser; Enter takes the default, a bare Esc quits.
  *  An unavailable row stays listed (greyed, or "(unavailable: reason)" without colour)
  *  and its key only says why before the menu returns. */
-export function promptChoice(verb: string, question: string, options: ChoiceOption[], fallback: string): string {
+export function promptChoice(verb: string, question: string, options: ChoiceOption[], fallback: string, keys: ChoiceKeys = { quit: "q" }): string {
   const resume = suspendLaunchProgress();
-  try { return askChoice(verb, question, options, fallback); } finally { resume(); }
+  try { return askChoice(verb, question, options, fallback, keys); } finally { resume(); }
 }
 
-function askChoice(verb: string, question: string, options: ChoiceOption[], fallback: string): string {
+function askChoice(verb: string, question: string, options: ChoiceOption[], fallback: string, { quit, ignoreCase }: ChoiceKeys): string {
   if (!callerHasTty()) throw new InvocationError("interactive prompt requires a TTY");
   const keys = options.map(([key]) => key);
   const enabled = options.filter(option => !option[3]).map(([key]) => key);
   if (!options.length || keys.some(key => key.length !== 1 || key === "\n" || key === "|")
-      || !enabled.includes(fallback) || !enabled.includes("q")
+      || !enabled.includes(fallback) || !enabled.includes(quit)
       || options.some(([, label, gloss]) => !label || !gloss || /\n/.test(label + gloss))) {
     // Unlike prompt_choice, a pipe is allowed: nothing here parses a delimited
     // row, and instance ids (handle|hex) sit in the departed-restore gloss.
-    throw new Error("choice options must be one-character key, label, gloss triples including q and the default");
+    throw new Error("choice options must be one-character key, label, gloss triples including the exit key and the default");
   }
   const width = terminalColumns();
   const grey = promptGreyCapable();
@@ -204,8 +206,8 @@ function askChoice(verb: string, question: string, options: ChoiceOption[], fall
     else if (answer === "\x1b") {
       let sequence = "";
       for (let more = readByte(DRAIN_KEY); more.length; more = readByte(DRAIN_KEY)) sequence += decode(more);
-      answer = sequence ? "" : "q";
-    }
+      answer = sequence ? "" : quit;
+    } else if (ignoreCase) answer = answer.toLowerCase();
     const unavailable = options.find(option => option[0] === answer && option[3]);
     if (unavailable) { process.stderr.write(`tap ${verb}: ${unavailable[1]} is unavailable: ${unavailable[2]}\n`); continue; }
     if (keys.includes(answer)) return answer;

@@ -261,7 +261,7 @@ test("claude: the scrolled witness needs the pane's real height", () => {
   const frame = scrolled("ansi");
   // No height, or a height whose cap is not this box's (40 and 41 share a cap of 15): the verdict is today's.
   for (const height of [undefined, 0, -40, 40.5, 39, 42, 60]) {
-    expect(classifyPane(frame, "claude", false, height)).toEqual({ kind: "ready" });
+    expect(classifyPane(frame, "claude", false, height).kind).toBe("ready");
     expect(readiness("claude", frame, height)).toBe("ready");
   }
   // Extra rows above the composer change nothing: the box's own rows and the
@@ -274,7 +274,7 @@ test("claude: a blank box below the cap still reads ready", () => {
   // Fourteen blank rows in a 40-row pane: one short of the 15-row cap.
   const lines = scrolled("txt").split("\n");
   const short = ["", ...lines.slice(0, 23), ...lines.slice(24)].join("\n");
-  expect(classifyPane(short, "claude", false, 40)).toEqual({ kind: "ready" });
+  expect(classifyPane(short, "claude", false, 40)).toEqual({ kind: "ready", claudeComposer: { columns: 96, rows: 15 } });
   expect(readiness("claude", short, 40)).toBe("ready");
 });
 

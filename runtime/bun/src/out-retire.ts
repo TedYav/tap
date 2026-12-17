@@ -18,7 +18,7 @@ import { validToken } from "./ids";
 import { acquireRegistryLock, type RegistryLock } from "./panelock";
 import { canonicalSessionName, isPaneId, lifecycleDisposition, tmuxFateStopsNamedSession, type LifecycleDisposition } from "./lifecycle-target";
 import { dismissCrew } from "./crew-lifecycle";
-import { liveOwnerSeat, ownedCrewRows, seatSnapshot, stopExactPane } from "./seat-stop";
+import { liveOwnerSeat, ownedCrewRows, seatSnapshot, sharesStopSession, stopExactPane } from "./seat-stop";
 import { mintInstanceId, resolveHandleByPane, type Seat } from "./registry";
 import { acquireResetMutationLock, assertResetUnfenced, markResetGenerationReused, resetFenceRefusal } from "./reset";
 import { assertSelectionCurrent, parseTarget, SelectorError, type Selection } from "./selector";
@@ -1036,8 +1036,7 @@ function killTransaction(ctx: Ctx, form: PlainForm, name: string, facts: RowFact
       });
       for (const [handle, other] of Object.entries(all)) {
         if (handle === name || other.delivery === "poll") continue;
-        const shares = other.session === expectedSession || snapshot.panes.some(p => p.id === other.pane_id && p.session === expectedSession);
-        if (shares && !crews.includes(handle)) {
+        if (!crews.includes(handle) && sharesStopSession(seat, other, snapshot)) {
           throw new TapError(1, "shared_durable_session", "use the team lifecycle command", `seat '${handle}' shares this session; nothing removed`);
         }
       }

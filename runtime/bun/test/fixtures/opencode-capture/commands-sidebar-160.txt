@@ -1,0 +1,14 @@
+  ┃                                                   Commands                                         esc
+
+  ┃                                                   Search
+  ┃  $ tap outstanding demo
+  ┃                                                   Suggested
+  ┃                                                   Open settings
+                                                      Hide sidebar                                ctrl+x b
+     Build · GLM-5.4 · 33.3s · 25.0 tok/s
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · GLM-5.4 Z.AI Coding Plan · high
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TAP — set it up and get started</title>
+<title>Your first TAP team | Quickstart</title>
 <script src="assets/theme.js"></script>
 <script>initTheme();</script>
 <style>
@@ -55,23 +55,6 @@ h3 {
   margin:24px 0 40px}
 .section {
   margin-top:38px}
-.grid {
-  display:grid;
-  grid-template-columns:repeat(3,minmax(0,1fr));
-  gap:16px}
-.card {
-  border:1px solid var(--line);
-  border-radius:14px;
-  background:var(--card);
-  padding:22px}
-.card p:last-child {
-  margin-bottom:0}
-.number {
-  display:block;
-  color:var(--orange);
-  font-size:.8rem;
-  font-weight:750;
-  margin-bottom:12px}
 code,kbd {
   font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
   font-size:.87em}
@@ -86,53 +69,78 @@ kbd {
   border-bottom-width:2px;
   border-radius:4px;
   padding:1px 5px}
-.bus {
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  gap:20px;
-  padding:26px 12px;
-  margin:24px 0;
-  background:var(--bus);
-  border-radius:14px;
-  text-align:center}
-.seat {
-  font-weight:750}
-.seat small {
-  display:block;
-  font-weight:400;
-  color:var(--muted)}
-.bridge {
+.approval {
+  max-width:72ch;
+  padding:14px 18px;
+  border-left:3px solid var(--orange);
+  background:var(--card)}
+.approval summary {
   color:var(--teal);
-  font-size:.95rem}
-.bridge strong {
-  display:block;
-  font-size:1.4rem}
+  font-weight:650;
+  cursor:pointer}
+.approval summary:focus-visible {
+  outline:3px solid var(--orange);
+  outline-offset:3px}
+.approval p {margin:12px 0 0}
 .quote {
   font-size:1.12rem;
   border-left:4px solid var(--orange);
   padding:12px 20px;
   margin:14px 0;
   background:var(--card)}
-.roles {
+.terminals {
+  margin:1.25rem 0;
   display:grid;
-  grid-template-columns:repeat(3,minmax(0,1fr));
-  gap:20px}
-.role {
-  border-top:2px solid var(--teal);
-  padding-top:12px}
-.role p {
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr));
+  gap:.8rem 1rem}
+.terminals figcaption {
+  grid-column:1/-1;
   color:var(--muted);
-  margin-bottom:0}
-.skills {
+  font-size:.875rem}
+.terminal {
+  --agent:var(--teal);
+  display:flex;
+  flex-direction:column;
+  overflow:hidden;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:var(--paper);
+  font: .94rem/1.5 ui-monospace,Menlo,Consolas,monospace}
+.terminal.claude {--agent:var(--orange)}
+.terminal h3 {
+  position:relative;
+  text-align:center;
+  margin:0 0 1rem;
+  padding:.55rem;
+  font:600 .9rem/1.4 system-ui,sans-serif;
+  background:var(--card);
+  border-bottom:1px solid var(--line)}
+.terminal h3::before {
+  content:"";
+  position:absolute;
+  top:50%;
+  left:1rem;
+  transform:translateY(-50%);
+  width:.65rem;
+  height:.65rem;
+  border-radius:50%;
+  background:#ff6159;
+  box-shadow:1rem 0 #ffbe2f,2rem 0 #28c941}
+.terminal p {
   display:grid;
-  grid-template-columns:max-content 1fr;
-  gap:12px 22px}
-.skills dt {
-  font-weight:750;
-  color:var(--teal)}
-.skills dd {
-  margin:0}
+  grid-template-columns:2ch 1fr;
+  margin:0 1.1rem 1rem}
+.terminal p b,.terminal strong {color:var(--agent)}
+.terminal .from {color:var(--orange)}
+.terminal.claude .from {color:var(--teal)}
+.terminal .activity {color:var(--muted)}
+.terminal .session {
+  margin-top:auto;
+  background:var(--card);
+  border-top:1px solid var(--line);
+  padding:.4rem 1.1rem;
+  color:var(--muted);
+  font-size:.9em}
 .footer {
   margin-top:38px;
   padding-top:20px;
@@ -142,21 +150,13 @@ kbd {
 @media(max-width:700px) {
   main {
   padding:28px 18px}
-.grid,.roles {
-  grid-template-columns:1fr}
-.bus {
-  gap:12px}
-.bridge {
-  font-size:.8rem}
-.skills {
-  gap:12px}
 .nav {
   margin-bottom:28px}
 }
 @media print {
   main {
   padding:0}
-.card,.role,.quote,.bus {
+.quote,.terminal {
   break-inside:avoid}
 body {
   font-size:11pt;
@@ -170,10 +170,6 @@ h1 {
   margin-top:22px}
 a {
   color:inherit}
-.grid {
-  grid-template-columns:repeat(3,1fr)}
-.roles {
-  grid-template-columns:repeat(3,1fr)}
 }
 
 </style>
@@ -185,38 +181,66 @@ a {
 <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Light theme" disabled>Light theme</button>
 <p class="eyebrow">TAP · start here</p>
 <h1>Your first TAP team</h1>
-<p class="intro">Initialize your project, run <code>tap launch claude</code> and <code>tap launch codex</code>, and ask one to talk to the other.</p>
+<p class="intro">Get Codex and Claude Code talking in your project, then <a href="#visit">switch between them</a>.</p>
 <nav class="nav" aria-label="Documentation"><a href="index.html">Home</a><a href="cheatsheet.html" aria-current="page">Get started</a><a href="cheatsheet-install.html">Install</a><a href="cheatsheet-first-team.html">First team</a><a href="cheatsheet-harnesses.html">Harnesses &amp; presets</a><a href="cheatsheet-collaboration.html">Collaboration</a><a href="cheatsheet-skills.html">Skills</a></nav>
 </header>
-<section aria-labelledby="install"><h2 id="install">1 / Install once</h2>
-<p>Sign in to Claude Code and Codex. The <a href="index.html#agent-install">guided setup</a> includes a first exchange. If you already saw the answer, skip to <a href="#visit">visiting your agents</a>. For manual setup, <a href="cheatsheet-install.html">install TAP</a>, then follow the steps below.</p>
-<p>TAP lets agents communicate by injecting keystrokes into one another’s terminals on one machine. If that does not fit your threat model, do not use it. Bypass mode grants the agents your permissions.</p>
+<section aria-labelledby="install">
+<h2 id="install">1 / Install TAP and review hooks</h2>
+<p>Sign in to Claude Code and Codex. With <a href="index.html#agent-install">guided setup</a>, your agent walks you through folder trust, hook review and a first exchange. You can also <a href="cheatsheet-install.html">install by hand</a>.</p>
+<p>Only use TAP with agents you trust to type into each other’s terminals. Bypass mode gives them your permissions.</p>
+<p>Check the project path before trusting the folder. If Codex shows <strong>Hooks need review</strong> at startup, choose <strong>Review hooks</strong>. Verify each TAP command and approve it individually. Avoid <strong>Trust all</strong>.</p>
+<details class="approval">
+<summary>Which two hooks should I see?</summary>
+<p>For a Git install, look for <code>hooks/tap-codex-session-start.sh</code> and <code>hooks/tap-shell-body-guard.ts</code> inside your TAP clone. An archive install uses <code>hooks/tap-shell-body-guard.sh</code> for the second hook. If a path differs or another hook appears, stop and check it first.</p>
+<p>Installation doesn’t grant trust. Skipping leaves TAP’s startup instructions and shell guard inactive until you approve the hooks. <a href="https://github.com/TedYav/tap/blob/main/docs/GETTING-STARTED.md#when-codex-asks-to-review-hooks">Read the hook review guide</a>.</p>
+</details>
+<p>Already got a reply during guided setup? <a href="#visit">See your team</a>.</p>
 </section>
 <section class="section" aria-labelledby="init"><h2 id="init">2 / Initialize your project</h2>
-<p>In your project:</p>
+<p>In a terminal, switch to the folder where you want the agents to work.</p>
 <pre><code>cd /path/to/your/project
 tap init</code></pre>
 <p><code>tap init</code> initializes Git projects directly and asks before enrolling a directory outside Git. <a href="https://github.com/TedYav/tap/blob/main/docs/GETTING-STARTED.md#2-initialize-your-project">Enrollment details and exceptions →</a></p>
 </section>
-<section class="section" aria-labelledby="harnesses"><h2 id="harnesses">3 / Launch two seats</h2>
-<p>Run these in your project terminal, one at a time:</p>
+<section class="section" aria-labelledby="harnesses"><h2 id="harnesses">3 / Launch both agents</h2>
+<p>If tmux isn’t running, start it with <code>tmux new-session -d</code>. Run the launch commands one at a time in your project terminal.</p>
 <pre><code>tap launch claude</code></pre>
 <p>If Claude opens, handle any sign-in and folder-trust prompts before you detach. Press <kbd>Ctrl-b</kbd>, then <kbd>d</kbd> to return to your project shell.</p>
 <pre><code>tap launch codex</code></pre>
-<p>TAP registers each named agent session as a <em>seat</em>. From a foreground terminal, launch opens the agent. If launched by an agent or without a terminal, visit it with <code>tap attach claude</code> or <code>tap attach codex</code>.</p>
-<p>Launch uses your saved permission choice, or auto mode by default. <a href="https://github.com/TedYav/tap/blob/main/docs/GETTING-STARTED.md#choose-bypass-mode">Choose bypass mode</a> before launching if you prefer it. Finish sign-in, folder-trust and hook-review prompts yourself.</p>
+<p>TAP calls each named agent session a <em>seat</em>. If you’re already inside tmux, both seats start in the background.</p>
+<p>Launch uses your saved <a href="https://github.com/TedYav/tap/blob/main/docs/GETTING-STARTED.md#choose-bypass-mode">permission settings</a>, with auto mode as the default. If Codex asks about hooks, follow <a href="#install">step 1</a>.</p>
 </section>
 <section class="section" aria-labelledby="answer"><h2 id="answer">4 / Ask one to message the other</h2>
-<p>If you are at a shell prompt, run <code>tap attach codex</code>. Type this in either chat.</p>
-<blockquote class="quote">Run tap team to see the roster, then ask the other agent: should our first tiny project start with a README or a test? One sentence of reasoning. Show me its actual reply.</blockquote>
-<p>Approve the <code>tap</code> command if your harness asks — in that pane. You finish when the asking pane shows the other agent’s actual answer; a registered seat or queued message is not that answer. If mail arrives while you type, type WAIT (in capitals) to hold deliveries for two minutes. <a href="cheatsheet-first-team.html">Visit a seat, handle prompts and return later →</a></p>
+<p>If you’re at a shell prompt, run <code>tap attach codex</code>. Type this in Codex.</p>
+<blockquote class="quote">Ask Claude which file it would read first to understand this project and why. Show me Claude’s reply.</blockquote>
+<p>Look for Claude’s answer in the same chat.</p>
 </section>
-<section class="section" aria-labelledby="visit"><h2 id="visit">When a seat needs you</h2>
-<p>Detach with <kbd>Ctrl-b</kbd>, then <kbd>d</kbd>. Run <code>tap team</code> to see the roster and <code>tap attach &lt;seat&gt;</code> to visit a seat by its name.</p>
-<p>For Codex’s <strong>Hooks need review</strong> screen, follow the <a href="https://github.com/TedYav/tap/blob/main/docs/GETTING-STARTED.md#when-codex-asks-to-review-hooks">hook-review handoff</a>. Trust only hooks you intend to trust. Installing TAP does not pre-trust them; declining or skipping leaves TAP’s guard and SessionStart hooks inactive until trusted through Codex review.</p>
+<section class="section" aria-labelledby="visit">
+<h2 id="visit">Keep track of your team</h2>
+<p>Run <code>tap team</code> to list your agents. Each agent you launch gets its own tmux session, named for its team and handle.</p>
+<figure class="terminals">
+  <div class="terminal">
+    <h3>Codex</h3>
+    <p><b aria-hidden="true">›</b><span>Can you and Claude fix the discount? Every sixth coffee should be free.</span></p>
+    <p class="activity"><b aria-hidden="true">•</b><span>Asked Claude for a failing order.</span></p>
+    <p><b aria-hidden="true">›</b><span><strong class="from">[TAP from claude]</strong> Five $3 coffees cost $12.</span></p>
+    <p><b aria-hidden="true">•</b><span>Fixed <strong>coffee.js</strong>. I tested five cups and six. Both came to $15.</span></p>
+    <div class="session">tiny-cafe/<strong>codex</strong></div>
+  </div>
+  <div class="terminal claude">
+    <h3>Claude Code</h3>
+    <p><b aria-hidden="true">❯</b><span><strong class="from">[TAP from codex]</strong> Can you find an order that gets the wrong discount?</span></p>
+    <p class="activity"><b aria-hidden="true">●</b><span>Read coffee.js<br>└ Math.floor(cups / 5)</span></p>
+    <p><b aria-hidden="true">●</b><span>It’s giving away every fifth cup. I sent Codex the five-cup example.</span></p>
+    <div class="session">tiny-cafe/<strong>claude</strong></div>
+  </div>
+  <figcaption>Simulated terminals. By default, TAP shows message IDs instead of previews.</figcaption>
+</figure>
+<p>Switch sessions in tmux or run <code>tap attach claude</code> to jump straight to Claude.</p>
 </section>
 <section class="section" aria-labelledby="advanced"><h2 id="advanced">After the first answer</h2>
-<p>Start with <a href="cheatsheet-level-1.html">the five levels of TAP</a>, then explore <a href="cheatsheet-collaboration.html">collaboration</a>, <a href="https://github.com/TedYav/tap/blob/main/docs/EASY-MODE.md#after-the-first-answer">saved settings and shortcuts</a>, or <a href="https://github.com/TedYav/tap/blob/main/docs/AGENT-SETUP.md#human-notification-setup">human notifications</a>. The <a href="https://github.com/TedYav/tap/blob/main/skills/tap/GUIDE.md">agent task guide</a> links TAP’s skill instructions.</p>
+<p>Guided setup lets you <a href="https://github.com/TedYav/tap/blob/main/docs/AGENT-SETUP.md#human-notification-setup">choose how <code>/tap:escalate</code> notifies you</a> when an agent needs a decision.</p>
+<p>Explore <a href="cheatsheet-level-1.html">the five levels of TAP</a>, <a href="cheatsheet-collaboration.html">collaboration</a>, or <a href="https://github.com/TedYav/tap/blob/main/docs/EASY-MODE.md#after-the-first-answer">settings and shortcuts</a>.</p>
 </section>
 <footer class="footer"><a href="index.html">All cheat sheets</a> · <a href="https://github.com/TedYav/tap/blob/main/docs/AGENT-SETUP.md">Installation runbook</a> · <a href="https://github.com/TedYav/tap/blob/main/docs/GETTING-STARTED.md">Full guide</a></footer>
 </main>

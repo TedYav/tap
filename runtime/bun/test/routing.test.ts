@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { calibrationView, compactAge, latestObservation, teamsView, teamStatus } from "../src/routing";
@@ -177,9 +177,93 @@ setTimeout(()=>{ process.stdout.write(spec.stdout); log("end"); process.exit(spe
     writeFileSync(join(responses,name),JSON.stringify({stdout:JSON.stringify(response)}));
     return {teamRoot,registry};
   };
+  const bootstrap = (name: string, seats: Record<string,unknown> = {}) => {
+    const root = realpathSync(enroll(name, seats).teamRoot), registry = join(root, ".tap/team-registry.json");
+    const doc = {schema:"0.20", team:{name, worktree_root:root}, seats};
+    writeFileSync(registry, JSON.stringify(doc));
+    teams[name] = {root, registry_location:registry, state:"registered"};
+    return {root, registry, doc};
+  };
   const save = () => writeFileSync(join(index,"global-registry.json"),JSON.stringify({schema:"0.20",teams}));
-  return {dir,index,bin,responses,teams,enroll,save};
+  return {dir,index,bin,responses,teams,enroll,bootstrap,save};
 }
+
+test("empty enrolled roster keeps the native summary, spool warning, recent and seat views", async () => {
+  const fx = fleet(false), empty = fx.bootstrap("empty");
+  const spool = join(empty.root, ".tap/bus/spool");
+  mkdirSync(spool); writeFileSync(join(spool,"one.md"), "");
+  fx.save();
+  expect(await teamsView([])).toEqual({exit:0, stdout:"tap teams (machine-wide): no active teams\n", stderr:""});
+  expect(await teamsView(["--recent"])).toEqual({exit:0, stdout:"TEAM   SEATS  LAST ACTIVE  STATUS\nempty  0/0    -            ● idle\n", stderr:""});
+  expect((await teamsView(["--all","--details"])).stdout).toContain("spool 1/just now");
+  expect(await teamsView(["--seats","--json"])).toEqual({exit:0, stdout:'{"ok":true,"scope":"machine","agents":[],"unobserved_teams":[]}\n', stderr:""});
+  for (const args of [["teams"], ["team","list"]]) {
+    const out = spawnSync(process.execPath,[join(root,"runtime/bun/main.ts"), ...args, "--all"],{encoding:"utf8",cwd:fx.dir,env:process.env});
+    const hint = args.length === 2 ? "to see seats on this team: tap team (or tap team roster)\n" : "";
+    expect({exit:out.status,stdout:out.stdout,stderr:out.stderr}).toEqual({exit:0,stdout:"TEAM   SEATS  STATUS\nempty  0/0    ● idle\n"+hint,stderr:""});
+  }
+});
+
+test("only proven empty rosters avoid a child among observable teams", async () => {
+  const fx = fleet();
+  fx.bootstrap("empty");
+  fx.bootstrap("active", {one:{status:"active"}});
+  fx.bootstrap("dormant", {one:{status:"offline"}});
+  fx.bootstrap("junk", {one:null});
+  fx.enroll("relocated");
+  const duplicate = fx.bootstrap("duplicate");
+  fx.teams.alias = {root:duplicate.root, registry_location:duplicate.registry, state:"registered"};
+  const conflict = fx.bootstrap("conflict");
+  writeFileSync(conflict.registry, JSON.stringify({...conflict.doc, team:{...conflict.doc.team, name:"other"}}));
+  writeFileSync(fx.bootstrap("corrupt").registry, "{bad");
+  writeFileSync(join(fx.responses,"corrupt"), JSON.stringify({stdout:"not json"}));
+  writeFileSync(fx.bootstrap("old").registry, '{"agents":{}}');
+  fx.teams.gone = {root:fx.dir, registry_location:join(fx.dir,"absent")};
+  fx.teams.directory = {root:fx.dir, registry_location:fx.dir};
+  fx.teams.history = {root:fx.dir, state:"historical"};
+  fx.save();
+  const details = (await teamsView(["--all","--details"])).stdout;
+  expect(details).toMatch(/empty +0\/0 +0 +- /);
+  expect(details).toMatch(/corrupt +0\/0 +0 +roster_unreadable/);
+  expect(details).toMatch(/old +0\/0 +0 +old_store/);
+  expect(details).toMatch(/gone +0\/0 +0 +acting_unreachable/);
+  expect(details).toMatch(/directory +0\/0 +0 +acting_unreachable/);
+  expect(details).not.toContain("history");
+  const calls = readFileSync(join(fx.responses,"calls"),"utf8").trim().split("\n").map(line => JSON.parse(line));
+  expect(calls.filter(c => c.event === "start").map(c => c.team).sort()).toEqual(["active","alias","conflict","corrupt","dormant","duplicate","junk","relocated"]);
+});
+
+test("a team's first seat can arrive while it waits for a roster worker", async () => {
+  const fx = fleet();
+  for (let i = 0; i < 8; i++) fx.bootstrap(`busy${i}`, {one:{}});
+  const queued = fx.bootstrap("queued");
+  const seat = {handle:"first",status:"active",agent_state:"working"};
+  writeFileSync(join(fx.responses,"queued"), JSON.stringify({stdout:JSON.stringify({agents:[seat]})}));
+  fx.save();
+  const result = teamsView([]); // All eight workers have yielded to their first child.
+  writeFileSync(queued.registry, JSON.stringify({...queued.doc, seats:{first:seat}}));
+  expect((await result).stdout).toMatch(/queued +1\/1 +● working/);
+});
+
+test("an empty document cannot mask a named roster refusal", async () => {
+  const fx = fleet(false);
+  fx.bootstrap("empty");
+  fx.bootstrap("bad name");
+  const legacy = join(realpathSync(fx.dir),"legacy"), registry = join(legacy, ".tap/team-registry.json");
+  mkdirSync(join(legacy,".tap"), {recursive:true});
+  mkdirSync(join(legacy,"tmp/tap"), {recursive:true});
+  writeFileSync(join(legacy,"tmp/tap/registry.json"), "{}");
+  writeFileSync(registry, JSON.stringify({schema:"0.20",team:{name:"legacy",worktree_root:legacy},seats:{}}));
+  fx.teams.legacy = {root:legacy, registry_location:registry, state:"registered"};
+  const missing = ["bad name"];
+  if (process.getuid?.() !== 0) {
+    chmodSync(fx.bootstrap("denied").registry, 0);
+    missing.push("denied");
+  }
+  fx.save();
+  const result = await teamsView(["--seats","--json"]);
+  expect(JSON.parse(result.stdout)).toEqual({ok:true,scope:"machine",agents:[],unobserved_teams:[...missing,"legacy"]});
+});
 
 test("teams summary keeps captured CLI parsing and shares its internal/public parser", async () => {
   const fx = fleet(false);
@@ -283,8 +367,22 @@ test("roster failures are isolated, at most eight children run, and timeout kill
   expect(()=>process.kill(wedged.pid,0)).toThrow();
   // A failed executable lookup must use stored counts as well.
   process.env.PATH = "/nonexistent-routing-bun";
+  process.env.HOME = fx.dir;
+  delete process.env.BUN_INSTALL;
   expect((await teamsView([])).stdout.match(/0\/1 +● unknown/g)).toHaveLength(12);
 }, 30000);
+
+test("each roster batch discovers its own Bun when PATH has none", async () => {
+  const fx = fleet();
+  fx.enroll("team", { one: {} }, { agents: [{ status: "active" }] });
+  fx.save();
+  process.env.PATH = "/nonexistent-routing-bun";
+  process.env.HOME = fx.dir;
+  delete process.env.BUN_INSTALL;
+  expect((await teamsView([])).stdout).toContain("0/1");
+  process.env.BUN_INSTALL = fx.dir;
+  expect((await teamsView([])).stdout).toContain("1/1");
+});
 
 test("status dots preserve order, unknown distinction and TTY/NO_COLOR rules", () => {
   expect(teamStatus(["blocked","idle"],false,false)).toBe("● blocked");

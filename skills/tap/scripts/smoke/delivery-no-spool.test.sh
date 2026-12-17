@@ -127,7 +127,7 @@ send 600 peer -m "direct quiet note" --id direct --from alice --no-spool >"$WORK
 grep -F '[[TAP v0.23 note direct]]' "$WORK/tmux/send-keys.log" >/dev/null || fail "direct settle-only sentinel is not a note"
 rc=0; bash "$TAPSH" outstanding alice > "$WORK/outstanding-direct" 2>&1 || rc=$?
 [ "$rc" = 0 ] || fail "outstanding exited $rc reading the direct note's settlement obligation"
-grep -F 'recipient-settled note; tap read by the recipient settles it' "$WORK/outstanding-direct" >/dev/null || fail "direct note missing its settlement hint"
+grep -F 'open until the recipient runs tap read' "$WORK/outstanding-direct" >/dev/null || fail "direct note missing its settlement hint"
 bash "$TAPSH" read direct --by peer > "$WORK/read-direct" 2>&1 || { cat "$WORK/read-direct" >&2; fail "recipient could not read direct note"; }
 [ -f "$BUS/receipts/direct.done" ] || fail "recipient read did not settle direct note"
 

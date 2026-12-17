@@ -479,6 +479,48 @@ function serverIdentity(env: NodeJS.ProcessEnv): CachedIdentity | "rate_limited"
   }
 }
 
+const PANE_DISPLAY = "#{pane_id}\t#{session_name}\t#{pane_pid}\t#{pane_current_command}\t#{pane_dead}";
+const MISSING_TARGET = /^(?:can't find (?:pane|window|session)|no such pane)(?::| )/;
+
+/**
+ * Draft sampling only. Read the generation with the pane and copy-mode flag.
+ * Leave the independent presence and mode checks before capture to paneState.
+ */
+export function observeDraftPane(pane: string, env: NodeJS.ProcessEnv):
+  | { status: "ok"; observation: PaneObservation; mode: "0" | "1" }
+  | { status: "pane_gone" | "pane_dead" | "unobservable" | "rate_limited" } {
+  const socket = physicalSocketPath(env);
+  const before = socketFingerprint(socket);
+  const r = tmux(["display-message", "-p", "-t", pane, `${PANE_DISPLAY}\t#{pane_in_mode}\t#{pid}:#{start_time}`], env);
+  if (r.rateLimited) return { status: "rate_limited" };
+  const unknown = { status: "unobservable" } as const;
+  const unchanged = () => physicalSocketPath(env) === socket && socketFingerprint(socket) === before;
+  if (!unchanged()) return unknown;
+
+  // Some failures give no server fields. Confirm absence through the ordinary
+  // identity probe before allowing a manual refresh to discard protection.
+  const missing = r.code === 0 ? !r.stderr.trim() : MISSING_TARGET.test(r.stderr.trim());
+  if (missing && /^\n?$/.test(r.stdout)) {
+    const confirmed = observePaneResult(pane, env);
+    if (confirmed.status === "rate_limited") return confirmed;
+    return confirmed.status === "pane_gone" && unchanged() ? confirmed : unknown;
+  }
+  const record = r.stdout.replace(/\n$/, "");
+  if (record.includes("\n")) return unknown;
+  const fields = record.split("\t");
+  const raw = fields.pop(), mode = fields.pop();
+  if (fields.length !== 5 || !raw || !/^\d+:\d+$/.test(raw)) return unknown;
+  // A missing target still expands the server fields. Partial pane rows are ambiguous.
+  if (missing && mode === "" && fields.every(field => field === "")) return { status: "pane_gone" };
+  if (r.code !== 0) return unknown;
+  const parsed = parsePaneFields(fields);
+  if (!parsed || parsed.paneId !== pane) return unknown;
+  const { dead, ...identity } = parsed;
+  if (dead) return { status: "pane_dead" };
+  if (mode !== "0" && mode !== "1") return unknown;
+  return { status: "ok", observation: { ...identity, serverEpoch: serverEpochFromRaw(raw, env) }, mode };
+}
+
 /**
  * Exactly one record, exactly five tab fields: pane id, session, pane pid,
  * current command, and dead state. Extra fields or a second record are malformed, not a
@@ -493,8 +535,7 @@ export function observePaneResult(
   const identity = serverIdentity(env);
   if (identity === "rate_limited") return { status: "rate_limited" };
   if (!identity) return { status: "unobservable", reason: "tmux server identity is unavailable" };
-  const r = tmux(["display-message", "-p", "-t", target,
-    "#{pane_id}\t#{session_name}\t#{pane_pid}\t#{pane_current_command}\t#{pane_dead}"], env);
+  const r = tmux(["display-message", "-p", "-t", target, PANE_DISPLAY], env);
   if (r.rateLimited) return { status: "rate_limited" };
   if (socketFingerprint(physicalSocketPath(env)) !== identity.fingerprint) {
     return { status: "unobservable", reason: "tmux socket changed during pane observation" };
@@ -504,7 +545,7 @@ export function observePaneResult(
   // Accept only that exact empty expansion, never arbitrary whitespace.
   const emptyExpansion = /^(?:\t{4})?\n?$/.test(r.stdout);
   if (r.code !== 0) {
-    return emptyExpansion && /^(?:can't find (?:pane|window|session)|no such pane)(?::| )/.test(r.stderr.trim())
+    return emptyExpansion && MISSING_TARGET.test(r.stderr.trim())
       ? { status: "pane_gone" }
       : { status: "unobservable", reason: `pane query failed for '${target}': ${r.stderr.trim()}` };
   }
@@ -527,7 +568,10 @@ export function observePaneResult(
 function parsePaneDisplay(stdout: string): { paneId: string; session: string; panePid: string; currentCommand: string; dead: boolean } | null {
   const record = stdout.endsWith("\n") ? stdout.slice(0, -1) : stdout;
   if (record.includes("\n")) return null;
-  const fields = record.split("\t");
+  return parsePaneFields(record.split("\t"));
+}
+
+function parsePaneFields(fields: string[]) {
   if (fields.length !== 5) return null;
   const [paneId, session, panePid, currentCommand, dead] = fields;
   if (!paneId || !/^%[0-9]+$/.test(paneId) || !session || panePid === undefined) return null;

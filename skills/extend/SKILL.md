@@ -1,6 +1,6 @@
 ---
 name: extend
-description: "When a person wants TAP to behave differently or do something it does not do yet (a launch default, a new harness, a new command, any changed behavior), customize their installed TAP: settings first, then its source."
+description: "Customize how TAP works. Check settings first, then edit your local copy if needed."
 argument-hint: '[what the person wants TAP to do]'
 allowed-tools: 'Bash, Read, Grep, Edit, Write'
 ---
@@ -29,7 +29,7 @@ making it a default.
 Durable defaults belong in the person's config,
 `${XDG_CONFIG_HOME:-$HOME/.config}/tap/config.toml`. It lives outside the TAP
 source, so updates never touch it. Hand config edits to the config wizard
-(`tap help skill config-wizard`), which backs the file up, edits it, validates
+(`tap help skill setup`), which backs the file up, edits it, validates
 it and shows the diff. Its "Custom presets" section has the full preset schema.
 
 - `[harness.<name>]` applies to every seat of that harness: `env`, `params`
@@ -125,7 +125,9 @@ support are optional and can come later. Run
 `runtime/bun/test/session-context-harness-enum.test.ts` through the Bun runner.
 It checks for a startup hook or a documented limitation for each family, and
 that the observer recognizes the same families. Also exercise launch, prompt
-detection and submission for the new harness.
+detection and submission for the new harness. Use `tap debug frame` to compare
+the activity rule with the input reader on a saved screen. For example, run
+`tap debug frame codex < capture.ansi` for a Codex capture.
 
 **Keep a local change.** Commit it in the clone on `main`. While these commits
 are unpublished, update them as follows, with `source` set to the source root.

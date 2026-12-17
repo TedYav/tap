@@ -204,6 +204,9 @@ describe(`the pane detectors replay the incumbent at ${oracle.captured_from.head
   for (const c of oracle.cases) {
     test(c.case, () => {
       const got = run(c);
+      // Every sample write now carries the arm nonce. The older oracle
+      // recorded that guard for context pressure alone.
+      const guarded = (effects: string[][]) => effects.map(e => e[0] === "set" ? [...e.slice(0, 3), c.argv[0]!] : e);
       expect(c.verb.stdout, "the detectors print nothing").toBe("");
       expect(c.loop.stdout, "the detectors print nothing").toBe("");
       const ruled = R[c.case];
@@ -214,7 +217,7 @@ describe(`the pane detectors replay the incumbent at ${oracle.captured_from.head
         expect(c.loop.stderr, "an unruled row carries no traceback").not.toContain("Traceback");
         expect(got.rc, "exit status").toBe(c.loop.rc);
         expect(got.stderr, "stderr").toBe(c.loop.stderr);
-        expect(got.effects, "effects, in order").toEqual(c.loop.effects);
+        expect(got.effects, "effects, in order").toEqual(guarded(c.loop.effects));
         return;
       }
       seen.push(c.case);
@@ -224,7 +227,7 @@ describe(`the pane detectors replay the incumbent at ${oracle.captured_from.head
       if (ruled.cls === "C" && ruled.verbDied) expect(c.loop.effects.some((e) => e[0] === "set" && e[2] === ""), "the loop wrote the empty string back").toBe(true);
       expect(got.rc, "exit status").toBe(ruled.rc);
       expect(got.stderr, "stderr").toBe(ruled.stderr);
-      expect(got.effects, "effects, in order").toEqual(ruled.effects);
+      expect(got.effects, "effects, in order").toEqual(guarded(ruled.effects));
     });
   }
   test("the ruled rows are exactly the enumerated ones, and exactly the rows where the shapes disagree (plus the five both shapes healed silently)", () => {
@@ -457,4 +460,13 @@ describe("the production team/index facts (M6 U2)", () => {
       expect(s.inboxClear("seat")).toBe(false);
     } finally { removeScratchTree(scratch); }
   });
+});
+
+test("a rearm before an advisory suppresses the stale notice as well as its sample write", () => {
+  for (const name of ["livelock-fires-when-frozen-and-advancing", "freeze-fires", "wedge-db-in-turn-fires", "wedge-no-session-id-tui-fires"]) {
+    const c = oracle.cases.find(row => row.case === name)!;
+    expect(run(c).effects.some(effect => effect[0] === "notify"), name).toBe(true);
+    const stale = run({ ...c, world: { ...c.world, lease_current: [false] } });
+    expect(stale.effects, name).toEqual([]);
+  }
 });

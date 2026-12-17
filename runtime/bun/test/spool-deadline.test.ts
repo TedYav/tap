@@ -248,6 +248,86 @@ test("a failed human alert refuses the human mark and records the disposition as
   expect(events()).toContain("id=g5");
 });
 
+function urgentDraft(id: string, extra: Record<string, unknown> = {}, teams = "", sender = "alice") {
+  seed(id, { policy: "urgent", waiter_lifetime: "grace-window", deadline_source: "",
+    attempt_fence: 1, attempts: 1, ...extra }, sender);
+  const body = join(home, "spool", id + ".md");
+  writeFileSync(body, readFileSync(body, "utf8").replace("kind: discuss", `kind: discuss\nurgency: urgent${teams}`));
+  return row(id, { policy: "urgent", deadlineSource: "" });
+}
+
+test("a stopped cross-team urgent draft names the sender bus for read and wakes only the sender once", async () => {
+  const r = urgentDraft("remote", {}, "\nfrom_team: origin\nto_team: fixture");
+  const c = ctx({ team: "origin" });
+  const path = join(home, "payloads", "remote-draft-held.md");
+  expect(await disposeAtDeadline(c, r, "busy:modal")).toBe("escalated");
+  expect(readFileSync(path, "utf8")).toContain("fixture/peer can read the parked message with tap read origin/remote\n");
+  expect(await disposeAtDeadline(c, r, "ready")).toBe("escalate-declined");
+  expect(notifySenderOnEscalate(c, { id: r.id, target: r.target, targetRegistry: registry(),
+    outcome: "urgent-draft", durableId: "remote-draft-held", detail: "" })).toBe(true);
+  expect(submits).toEqual([{ id: "remote-draft-held", pane: "sess:0.1", to: "alice" }]);
+  expect(existsSync(join(home, "spool", "remote.md"))).toBe(true);
+});
+
+test("same-handle urgent draft wakes only the proven sender team and still suppresses self", async () => {
+  const origin = join(home, "origin.json");
+  const alice = JSON.parse(readFileSync(registry(), "utf8")).seats.alice;
+  writeFileSync(origin, JSON.stringify({ schema: "0.20", team: { name: "origin" }, seats: { peer: alice } }));
+  const teams = "\nfrom_team: origin\nto_team: fixture";
+  for (const [id, actingRegistry] of [["remote", origin], ["missing", ""], ["wrong", registry()]] as const) {
+    const c = ctx({ team: "origin", actingRegistry });
+    const r = urgentDraft(id, {}, teams, "peer");
+    expect(await disposeAtDeadline(c, r, "busy:modal")).toBe("escalated");
+    const notice = readFileSync(join(home, "payloads", id + "-draft-held.md"), "utf8");
+    expect(notice).toContain("to: peer\n");
+    expect(notice).toContain(`fixture/peer can read the parked message with tap read origin/${id}\n`);
+  }
+  for (const [id, stamps] of [["local", ""], ["self", "\nfrom_team: fixture\nto_team: fixture"],
+    ["partial", "\nto_team: fixture"]] as const) {
+    await disposeAtDeadline(ctx(), urgentDraft(id, {}, stamps, "peer"), "busy:modal");
+    expect(existsSync(join(home, "payloads", id + "-draft-held.md"))).toBe(false);
+  }
+  expect(submits).toEqual([{ id: "remote-draft-held", pane: "sess:0.1", to: "peer" }]);
+});
+
+test("a conflicting notice cannot overwrite mail or reopen the stopped urgent draft", async () => {
+  const r = urgentDraft("collision");
+  const path = join(home, "payloads", "collision-draft-held.md");
+  writeFileSync(path, "unrelated");
+  expect(await disposeAtDeadline(ctx(), r, "ready")).toBe("escalated");
+  expect(readFileSync(path, "utf8")).toBe("unrelated");
+  expect(events()).toContain("urgent-draft-notice");
+  expect(meta(r.id).escalated_at).toBeTruthy();
+  expect(submits).toEqual([]);
+});
+
+test("the urgent draft notice stays out of other policies, attempts, settlements and watcher deadlines", async () => {
+  const config = join(home, "config", "tap");
+  mkdirSync(config, { recursive: true });
+  const env = { ...process.env, XDG_CONFIG_HOME: join(home, "config") };
+  for (const mode of ["wait", "warn", "invalid"]) {
+    writeFileSync(join(config, "config.toml"), `[injection]\nbehavior="${mode}"\n`);
+    await disposeAtDeadline(ctx({ env }), urgentDraft(mode), "busy:pending");
+  }
+  for (const [id, change] of [["polite", { policy: "polite" }], ["retry", { retry: "unknown" }],
+    ["legacy", { attempt_fence: 0 }], ["queued", { reason: "queued-input" }]] as const) {
+    await disposeAtDeadline(ctx(), urgentDraft(id, change), "ready");
+  }
+  for (const suffix of ["attempted", "cancelled", "sent", "done", "unconfirmed", "harness-queued"]) {
+    const r = urgentDraft(suffix);
+    writeFileSync(join(home, "receipts", `${suffix}.${suffix}`), "");
+    await disposeAtDeadline(ctx(), r, "busy:modal");
+  }
+  for (const ready of ["unsafe", "gone"]) await disposeAtDeadline(ctx(), urgentDraft(ready), ready);
+  await disposeAtDeadline(ctx({}, { mode: "tick", queuedProbeId: "probe", probeTimeout: "45" }), urgentDraft("probe"), "busy:modal");
+  expect(alerts).toHaveLength(1);
+  const doc = JSON.parse(readFileSync(registry(), "utf8"));
+  doc.seats.peer.permissions = "auto";
+  writeFileSync(registry(), JSON.stringify(doc));
+  await disposeAtDeadline(ctx(), urgentDraft("auto"), "busy:modal");
+  expect(readdirSync(join(home, "payloads")).filter(name => name.endsWith("-draft-held.md"))).toEqual([]);
+});
+
 test("a refused pre-effect grace park keeps its waiter; a conservative marker does not", async () => {
   seed("r1", { waiter_lifetime: "grace-window", policy: "standard" });
   for (const ready of ["ready", "busy", "busy:clearing"]) expect(await disposeAtDeadline(ctx(), row("r1", { deadlineSource: "" }), ready)).toBe("reprobe-eligible");

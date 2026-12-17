@@ -25,7 +25,6 @@ export type { BoundRecipient };
 
 export interface PaneEffects extends CourierPaneEffects {
   paneCurrentCommand?: (target: string) => string;
-  clearInput?: (target: string) => boolean | "rate_limited";
   backspace?: (target: string) => boolean | "rate_limited";
   restoreInput?: (target: string, text: string) => boolean | "rate_limited";
   /** The budget gate rides the repaint (tap-cl1es): the real impl applies it under the window lock; fakes may ignore it. */
@@ -131,11 +130,7 @@ interface DraftBackup {
   wire?: string;
 }
 
-interface DraftPipeline {
-  write: (target: string, paneCommand: string, band: Extract<PaneBand, { state: "busy" }>) => DraftBackup;
-  restore: (backup: DraftBackup, target: string, paneCommand: string, fx: PaneEffects) => void;
-  warn: (message: string) => void;
-}
+type DraftBand = Extract<PaneBand, { state: "busy" }>;
 
 /**
  * The stuck-sentinel grammar lives in `stuck-sentinel.ts`, shared with the Bash
@@ -202,7 +197,7 @@ function possibleFailure(
  * each route speak its own notice, while the delivery pipeline replays them.
  */
 export type ClearOutcome =
-  | { kind: "cleared"; capture?: { text: string; complete: boolean } }
+  | { kind: "cleared"; spareClear: boolean; capture?: { text: string; complete: boolean } }
   | { kind: "residue"; warn: string }
   | { kind: "chip-residue"; warn: string; result: Extract<DeliveryResult, { effect: "possible" }> }
   | { kind: "failed"; result: Extract<DeliveryResult, { effect: "possible" }> };
@@ -212,8 +207,9 @@ export function clearDraft(
   target: string,
   paneCommand: string,
   fx: PaneEffects,
-  draft: DraftPipeline,
+  initial: DraftBand,
   backup: DraftBackup,
+  beforeKey?: () => boolean,
 ): ClearOutcome {
   if (!fx.clearInput || !fx.backspace) {
     return { kind: "failed", result: possibleFailure(input, fx, "draft clear effects are unavailable after attempt-begin") };
@@ -225,22 +221,79 @@ export function clearDraft(
   // The chain reads the whole draft as the clear scrolls it into view (tap-ipex2);
   // each row it reveals was never counted in the initial rows, so it earns its own rounds.
   const chain = backup.drawn ? new DraftChain(backup.drawn.rows, backup.drawn.columns) : undefined;
-  const emptied = (): ClearOutcome => ({ kind: "cleared", ...(chain ? { capture: chain.capture(true) } : {}) });
   const rounds = Math.max(16, backup.lines * 2);
+  let clears = 0;
+  // A final C-u can only come from the original budget. Newly revealed rows
+  // buy work for the capture chain alone.
+  const emptied = (): ClearOutcome => ({ kind: "cleared", spareClear: clears < Math.min(512, rounds),
+    ...(chain ? { capture: chain.capture(true) } : {}) });
+  const changed = (): ClearOutcome => ({
+    kind: "failed", result: possibleFailure(input, fx, "could not confirm the same draft during clear; further keys withheld"),
+  });
+  let current = initial;
+  let awaitingPaint: "C-u" | "BSpace" | undefined;
+  const sameDraft = (band: PaneBand) => band.state === "busy" && !band.queued && !band.scrolled
+    && band.text === current.text && band.columns === current.columns && band.rows?.join("\n") === current.rows?.join("\n");
+  // Paint can lag behind a key. Wait for a change before interpreting
+  // an unchanged screen as residue and sending another key.
+  const afterKey = (key: "C-u" | "BSpace"): PaneBand => {
+    for (let sample = 1; ; sample++) {
+      fx.settle(0.03);
+      const band = readBand(fx, target, harness, paneCommand);
+      if (!sameDraft(band)) return band;
+      if (sample === 3) {
+        // The last pre-key check can still see this key take effect.
+        // Record the transition in the capture chain exactly once.
+        awaitingPaint = key;
+        return band;
+      }
+    }
+  };
+  const prepareKey = (): ClearOutcome | null => {
+    if (beforeKey?.() === false) return changed();
+    // The first admission includes the red blink. Even a now-empty composer
+    // breaks ownership: clearing it would restore a draft the user erased.
+    const fresh = readBand(fx, target, harness, paneCommand);
+    if (fresh.state === "gone") return { kind: "failed", result: afterBeginDenial({ cause: "pane_gone", detail: `pane '${target}' is gone` }) };
+    if (fresh.state === "unobservable" && fresh.cause === "pane_dead") {
+      return { kind: "failed", result: afterBeginDenial({ cause: "pane_dead", detail: fresh.reason }) };
+    }
+    if (awaitingPaint) {
+      if (fresh.state === "ready") return emptied();
+      if (fresh.state !== "busy" || !continues(awaitingPaint, fresh)) return changed();
+      awaitingPaint = undefined;
+    } else if (!sameDraft(fresh)) return changed();
+    const denied = authorize(input.pane, input.bound, fx);
+    return denied ? { kind: "failed", result: afterBeginDenial(denied) } : null;
+  };
+  // A busy sample may already be new typing, even if we never saw an
+  // intervening empty frame. Only continue through the old draft's residue.
+  const continues = (key: "C-u" | "BSpace", next: DraftBand): boolean => {
+    if (next.queued || next.scrolled) return false;
+    if (chain) {
+      chain.observe(key, next.rows);
+      if (!chain.intact || next.columns !== current.columns) return false;
+    } else if (!current.text.startsWith(next.text)) return false;
+    // C-u on the sole visible line should empty it. A new keystroke
+    // can itself be a prefix of the old line. Keep the unchanged-paint bound.
+    const singleRow = current.rows ? current.rows.length === 1 : !current.text.includes("\n");
+    if (key === "C-u" && singleRow && next.text !== current.text) return false;
+    current = next;
+    return true;
+  };
   let previous = backup.text, unchanged = 0;
   for (let round = 0; round < Math.min(512, rounds + 2 * (chain?.reveals ?? 0)); round++) {
-    const deniedBeforeClear = authorize(input.pane, input.bound, fx);
-    if (deniedBeforeClear) return { kind: "failed", result: afterBeginDenial(deniedBeforeClear) };
+    const deniedBeforeClear = prepareKey();
+    if (deniedBeforeClear) return deniedBeforeClear;
+    clears++;
     const cleared = fx.clearInput(target);
     if (cleared === "rate_limited") {
       return { kind: "failed", result: { action: "unconfirmed", effect: "possible", cause: "rate_limited", notice: "unconfirmed", detail: "tmux client budget exhausted during draft clear" } };
     }
     if (!cleared) return { kind: "failed", result: possibleFailure(input, fx, `pane '${target}' refused C-u during draft clear`) };
-    fx.settle(0.03);
-
-    const afterClear = readBand(fx, target, harness, paneCommand);
+    const afterClear = afterKey("C-u");
     if (afterClear.state === "ready") return emptied();
-    if (afterClear.state === "busy") chain?.observe("C-u", afterClear.rows);
+    if (afterClear.state === "busy" && !awaitingPaint && !continues("C-u", afterClear)) return changed();
     if (afterClear.state === "rate_limited") {
       return { kind: "failed", result: { action: "unconfirmed", effect: "possible", cause: "rate_limited", notice: "unconfirmed", detail: afterClear.reason } };
     }
@@ -249,18 +302,16 @@ export function clearDraft(
     }
     if (afterClear.state === "unobservable") return { kind: "failed", result: afterClear.cause === "pane_dead"
       ? afterBeginDenial({ cause: "pane_dead", detail: afterClear.reason }) : possibleFailure(input, fx, afterClear.reason) };
-    const deniedBeforeBackspace = authorize(input.pane, input.bound, fx);
-    if (deniedBeforeBackspace) return { kind: "failed", result: afterBeginDenial(deniedBeforeBackspace) };
+    const deniedBeforeBackspace = prepareKey();
+    if (deniedBeforeBackspace) return deniedBeforeBackspace;
     const backed = fx.backspace(target);
     if (backed === "rate_limited") {
       return { kind: "failed", result: { action: "unconfirmed", effect: "possible", cause: "rate_limited", notice: "unconfirmed", detail: "tmux client budget exhausted during continuation clear" } };
     }
     if (!backed) return { kind: "failed", result: possibleFailure(input, fx, `pane '${target}' refused BSpace during continuation clear`) };
-    fx.settle(0.03);
-
-    const afterBackspace = readBand(fx, target, harness, paneCommand);
+    const afterBackspace = afterKey("BSpace");
     if (afterBackspace.state === "ready") return emptied();
-    if (afterBackspace.state === "busy") chain?.observe("BSpace", afterBackspace.rows);
+    if (afterBackspace.state === "busy" && !awaitingPaint && !continues("BSpace", afterBackspace)) return changed();
     if (afterBackspace.state === "rate_limited") {
       return { kind: "failed", result: { action: "unconfirmed", effect: "possible", cause: "rate_limited", notice: "unconfirmed", detail: afterBackspace.reason } };
     }
@@ -287,13 +338,8 @@ export function clearDraft(
 }
 
 /**
- * The one clobber door, shared by the delivery pipeline's pre-Enter fusion
- * gate and the `pane clobber` CLI verb: back up ONLY the foreign bytes (the
- * band with our exact wire removed), then run the existing bounded clear
- * loop. No parallel pipeline — this is `writeInputBackup` plus `clearDraft`
- * called at a second site, with the route's own voice supplied as `warn` so
- * the notices stay with the caller (the CLI door reports facts and Bash keeps
- * its existing lines; the native gate replays the pipeline notices).
+ * Shared by the courier and `pane clobber`. Back up only the foreign bytes
+ * but check the whole observed composer before clearing it.
  */
 export interface ClobberBackupReq {
   directory: string;
@@ -306,12 +352,12 @@ export interface ClobberBackupReq {
 }
 
 export type ClobberVerdict =
-  | { kind: "cleared"; backupPath?: string; lines: number; chip: boolean; incomplete?: true }
+  | { kind: "cleared"; backupPath?: string; lines: number; chip: boolean; incomplete?: true; spareClear?: boolean }
   | { kind: "residue"; backupPath?: string; lines: number; chip: boolean; incomplete?: true }
   | { kind: "chip-residue"; backupPath?: string; lines: number; chip: boolean }
   | { kind: "backup-failed"; detail: string }
   | { kind: "preserved"; detail: string }
-  | { kind: "possible-failure"; result: Extract<DeliveryResult, { effect: "possible" }> }
+  | { kind: "possible-failure"; backupPath?: string; result: Extract<DeliveryResult, { effect: "possible" }> }
   | { kind: "identity"; detail: string }
   | { kind: "gone"; detail: string };
 
@@ -332,7 +378,7 @@ export function clobberBand(
   fx: PaneEffects,
   backupReq: ClobberBackupReq,
   stripWire: string,
-  warn: (message: string) => void = () => {},
+  beforeKey?: () => boolean,
 ): ClobberVerdict {
   const band = readBand(fx, target, bound?.harness ?? "", paneCommand);
   if (band.state === "gone") return { kind: "gone", detail: `pane '${target}' is gone` };
@@ -379,25 +425,21 @@ export function clobberBand(
   const input: PaneDeliveryInput = { pane: target, id: backupReq.payloadId, sentinel: stripWire, bound, busHome: backupReq.directory };
   const backup: DraftBackup = { text: snapshot.text, lines: facts.lines, pasteCollapse: facts.chip,
     drawn: snapshot.drawn, incomplete: snapshot.unproven && !facts.chip, path: backupPath, ...(stripWire ? { wire: stripWire } : {}) };
-  const outcome = clearDraft(
-    input, target, paneCommand, fx,
-    { warn, write: () => { throw new Error("clobberBand wrote its own backup"); }, restore: () => {} },
-    backup,
-  );
+  const outcome = clearDraft(input, target, paneCommand, fx, band, backup, beforeKey);
   if (outcome.kind === "cleared") {
     try { settleDraftCapture(backup, outcome.capture); } catch { /* the snapshot stays incomplete */ }
   }
   // Only a proven whole draft may be put back; the file says the same to `tap draft`.
   const proven = backup.incomplete && hasInputText(foreign) ? { ...facts, incomplete: true as const } : facts;
   switch (outcome.kind) {
-    case "cleared": return { kind: "cleared", backupPath, ...proven };
+    case "cleared": return { kind: "cleared", backupPath, ...proven, spareClear: outcome.spareClear };
     case "residue": return { kind: "residue", backupPath, ...proven };
     case "chip-residue": return { kind: "chip-residue", backupPath, ...facts };
     case "failed": {
       const { result } = outcome;
       if ("cause" in result && result.cause === "pane_gone") return { kind: "gone", detail: result.detail };
       if ("cause" in result && result.cause === "identity_mismatch") return { kind: "identity", detail: result.detail };
-      return { kind: "possible-failure", result };
+      return { kind: "possible-failure", result, backupPath };
     }
   }
 }
@@ -428,7 +470,7 @@ export function clearOwnInjection(
     const band = readBand(fx, target, bound?.harness ?? "", paneCommand);
     if (band.state === "gone") return "gone";
     if (band.state === "ready") return round ? "cleared" : "absent";
-    if (band.state !== "busy") return "unread";
+    if (band.state !== "busy" || band.scrolled) return "unread";
     const text = normalizeInputMatch(band.text);
     const ours = round ? text !== "" && text.length < owned.length && owned.includes(text) : text === want;
     if (!ours) return round ? "residue" : "foreign";

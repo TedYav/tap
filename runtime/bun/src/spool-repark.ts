@@ -7,14 +7,16 @@
 // itself is what died. A body with attempt evidence is never moved back: that is a
 // possible effect, and reparkLicensed (delivery-custody.ts) is the one license both
 // paths read.
+import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { reparkLicensed } from "./delivery-custody";
 import { acquireObligationLock, acquirePathLock } from "./panelock";
 import { RESET_HELD_LOCK_WAIT_MS, withResetCustody } from "./reset";
 import { isDict, metaBytes, METADATA_LOCK_TIMEOUT_MS, parseJsonPreserving, pyInt, pyReadUtf8, pyTruthy } from "./spool-publication";
 import { claimPath, metaPath, payloadPath } from "./spool-sidecar";
 import { lockNameFits } from "./fsatomic";
+import { appendRetryRecord, nextRetryOrdinal, retryIdleSubmitPath } from "./retry";
 
 type Meta = Record<string, unknown>;
 function isFile(path: string): boolean { try { return statSync(path).isFile(); } catch { return false; } }
@@ -90,6 +92,29 @@ export function markReparkPendingOutcome(spoolDir: string, id: string, env: Node
 export function markReparkPending(spoolDir: string, id: string, env: NodeJS.ProcessEnv = process.env,
   waitMs = METADATA_LOCK_TIMEOUT_MS): boolean {
   return markReparkPendingOutcome(spoolDir, id, env, waitMs) === "marked";
+}
+
+/** Keep the original marker and age. Under the claim and reset custody,
+ * record the request before publishing the runnable row. */
+export function retryAfterDraftClear(home: string, spoolDir: string, id: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return rewriteMeta(metaPath(spoolDir, id), RESET_HELD_LOCK_WAIT_MS, env, meta => {
+    if (meta.id !== id || meta.retry !== undefined || meta.escalated_at || meta.reason === "staged-idle") return false;
+    const retry = randomUUID(), ordinal = nextRetryOrdinal(home, id);
+    if (Buffer.byteLength(basename(retryIdleSubmitPath(home, id, retry))) > 255) return false;
+    appendRetryRecord(home, { id, retry, ordinal, actor: "courier", trigger: "draft-clear", event: "request" });
+    meta.retry = retry;
+    meta.retry_ordinal = ordinal;
+    meta.policy = "standard";
+    // Bound the fast observation window once, even across waiter restarts.
+    meta.draft_retry_until_epoch = Math.floor(Date.now() / 1000) + 30;
+    // The draft may have arrived during an earlier window or readiness
+    // hold. The current blocker controls the waiter from here on.
+    meta.reason = "pending-input";
+    meta.reason_class = "busy";
+    meta.waiter_lifetime = "grace-window";
+    meta.deadline_source = "";
+    return true;
+  }) === true;
 }
 
 /** Consume the mark once the body is back in spool/ or the entry is otherwise settled. Inside reset custody pass RESET_HELD_LOCK_WAIT_MS. */

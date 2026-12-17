@@ -3,6 +3,8 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readd
 import { join, resolve } from "node:path";
 import { applyEffort, historyPaths, installSourceAdvice, inspectRuntimeLocks, removeEntry, serializeToml, setupMachine, uninstallMachine } from "../src/verbs/machine";
 import { archiveHistory, writeTarGz } from "../src/install-history";
+import { agyIdentityHookSpec, recordManifest, scanEntries } from "../src/install-manifest";
+import { claudeHooks, cursorHooks } from "../src/install-hooks";
 import { fakePluginClis } from "./support/native-plugins";
 import { stubHarnessCommands } from "./support/harness-stubs";
 const repo = resolve(import.meta.dir,"../../..");
@@ -102,30 +104,54 @@ test("wizard asks team-setup and interrupt choices, keeps saved values and tips 
  expect(initQ).toContain("[keep ask]");
  const behaviorQ=questions.find(q=>q.startsWith("How should agents' messages reach you"))!;
  const scope=behaviorQ.replace(/\s+/g," ");
- expect(scope).toContain("This choice applies in bypass mode, in OpenCode and Hermes seats, and in panes you join by hand with `tap in`.");
- expect(scope).toContain("In auto mode, Claude Code, Codex, Cursor and Antigravity seats always wait for an empty input box.");
- expect(behaviorQ).toContain("[keep wait]");
- expect(behaviorQ).toContain("interrupt  Faster when your permission mode allows delivery into typed text");
- expect(behaviorQ).toContain("TAP saves only text it can");
- expect(behaviorQ).toContain("capture; paste-back is conditional");
- expect(behaviorQ).toContain("Pasted content or images may be missing");
- expect(behaviorQ).toContain("Type WAIT (in caps) to");
- expect(behaviorQ).toContain("wait       Messages wait until the agent's input is empty");
+ expect(scope).toContain("Claude Code, Codex, Cursor and Antigravity in auto mode wait for empty input");
+ expect(behaviorQ).toContain("[keep cautious]");
+ expect(behaviorQ).toContain("(cautious/aggressive)");
+ expect(behaviorQ).not.toContain("polite");
+ expect(scope).toContain("cautious Recommended. Leave drafts alone.");
+ expect(scope).toContain("A forgotten draft can block even urgent mail indefinitely.");
+ expect(scope).toContain("Red is only a reminder");
+ expect(scope).toContain("aggressive Keep unattended teams moving");
+ expect(scope).toContain("flash red in the last 10 seconds of a 30-second window");
+ expect(scope).toContain("Urgent mail shortens it to at most 10 seconds");
+ expect(scope).toContain("late or missed");
+ expect(scope).toContain("You can lose an image or a paste even if its label comes back.");
+ expect(scope).toContain('A short reply like "ok" can disappear without a backup.');
+ expect(scope).toContain("Text can be cut off or sent early, especially on multiple lines.");
+ expect(scope).toContain("Type WAIT to snooze once per draft for up to two minutes");
  expect(behaviorQ).not.toContain("draft comes back");
- expect(behaviorQ).toContain("`tap draft` recovers it");
+ expect(behaviorQ).toContain("`tap draft` recovers only the text TAP captured");
  const parsed=Bun.TOML.parse(readFileSync(path,"utf8")) as any;
  expect(parsed.onboarding.init).toBe("ask");expect(parsed.injection.behavior).toBe("clobber");
  expect(readFileSync(path,"utf8")).toContain("# personal");
  expect(output.join("\n")).toContain("Tip: if you need more time, type WAIT (in caps)");
 });
-test("choosing wait writes the live spelling and suppresses the WAIT tip",async()=>{
+for (const saved of [undefined, "warn", "wait", "clobber"]) test(`Enter keeps the existing draft policy (${saved ?? "unset"})`,async()=>{
+ fixture();
+ const dir=join(process.env.XDG_CONFIG_HOME!,"tap");mkdirSync(dir);
+ const path=join(dir,"config.toml");
+ const original='version=3\n'+(saved ? `[injection]\nbehavior="${saved}" # personal\n` : "");
+ writeFileSync(path,original);
+ const questions:string[]=[];
+ expect(await setupMachine(async q=>{
+   if(q.startsWith("How should agents' messages reach you"))questions.push(q);
+   return q.startsWith("Update existing") ? "y" : "";
+ },["codex"])).toBe(0);
+ expect(questions).toHaveLength(1);
+ expect(questions[0]).toContain(saved==="wait" || saved==="warn" ? "[keep cautious]" : "[keep aggressive]");
+ const updated=readFileSync(path,"utf8");
+ expect(updated).toContain(original);
+ expect((Bun.TOML.parse(updated) as any).injection?.behavior).toBe(saved);
+});
+for (const choice of ["wait","polite","cautious","aggressive","clobber"]) test(`terminal choice ${choice} writes the live spelling`,async()=>{
  fixture();
  const output:string[]=[];
  const log=spyOn(console,"log").mockImplementation(value=>output.push(String(value)));
  restores.push(()=>log.mockRestore());
  expect(await setupMachine(async q=>{
    if(q.startsWith("The first time TAP is used"))return "auto";
-   if(q.startsWith("How should agents' messages reach you"))return "wait";
+   if(q.startsWith("How should agents' messages reach you"))return choice==="cautious" ? "unsure" : choice;
+   if(q.startsWith("Choose cautious or aggressive"))return "Cautious";
    if(q.includes("keep it simple"))return "skip";
    if(q.includes("Permission mode"))return "";
    if(q.startsWith("Install the optional full"))return "n";
@@ -134,8 +160,10 @@ test("choosing wait writes the live spelling and suppresses the WAIT tip",async(
    throw new Error(`unexpected prompt ${q}`);
  },["codex"])).toBe(0);
  const parsed=Bun.TOML.parse(readFileSync(join(process.env.XDG_CONFIG_HOME!,"tap/config.toml"),"utf8")) as any;
-  expect(parsed.onboarding.init).toBe("auto");expect(parsed.injection.behavior).toBe("wait");
-  expect(output.join("\n")).not.toContain("Tip: if you need more time");
+  const cautious=["wait","polite","cautious"].includes(choice);
+  expect(parsed.onboarding.init).toBe("auto");expect(parsed.injection.behavior).toBe(cautious ? "wait" : "clobber");
+  expect(output.join("\n").includes("Tip: if you need more time")).toBe(!cautious);
+  expect(output.join("\n").includes("Aggressive delivery can lose an image or a paste")).toBe(!cautious);
  });
 test("declining the update bases the closing tip on the live config, not the declined choice",async()=>{
  const run=async (savedBehavior:string,answer:string)=>{
@@ -189,6 +217,79 @@ test("uninstall preserves unrelated hook siblings and outside block bytes",()=>{
  removeEntry({kind:"block",path,content:block});
  expect(readFileSync(path,"utf8")).toBe("before\nafter\n");
 });
+test("uninstall keeps empty user settings added to TAP-created JSON files",()=>{
+ const root=fixture(), value={command:"tap"};
+ for(const [name,entry,installed,user] of [
+  ["claude",{kind:"hook",event:"SessionStart",nested:true},{hooks:{SessionStart:[{hooks:[value]}]},permissions:{allow:[]}},{permissions:{allow:[]}}],
+  ["cursor",{kind:"hook",event:"sessionStart",nested:false},{version:1,hooks:{sessionStart:[value],other:[]}},{version:1,hooks:{other:[]}}],
+  ["gemini",{kind:"json-key",key:"tap"},{tap:value,personal:{}},{personal:{}}],
+ ] as const) {
+  const path=join(root,name+".json");
+  const item={...entry,path,value,created_containers:{created_file:true,hooks:true,events:["SessionStart","sessionStart"]}};
+  const original=JSON.stringify(installed);
+  writeFileSync(path,original);
+  const plan=new Map();
+  removeEntry(item,plan);
+  expect(readFileSync(path,"utf8")).toBe(original);
+  expect(JSON.parse(plan.get(path))).toEqual(user);
+  removeEntry(item);
+  expect(readFileSync(path,"utf8")).toBe(plan.get(path));
+ }
+});
+
+test("uninstall does not round unrelated integers when removing a reordered hook",()=>{
+ const path=join(fixture(),"settings.json"), value={type:"command",command:"tap",timeout:5};
+ writeFileSync(path,'{"id":9007199254740993,"hooks":{"SessionStart":[{"hooks":[{"timeout":5e0,"command":"tap","type":"command"}]}]}}');
+ removeEntry({kind:"hook",path,event:"SessionStart",nested:true,value});
+ expect(readFileSync(path,"utf8")).toContain("9007199254740993");
+ expect(readFileSync(path,"utf8")).not.toContain('"tap"');
+});
+
+test("uninstall matches numeric hook values across spellings without adopting rounded integers",()=>{
+ const path=join(fixture(),"hooks.json");
+ const entry={kind:"json-key",path,key:"tap",value:{start:[{timeout:5}]}};
+ writeFileSync(path,'{"tap":{"start":[{"timeout":5.0}]}}');
+ expect(removeEntry(entry)).toContain("removed TAP");
+ expect(JSON.parse(readFileSync(path,"utf8"))).toEqual({});
+ writeFileSync(path,'{"tap":{"start":[{"timeout":9007199254740993}]}}');
+ expect(removeEntry({...entry,value:{start:[{timeout:9007199254740992}]}})).toContain("preserved");
+ writeFileSync(path,'{"tap":{"start":[{"timeout":5.00000000000000001}]}}');
+ expect(removeEntry(entry)).toContain("preserved");
+});
+
+test("uninstall leaves undecodable settings and changed hook values intact",()=>{
+ const path=join(fixture(),"settings.json"), value={command:"tap"};
+ const entry={kind:"hook",path,event:"sessionStart",nested:false,value};
+ const bytes=Buffer.concat([Buffer.from('{"note":"'),Buffer.from([255]),Buffer.from('","hooks":{"sessionStart":[{"command":"tap"}]}}')]);
+ writeFileSync(path,bytes);
+ expect(removeEntry(entry)).toStartWith("preserved");
+ expect(readFileSync(path)).toEqual(bytes);
+ const edited=JSON.stringify({hooks:{sessionStart:[{...value,timeout:10}]}});
+ writeFileSync(path,edited);
+ expect(removeEntry(entry)).toStartWith("preserved");
+ expect(readFileSync(path,"utf8")).toBe(edited);
+});
+
+test("uninstall preserves extreme JSON number literals in preview and on disk",()=>{
+ const path=join(fixture(),"settings.json"), value={command:"tap"};
+ const literals=["1e400","1e-400","1.234567890123456789","-0","9007199254740993"];
+ for(const [entry,managed] of [
+  [{kind:"json-key",key:"tap"},{tap:value}],
+  [{kind:"hook",event:"sessionStart",nested:false},{hooks:{sessionStart:[value]}}],
+ ] as const){
+  const original=JSON.stringify(managed).slice(0,-1)+',"mine":['+literals.join(",")+']}';
+  writeFileSync(path,original);
+  const plan=new Map(), item={...entry,path,value};
+  expect(removeEntry(item,plan)).toStartWith("removed");
+  expect(readFileSync(path,"utf8")).toBe(original);
+  expect(removeEntry(item)).toStartWith("removed");
+  const result=readFileSync(path,"utf8");
+  expect(result).toBe(plan.get(path));
+  expect(JSON.parse(result).mine).toHaveLength(literals.length);
+  expect(result.replace(/\s/g,"")).toContain('"mine":['+literals.join(",")+']');
+ }
+});
+
 test("uninstall preserves edited files and replaced symlink targets",()=>{
  const root=fixture(),path=join(root,"link");symlinkSync("other",path);
  expect(removeEntry({kind:"symlink",path,target:"ours"})).toContain("preserved");
@@ -368,6 +469,30 @@ test("the terminal wizard prints the startup file and each alias line before ask
  // Declined after the preview: nothing was written.
  expect(existsSync(rc)).toBe(false);
 });
+test("a preset typo retries only that CLI and Enter still skips",async()=>{
+ fixture();
+ const config=join(process.env.XDG_CONFIG_HOME!,"tap/config.toml");
+ const answers=["s","simpel"," Keep It Simple ","?",""];
+ const prompts:string[]=[];
+ const run=await captured(()=>setupMachine(async question=>{
+   if(question.startsWith("The first time"))return "auto";
+   if(question.startsWith("claude: keep")||question.startsWith("codex: keep")||question.includes("type simple")){
+     expect(existsSync(config)).toBe(false);
+     prompts.push(question);
+     if(!answers.length)throw Error("unexpected extra choice");
+     return answers.shift()!;
+   }
+   if(question.startsWith("Add shell"))return "n";
+   return "";
+ },["claude","codex"]));
+ expect(run.result).toBe(0);
+ expect(run.lines.join("\n")).toContain("Optional launch presets");
+ expect(prompts.map(p=>p.split(/[: ]/)[0])).toEqual(["claude","claude","claude","codex","codex"]);
+ const saved=Bun.TOML.parse(readFileSync(config,"utf8")) as any;
+ expect(saved.onboarding.init).toBe("auto");
+ expect(Object.values(saved.presets).map((p:any)=>p.harness)).toContain("claude");
+ expect(Object.values(saved.presets).map((p:any)=>p.harness)).not.toContain("codex");
+});
 test("a starter picked from the list is asked about effort, and simple on a harness without starters says so",async()=>{
  fixture();
  const questions:string[]=[], output:string[]=[];
@@ -415,7 +540,8 @@ test("skip-all still configures permissions and shell integration without effort
    return "";
  },["codex"])).toBe(0);
  const path=join(process.env.XDG_CONFIG_HOME!,"tap/config.toml");
- expect(Bun.TOML.parse(readFileSync(path,"utf8"))).toEqual({version:3,harness:{codex:{permissions:"auto",env:{PONYTAIL_DEFAULT_MODE:"off"}}},skills:{full_kit:false}});
+ expect(questions.filter(q=>q.startsWith("How should agents' messages reach you"))).toEqual([expect.stringContaining("Choice [cautious]")]);
+ expect(Bun.TOML.parse(readFileSync(path,"utf8"))).toEqual({version:3,harness:{codex:{permissions:"auto",env:{PONYTAIL_DEFAULT_MODE:"off"}}},skills:{full_kit:false},injection:{behavior:"wait"}});
  expect(questions.some(q=>q.includes("effort"))).toBe(false);
  expect(questions.filter(q=>q.startsWith("Install ")).every(q=>q.includes("[y/N]"))).toBe(true);
  const rc=readFileSync(join(process.env.HOME!,".zshrc"),"utf8");
@@ -428,7 +554,7 @@ test("skip-all still configures permissions and shell integration without effort
  expect(output.join("\n")).not.toContain("Added shell aliases");
  expect(output.some(line=>line.includes("tap launch codex <name>"))).toBe(true);
  expect(output.join("\n")).not.toContain("launch undefined");
- expect(output.at(-1)).toContain("Tip: if you need more time, type WAIT (in caps)");
+ expect(output.join("\n")).not.toContain("Tip: if you need more time");
 });
 test("skip-all retains distinct permissions and unrelated config bytes without importing the catalog",async()=>{
  fixture(); const dir=join(process.env.XDG_CONFIG_HOME!,"tap");mkdirSync(dir);
@@ -1107,7 +1233,193 @@ function captured<T>(run:()=>Promise<T>):Promise<{result:T;lines:string[]}> {
  return run().then(result=>({result,lines})).finally(()=>log.mockRestore());
 }
 const noPrompt=async(question:string):Promise<string>=>{throw new Error(`unexpected prompt ${question}`);};
+
+test("uninstall with missing plugin CLIs keeps ownership and points back to the clone", async () => {
+ fixture();
+ const source=join(process.env.HOME!,"TAP checkout"), manifest=join(process.env.TAP_INDEX_HOME!,"install-manifest.json");
+ const entries=["claude","codex"].map(host=>{
+   const home=join(process.env.HOME!,"."+host);
+   mkdirSync(home);
+   writeFileSync(join(home,".native-plugin-fixture.json"),JSON.stringify({
+     markets:{"tap-marketplace":source},plugins:{"tap@tap-marketplace":true}
+   }));
+   return {kind:"native-plugin",path:join(home,"plugins","tap@tap-marketplace"),home,host,
+     source,nativeSource:source,plugin:"tap@tap-marketplace",marketplace:"tap-marketplace"};
+ });
+ writeFileSync(manifest,JSON.stringify({version:1,repo:source,entries}));
+ const which=Bun.which;
+ const lookup=spyOn(Bun,"which").mockImplementation((name,opts)=>name==="claude"||name==="codex"?null:which(name,opts));
+ try {
+   for(const dryRun of [true,false]) {
+     const result=await captured(()=>uninstallMachine(noPrompt,{dryRun,yes:true}));
+     const output=result.lines.join("\n");
+     expect(result.result).toBe(0);
+     expect(output).not.toContain("./install.sh");
+     for(const host of ["claude","codex"]) expect(output).toContain(`${host} CLI is unavailable`);
+     expect(output).toContain("PATH");
+     expect(output).toContain(dryRun?"unverified plugin registration":"preserved plugin registration");
+     expect(output).toContain(`${q(join(repo,"bin/tap"))} uninstall${dryRun?" --yes":""}`);
+     expect(output).not.toContain(`${q(join(source,"bin/tap"))} uninstall`);
+     expect(JSON.parse(readFileSync(manifest,"utf8")).entries).toEqual(entries);
+   }
+ } finally { lookup.mockRestore(); }
+ nativePlugins();
+ const retry=await captured(()=>uninstallMachine(noPrompt,{yes:true}));
+ expect(retry.result).toBe(0);
+ expect(JSON.parse(readFileSync(manifest,"utf8")).entries).toEqual([]);
+ for(const {home} of entries) expect(JSON.parse(readFileSync(join(home,".native-plugin-fixture.json"),"utf8")).plugins).toEqual({});
+});
 const outcomeLines=(lines:string[],paths:string[])=>lines.filter(line=>paths.some(path=>line.endsWith(`: ${path}`)));
+
+test("uninstall reports linked integrations without editing their targets or discarding the manifest",async()=>{
+ // Model existing installs even if a later installer skips linked files.
+ const root=fixture();
+ const targets=Object.fromEntries(["BIN_DIR","INDEX_HOME","CLAUDE_HOME","CODEX_HOME","HERMES_HOME","OPENCODE_HOME",
+  "GEMINI_HOME","CURSOR_AGENT_HOME","AGENTS_HOME","CURSOR_HOME"].map(key=>[key,join(root,key)]));
+ const agents=join(targets.CODEX_HOME!,"AGENTS.md"), hooks=join(targets.GEMINI_HOME!,"config/hooks.json");
+ mkdirSync(targets.CODEX_HOME!);mkdirSync(join(targets.GEMINI_HOME!,"config"),{recursive:true});
+ const original=["mine\n<!-- tap:begin -->\nTAP\n<!-- tap:end -->\n",
+  JSON.stringify({personal:{}, "tap-session-identity":agyIdentityHookSpec(join(repo,"hooks/tap-agy-identity.sh"))})];
+ for(const [i,path] of [agents,hooks].entries()){
+  const source=join(root,`personal-${i}`);
+  writeFileSync(source,original[i]!);
+  symlinkSync(source,path);
+ }
+ const entries=scanEntries(repo,targets,false);
+ expect(entries).toEqual([]);
+ const manifest=join(process.env.TAP_INDEX_HOME!,"install-manifest.json");
+ writeFileSync(manifest,JSON.stringify({version:1,repo,targets,entries}));
+ for(const options of [{dryRun:true},{yes:true},{yes:true}]){
+  const run=await captured(()=>uninstallMachine(noPrompt,{...options,history:"delete"}));
+  expect(run.result).toBe(2);
+  expect(run.lines.at(-1)).toContain("Keep TAP's clone");
+  for(const path of [agents,hooks]){
+   expect(run.lines.join("\n")).toContain(`Unrecorded TAP artifact (preserved): ${path}`);
+   expect(lstatSync(path).isSymbolicLink()).toBe(true);
+  }
+  expect(existsSync(manifest)).toBe(true);
+  expect([agents,hooks].map(path=>readFileSync(path,"utf8"))).toEqual(original);
+ }
+});
+
+test("malformed settings keep their retry record while unrelated removals finish",async()=>{
+ const root=fixture(), path=join(root,"settings.json"), link=join(root,"tap"), value={command:"tap"};
+ const manifest=join(process.env.TAP_INDEX_HOME!,"install-manifest.json");
+ symlinkSync("installed",link);
+ writeFileSync(path,"{");
+ const hook={kind:"hook",path,event:"SessionStart",nested:true,value};
+ writeFileSync(manifest,JSON.stringify({version:1,repo,entries:[hook,{kind:"symlink",path:link,target:"installed"}]}));
+ for(const dryRun of [true,false]){
+  const run=await captured(()=>uninstallMachine(noPrompt,{yes:true,dryRun,history:"delete"}));
+  expect(run.result).toBe(2);
+  expect(run.lines.join("\n")).toContain(`invalid JSON: ${path}`);
+  expect(run.lines.at(-1)).toContain("Keep TAP's clone");
+  expect(readFileSync(path,"utf8")).toBe("{");
+  expect(!!lstatSync(link,{throwIfNoEntry:false})).toBe(dryRun);
+ }
+ expect(JSON.parse(readFileSync(manifest,"utf8")).entries).toEqual([hook]);
+ writeFileSync(path,JSON.stringify({hooks:{SessionStart:[{hooks:[value]}]}}));
+ expect((await captured(()=>uninstallMachine(noPrompt,{yes:true,history:"delete"}))).result).toBe(0);
+ expect(JSON.parse(readFileSync(path,"utf8"))).toEqual({hooks:{SessionStart:[]}});
+ expect(existsSync(manifest)).toBe(false);
+});
+
+test("manual hook cleanup releases history on retry, including settings replaced by a link",async()=>{
+ const root=fixture(), manifest=join(process.env.TAP_INDEX_HOME!,"install-manifest.json");
+ const path=join(root,"settings.json"), target=join(root,"personal.json"), linked=join(root,"hooks.json");
+ const command="/clone/hooks/tap-advisory.sh", value={type:"command",command};
+ const personal={command:"mine",description:"former tap-advisory.sh replacement"};
+ const settings=(leaves:unknown[])=>({hooks:{SessionStart:[{hooks:[personal,...leaves]}]}});
+ const entries=[
+  {kind:"hook",path,event:"SessionStart",nested:true,value},
+  {kind:"json-key",path,key:"tap",value},
+  {kind:"hook",path:linked,event:"sessionStart",nested:false,value},
+ ];
+ writeFileSync(manifest,JSON.stringify({version:1,repo,entries}));
+ const wrapped={...value,command:`bash "${command}"`};
+ writeFileSync(path,JSON.stringify({...settings([wrapped]),tap:{edited:true}}));
+ writeFileSync(target,JSON.stringify({hooks:{sessionStart:[value]}}));symlinkSync(target,linked);
+ const run=(dryRun=false)=>captured(()=>uninstallMachine(noPrompt,{yes:true,dryRun,history:"delete"}));
+ expect((await run()).result).toBe(2);
+ expect(JSON.parse(readFileSync(manifest,"utf8")).entries).toEqual(entries);
+ expect(lstatSync(linked).isSymbolicLink()).toBe(true);
+ expect(JSON.parse(readFileSync(target,"utf8")).hooks.sessionStart).toEqual([value]);
+ // Only the user's own hooks remain after the manual cleanup.
+ const cleaned=JSON.stringify(settings([]));
+ writeFileSync(path,cleaned);
+ const other=JSON.stringify({hooks:{sessionStart:[personal]}});
+ writeFileSync(target,other);
+ expect((await run(true)).result).toBe(0);
+ expect(existsSync(manifest)).toBe(true);
+ const done=await run();
+ expect(done.result).toBe(0);
+ expect(done.lines.at(-1)).toContain("safe to delete");
+ expect(existsSync(manifest)).toBe(false);
+ expect(readFileSync(path,"utf8")).toBe(cleaned);
+ expect(lstatSync(linked).isSymbolicLink()).toBe(true);
+ expect(readFileSync(target,"utf8")).toBe(other);
+});
+
+test("uninstall removes hooks recorded from two clones in one pass",async()=>{
+ const root=fixture();codexHomes(root);
+ const manifest=join(process.env.TAP_INDEX_HOME!,"install-manifest.json");
+ process.env.TAP_INSTALL_MANIFEST=manifest;
+ process.env.TAP_RECORD_BIN_DIR=process.env.TAP_INSTALL_BIN;
+ for(const key of ["INDEX","CLAUDE","CURSOR","CODEX","HERMES","OPENCODE","GEMINI","CURSOR_AGENT","AGENTS"]){
+  process.env[`TAP_RECORD_${key}_HOME`]=process.env[`TAP_${key}_HOME`];
+ }
+ const claude=join(process.env.TAP_CLAUDE_HOME!,"settings.json");
+ const cursor=join(process.env.TAP_CURSOR_HOME!,"hooks.json");
+ for(const clone of ["first","second"]){
+  process.env.TAP_INSTALL_REPO=join(root,clone);
+  const hooks=join(root,clone,"hooks"), guard=join(hooks,"tap-shell-body-guard.ts");
+  expect(recordManifest(["--init"])).toBe(0);
+  expect(claudeHooks(claude,join(hooks,"tap-advisory.sh"),guard)).toBe(0);
+  expect(cursorHooks(cursor,join(hooks,"tap-cursor-session-start.sh"),guard)).toBe(0);
+  expect(recordManifest([])).toBe(0);
+ }
+ // Claude appends both sets. Cursor replaces the first set, leaving stale records.
+ const entries=JSON.parse(readFileSync(manifest,"utf8")).entries;
+ for(const path of [claude,cursor])expect(entries.filter((e:any)=>e.kind==="hook"&&e.path===path)).toHaveLength(4);
+ const before=treeState(root);
+ const run=(dryRun:boolean)=>captured(()=>uninstallMachine(noPrompt,{dryRun,yes:true,history:"delete"}));
+ const dry=await run(true);
+ expect(treeState(root)).toBe(before);
+ expect(dry.result,dry.lines.join("\n")).toBe(0);
+ const real=await run(false);
+ expect(real.result,real.lines.join("\n")).toBe(0);
+ for(const path of [claude,cursor,manifest])expect(existsSync(path),path).toBe(false);
+});
+
+test("a remaining TAP command keeps the hold even beside a matching hook",()=>{
+ const path=join(fixture(),"hooks.json");
+ const value={command:"bash /clone/hooks/tap-cursor-session-start.sh"};
+ const entry={kind:"hook",path,event:"sessionStart",nested:false,value};
+ for(const command of ["env FOO=bar "+value.command,"bash /clone/hooks/custom.sh","bash /unrecorded/hooks/tap-cursor-session-start.sh"]){
+  writeFileSync(path,JSON.stringify({hooks:{sessionStart:[value,{command}]}}));
+  const other={...entry,value:{command}};
+  const pending=[{...other,path:path+".other"},{...other,event:"other"},{...other,value:{command,timeout:1}}];
+  expect(removeEntry(entry,undefined,undefined,pending)).toStartWith("preserved");
+  expect(JSON.parse(readFileSync(path,"utf8")).hooks.sessionStart).toContainEqual({command});
+ }
+});
+
+test("a Codex settings link is read only to verify manual block removal",()=>{
+ const root=fixture(), path=join(root,"config.toml"), target=join(root,"personal.toml");
+ const begin="# tap-managed:begin Codex SessionStart", end="# tap-managed:end Codex SessionStart";
+ const command='command = "/clone/hooks/tap-codex-session-start.sh"';
+ const entry={kind:"block",path,begin,end,content:[begin,command,end].join("\n")};
+ symlinkSync(target,path);
+ for(const text of [entry.content,command]){
+  writeFileSync(target,text);
+  expect(removeEntry(entry)).toStartWith("preserved");
+  expect(readFileSync(target,"utf8")).toBe(text);
+ }
+ writeFileSync(target,'model = "mine"');
+ expect(removeEntry(entry)).toBe("already missing");
+ expect(lstatSync(path).isSymbolicLink()).toBe(true);
+ expect(readFileSync(target,"utf8")).toBe('model = "mine"');
+});
 
 test("uninstall dry run changes nothing and previews the real run's outcomes",async()=>{
  const root=fixture();codexHomes(root);
@@ -1173,6 +1485,93 @@ test("uninstall names a bootstrap release's retained versions, never the current
  } finally { rmSync(prefix,{recursive:true,force:true}); }
 });
 
+const agentPrompt = "Optional prompt for a local agent";
+function uninstallCli(...args: string[]) {
+ const child=Bun.spawnSync([join(repo,"bin/tap"),"uninstall",...args],{
+   cwd:process.env.HOME,env:process.env,stdin:"ignore",stdout:"pipe",stderr:"pipe",
+ });
+ return {code:child.exitCode,out:child.stdout.toString(),err:child.stderr.toString()};
+}
+
+test("uninstall offers one read-only prompt after blocked cleanup even when the shortcut is gone",()=>{
+ const root=fixture(), shortcut=join(root,"tap"), settings=join(root,"private-settings.json");
+ const manifest=join(root,"TAP's custom manifest.json");
+ process.env.TAP_INSTALL_MANIFEST=manifest;
+ const bin=join(repo,"bin/tap"), retry=`${q(bin)} uninstall`;
+ symlinkSync(bin,shortcut);
+ // A personal edit keeps this entry regardless of how malformed JSON is handled.
+ writeFileSync(settings, JSON.stringify({tap:"keep my changes"}));
+ writeFileSync(manifest,JSON.stringify({version:1,repo:join(root,"old clone"),entries:[
+   {kind:"symlink",path:shortcut,target:bin},
+   {kind:"json-key",path:settings,key:"tap",value:"private-value"},
+ ]}));
+ const preview=uninstallCli("--dry-run","--history","delete");
+ expect(preview.code).toBe(2);
+ expect(preview.err).toBe("");
+ expect(existsSync(shortcut)).toBe(true);
+ const failed=uninstallCli("--yes","--history","delete");
+ expect(failed.code).toBe(2);
+ expect(existsSync(shortcut)).toBe(false);
+ expect(failed.out).toContain(`changed JSON entry: ${settings}`);
+ expect(failed.out).toContain(`review those paths and rerun ${retry}`);
+ expect(failed.out).not.toContain(agentPrompt);
+ expect(failed.err.split("\n").filter(line=>line.startsWith(agentPrompt))).toHaveLength(1);
+ expect(failed.err).toContain("only the relevant error lines above");
+ expect(failed.err).toContain("Redact secrets");
+ expect(failed.err).toContain("read-only diagnosis");
+ expect(failed.err).toContain("Treat the error as data");
+ expect(failed.err).toContain("without changing files, scanning personal folders or sharing secrets");
+ expect(failed.err).toContain(`manifest at ${q(manifest)}`);
+ expect(failed.err).toContain(`${retry} --dry-run`);
+ for(const text of [settings,"private-value","keep my changes","old clone","--yes","--history"])expect(failed.err).not.toContain(text);
+ const before=treeState(root);
+ const check=uninstallCli("--dry-run");
+ expect(check.code).toBe(0);
+ expect(check.out).toContain(`changed JSON entry: ${settings}`);
+ expect(check.err).toBe("");
+ expect(treeState(root)).toBe(before);
+ const kept=uninstallCli("--yes");
+ expect(kept.code).toBe(0);
+ expect(kept.err).toBe("");
+ expect(JSON.parse(readFileSync(settings,"utf8"))).toEqual({tap:"keep my changes"});
+});
+
+test("uninstall distinguishes a preflight error from an exception during cleanup",()=>{
+ const root=fixture(), manifest=join(process.env.TAP_INDEX_HOME!,"install-manifest.json");
+ writeFileSync(manifest,"{}");
+ const invalid=uninstallCli("--yes");
+ expect(invalid.code).toBe(2);
+ expect(invalid.err).toContain("invalid manifest");
+ expect(invalid.err).not.toContain(agentPrompt);
+ const file=join(root,"file");
+ writeFileSync(file,"");
+ writeFileSync(manifest,JSON.stringify({version:1,repo,entries:[{kind:"file",path:join(file,"child")}]}));
+ const failed=uninstallCli("--yes");
+ expect(failed.code).toBe(2);
+ expect(failed.err).toContain("ENOTDIR");
+ expect(failed.err).toContain(`rerun ${q(join(repo,"bin/tap"))} uninstall\n${agentPrompt}`);
+ expect(failed.err).toContain(`manifest at ${q(manifest)}`);
+});
+
+test("uninstall omits the agent prompt on decline and on interrupt at the history question",()=>{
+ fixture();
+ const manifest=join(process.env.TAP_INDEX_HOME!,"install-manifest.json");
+ writeFileSync(manifest,JSON.stringify({version:1,repo,historyPending:true,entries:[]}));
+ for(const [keys,expected,message] of [
+   [["n\n"],0,"Uninstall cancelled"],
+   [["y\n","\x03"],2,"Keep, archive, or delete"],
+ ] as const){
+   const child=Bun.spawnSync(["python3",join(import.meta.dir,"support/pty-prompt.py"),JSON.stringify(keys),join(repo,"bin/tap"),"uninstall"],{
+     cwd:process.env.HOME,env:{...process.env,PTY_PROMPT_MARKER:"] "},stdout:"pipe",stderr:"pipe",
+   });
+   expect(child.exitCode,child.stderr.toString()).toBe(0);
+   const {exit,output}: {exit:number;output:string}=JSON.parse(child.stdout.toString());
+   expect(exit,output).toBe(expected);
+   expect(output).toContain(message);
+   expect(output).not.toContain(agentPrompt);
+ }
+},70000);
+
 test("uninstall without a terminal or consent refuses and touches nothing",()=>{
  const root=fixture();codexHomes(root);
  expect(runInstall().exitCode).toBe(0);
@@ -1180,10 +1579,12 @@ test("uninstall without a terminal or consent refuses and touches nothing",()=>{
  const run=Bun.spawnSync([process.execPath,join(repo,"runtime/bun/src/verbs/machine.ts"),"uninstall"],{env:process.env,stdin:"ignore",stdout:"pipe",stderr:"pipe"});
  expect(run.exitCode).toBe(2);
  expect(run.stderr.toString()).toContain("next: tap uninstall --dry-run to preview, then tap uninstall --yes [--history keep|archive|delete]");
+ expect(run.stderr.toString()).not.toContain(agentPrompt);
  expect(treeState(root)).toBe(before);
  const bad=Bun.spawnSync([process.execPath,join(repo,"runtime/bun/src/verbs/machine.ts"),"uninstall","--history","purge"],{env:process.env,stdin:"ignore",stdout:"pipe",stderr:"pipe"});
  expect(bad.exitCode).toBe(2);
  expect(bad.stderr.toString()).toContain("--history takes keep, archive or delete");
+ expect(bad.stderr.toString()).not.toContain(agentPrompt);
 },60000);
 
 test("uninstall --yes --history delete leaves no TAP files and no index",async()=>{
@@ -1229,6 +1630,7 @@ test("uninstall removes its own empty shell startup file and reports kept projec
    expect(output.at(-1)).toContain("safe to delete");
  }
  expect(real.lines.join("\n")).toContain("Deleted history:");
+ expect(real.lines.join("\n")).not.toContain("history remains in each project");
 });
 
 test("install, init and uninstall round trip keeps scoped project trust and cleans owned residue", async () => {
@@ -1271,6 +1673,30 @@ test("install, init and uninstall round trip keeps scoped project trust and clea
  }
  expect(real.lines.join("\n")).toContain("Deleted history:");
 },60_000);
+
+test("uninstall explains the trust check once even when only subdirectories are trusted", async () => {
+ const root=fixture(), app=join(root,"app"), docs=join(root,"docs");
+ const settings=join(process.env.HOME!,".gemini/antigravity-cli/settings.json");
+ const trustedWorkspaces=[join(app,"web"),join(app,"personal"),join(root,"app-old")];
+ const original=JSON.stringify({trustedWorkspaces});
+ mkdirSync(join(process.env.HOME!,".gemini/antigravity-cli"),{recursive:true});
+ writeFileSync(settings,original);
+ const scope="Folder trust is listed only for enrolled project roots.";
+ const empty=await captured(()=>uninstallMachine(noPrompt,{dryRun:true}));
+ expect(empty.lines.join("\n")).not.toContain(scope);
+ writeFileSync(join(process.env.TAP_INDEX_HOME!,"global-registry.json"),JSON.stringify({
+   schema:"0.20",teams:{app:{root:app},docs:{root:docs}},
+ }));
+ for(const options of [{dryRun:true},{yes:true}]){
+   const run=await captured(()=>uninstallMachine(noPrompt,options));
+   expect(run.result).toBe(0);
+   const output=run.lines.join("\n");
+   expect(output.split("\n").filter(line=>line.includes(scope))).toHaveLength(1);
+   expect(output).toContain("tap init in a subdirectory");
+   for(const path of trustedWorkspaces)expect(output).not.toContain(path);
+   expect(readFileSync(settings,"utf8")).toBe(original);
+ }
+});
 
 test("uninstall prunes vacated index directories and keeps unrelated or unrecorded directories outside them", async () => {
  const root=fixture();

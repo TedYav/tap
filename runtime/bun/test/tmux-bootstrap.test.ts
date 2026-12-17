@@ -1,9 +1,11 @@
+import { tmuxLaunchConfig } from "./support/tmux-launch";
+import { launchTmux } from "../src/launcher/process";
 import {test,expect} from "bun:test";
 import {spawnSync} from "node:child_process";
 import {chmodSync,existsSync,mkdtempSync,mkdirSync,realpathSync,writeFileSync,readFileSync} from "node:fs";
 import {join,resolve} from "node:path";
 import {tmpdir} from "node:os";
-import {ensureTmuxServer,tmuxBootstrapEnabled} from "../src/launcher/tmux-bootstrap";
+import {ensureTmuxServer} from "../src/launcher/tmux-bootstrap";
 
 // A scripted tmux on PATH: probes answer "no server" until the server is up
 // (or until FAKE_UP_AFTER probes), start-server records its env and cwd.
@@ -30,6 +32,7 @@ exit 0
   TAP_TMUX_SOCKET_PATH:join(base,"socket"),TERM:"dumb",TMUX:"/old/socket,1,1",TMUX_PANE:"%1",CODEX_THREAD_ID:"old",CLAUDECODE:"1",
   ANTHROPIC_API_KEY:"secret",TAP_HOME:"/foreign",GIT_DIR:"/repo/.git",...extra};
  const calls=()=>existsSync(join(state,"calls"))?readFileSync(join(state,"calls"),"utf8").trim().split("\n"):[];
+ config(home,tmuxLaunchConfig(env.TAP_TMUX_SOCKET_PATH!, "-S", join(bin,"tmux")));
  return {base,home,state,env,calls};
 }
 const config=(home:string,body:string)=>{mkdirSync(join(home,".config/tap"),{recursive:true});writeFileSync(join(home,".config/tap/config.toml"),body);};
@@ -52,10 +55,10 @@ test("an existing server is never reconfigured and leaves no lock state",async()
  expect(existsSync(f.env.TAP_INDEX_HOME!)).toBe(false);
 });
 
-test("opt-out neither probes nor touches the server",async()=>{
+test("opt-out only probes the server",async()=>{
  const f=fakeEnv();config(f.home,"[tmux]\nbootstrap = false\n");
- expect(await ensureTmuxServer(f.env)).toBe(false);
- expect(f.calls()).toEqual([]);
+ await expect(ensureTmuxServer(f.env)).rejects.toThrow("remove bootstrap = false");
+ expect(f.calls()).toHaveLength(1);
  expect(existsSync(f.env.TAP_INDEX_HOME!)).toBe(false);
 });
 
@@ -72,13 +75,32 @@ test("the locked second probe observes a concurrent starter",async()=>{
  expect(f.calls().some(line=>line.includes("start-server"))).toBe(false);
 });
 
-test("a broken config warns and stays enabled; an invalid value refuses",()=>{
- const f=fakeEnv();const warnings:string[]=[];
- config(f.home,"[unrelated]\nbroken = [\n");
- expect(tmuxBootstrapEnabled(f.env,line=>warnings.push(line))).toBe(true);
- expect(warnings).toEqual([`tap config: could not read ${join(f.home,".config/tap/config.toml")}; defaulting tmux bootstrap to enabled`]);
- config(f.home,"[tmux]\nbootstrap = \"invalid\"\n");
- expect(()=>tmuxBootstrapEnabled(f.env)).toThrow("tmux.bootstrap must be true or false");
+test.each(['bootstrap = "invalid"', 'launch_command = []', 'launch_command = [1]',
+ 'launch_command = "tmux"', 'launch_command = ["tmux"]\nlaunch_wait_seconds = 0'])("malformed settings cannot start a server: %s",async body=>{
+ const f=fakeEnv();config(f.home,"[tmux]\n"+body);
+ await expect(ensureTmuxServer(f.env)).rejects.toThrow("tmux.");
+ expect(f.calls()).toHaveLength(1);
+});
+
+test("a successful command with no server reports its argv, stderr and wait",async()=>{
+ const f=fakeEnv();
+ config(f.home,'[tmux]\nlaunch_command = ["/bin/sh","-c","echo pending >&2"]\nlaunch_wait_seconds = 1');
+ await expect(ensureTmuxServer(f.env)).rejects.toThrow(/tmux_server_unavailable: .*sh.*no server answered.*within 1 seconds: pending/);
+ expect(f.calls().length).toBeGreaterThan(2);
+});
+
+test("a timed-out command reports argv and stderr and leaves no server",async()=>{
+ const f=fakeEnv();
+ config(f.home,'[tmux]\nlaunch_command = ["/bin/sh","-c","echo stuck >&2; exec sleep 20"]\nlaunch_wait_seconds = 1');
+ await expect(ensureTmuxServer(f.env)).rejects.toThrow(/tmux_server_unavailable: .*sleep 20.*timed out.*stuck/);
+ expect(f.calls()).toHaveLength(2);
+},10000);
+
+test("a writable config cannot authorize command execution",async()=>{
+ const f=fakeEnv();
+ chmodSync(join(f.home,".config/tap/config.toml"),0o666);
+ await expect(ensureTmuxServer(f.env)).rejects.toThrow("group/world writable");
+ expect(f.calls()).toHaveLength(1);
 });
 
 test("failed and successful starts are traced to the startup log",async()=>{
@@ -94,12 +116,13 @@ test("failed and successful starts are traced to the startup log",async()=>{
  expect(events.map(row=>row.exit_code)).toEqual([7,0]);
 });
 
-test("cold server starts from HOME; existing server and opt-out remain untouched",async()=>{
+test("cold start, existing server, and no implicit new-session after server loss",async()=>{
  const base=mkdtempSync(join(tmpdir(),"bootstrap-"));const home=join(base,"home");mkdirSync(home);
  const socket=join(process.env.TMUX_TMPDIR!,"new-socket-dir","bootstrap-real");
  const env={...process.env,HOME:home,TAP_INDEX_HOME:join(base,"index"),XDG_CONFIG_HOME:join(home,".config"),TAP_TMUX_SOCKET_PATH:socket,TERM:"dumb",CODEX_THREAD_ID:"old",TAP_SELF:"old"};
  const tmux=(...args:string[])=>spawnSync("tmux",["-S",socket,...args],{env,encoding:"utf8"});
  try{
+  config(home,tmuxLaunchConfig(socket));
   expect(await ensureTmuxServer(env)).toBe(true);
   const pid=tmux("display-message","-p","#{pid}").stdout.trim();expect(pid).toMatch(/^\d+$/);
   expect(tmux("show-options","-s","-v","exit-empty").stdout.trim()).toBe("off");
@@ -110,8 +133,9 @@ test("cold server starts from HOME; existing server and opt-out remain untouched
   expect(tmux("display-message","-p","#{pid}").stdout.trim()).toBe(pid);
   expect(tmux("show-options","-s","-v","exit-empty").stdout.trim()).toBe("on");
  }finally{tmux("kill-server");}
- config(home,"[tmux]\nbootstrap = false\n");
- expect(await ensureTmuxServer(env)).toBe(false);
+ config(home,"[tmux]\nbootstrap = true\n");
+ await expect(ensureTmuxServer(env)).rejects.toThrow(/tmux_server_unavailable: .*Start tmux yourself or set .*launch_command/);
+ expect((await launchTmux(["new-session","-d","-s","forbidden"],env)).code).not.toBe(0);
  expect(tmux("-N","list-sessions").status).not.toBe(0);
 },30000);
 
@@ -122,6 +146,9 @@ test("empty socket name cold-starts the default socket inside the private root",
  const directory=join(base,`tmux-${process.getuid!()}`),socket=join(directory,"default");
  const tmux=(path:string,...args:string[])=>spawnSync("tmux",["-S",path,...args],{env,encoding:"utf8"});
  try{
+  await expect(ensureTmuxServer(env)).rejects.toThrow("tmux new-session -d");
+  expect(tmux(socket,"-N","list-sessions").status).not.toBe(0);
+  config(home,tmuxLaunchConfig(socket));
   expect(await ensureTmuxServer(env)).toBe(true);
   const probe=tmux(socket,"display-message","-p","#{pid}");
   expect(probe.status,probe.stderr).toBe(0);expect(probe.stdout.trim()).toMatch(/^\d+$/);

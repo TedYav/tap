@@ -84,7 +84,7 @@ function relayRefusal(payload: string): number {
 }
 
 export function cmdCrew(argv: string[], scriptsDir: string): number | Promise<number> {
-  cleanupCrewLaunchFiles();
+  if (!argv.includes("--dry-run")) cleanupCrewLaunchFiles();
   const sub = argv[0] ?? "";
   const rest = argv.slice(1);
   if (sub === "list") {
@@ -96,6 +96,10 @@ export function cmdCrew(argv: string[], scriptsDir: string): number | Promise<nu
   }
   if (sub === "add") return cmdCrewAdd(rest, scriptsDir);
   if (sub === "shutdown") return cmdCrewShutdown(rest, scriptsDir);
+  if (sub === "restore" && rest.includes("--json")) process.env.TAP_JSON = "1";
+  if (sub === "restore") throw new TapError(1, "unknown_subcommand", "tap crew resume --dry-run",
+    "to continue paused crews from their parent's pane, use tap crew resume");
+  if ((sub === "resume" || sub === "relaunch" && rest.includes("--resume")) && rest.includes("--json")) process.env.TAP_JSON = "1";
   if (sub === "resume") return cmdCrewResume(rest, scriptsDir);
   if (sub === "relaunch" && rest.includes("--resume")) {
     if (rest.filter(arg => arg === "--resume").length !== 1) throw new TapError(1, "usage_error", "tap help crew", "pass --resume once");
@@ -358,7 +362,7 @@ async function cmdCrewAdd(argv: string[], scriptsDir: string): Promise<number> {
   if (!validateCrewProcess(childProof)) {
     throw new TapError(1, "crew_start_unverified", "inspect tap crew list", "crew process changed while starting; its row is retained");
   }
-  try { await captureNewCrewIdentity(fresh, scriptsDir, chosenHandle, newPane, childProof.crewInstance, harness); }
+  try { await captureNewCrewIdentity(fresh, scriptsDir, chosenHandle, newPane, childProof.crewInstance, harness, undefined, { overrideWorktree: override }); }
   catch (error) {
     process.stderr.write(`tap crew add: native identity capture could not be recorded: ${error instanceof Error ? error.message : String(error)}; next: tap team doctor\n`);
   }

@@ -316,6 +316,50 @@ describe("agent state detection", () => {
     expect(detectAgentState("agy", fixture("agy", "blocked-real"))).toEqual({ agentState: "blocked", reason: "permission_prompt" });
   });
 
+  // CLI 1.5.31 at 50 and 118 columns. Synthetic commands in the captured
+  // layout. The same picker and cancel hint stayed up during a running turn.
+  test("agy slash completion is idle unless a live spinner precedes the composer", () => {
+    const picker = fixture("agy", "slash-picker");
+    const idle = { agentState: "idle", reason: "slash_picker" } as const;
+    const working = { agentState: "working", reason: "generating_working" } as const;
+    const wide = picker.replaceAll("─".repeat(50), "─".repeat(118))
+      .replace("          auto", " ".repeat(78) + "auto")
+      .replace("enter Select", "\x1b[1menter\x1b[0m Select");
+    for (const frame of [picker, wide]) {
+      expect(detectAgentState("agy", frame)).toEqual(idle);
+      expect(approvalRequest("agy", frame)).toBeNull();
+      expect(detectAgentState("agy", "⡿  \x1b[34mWork\x1b[39ming...\n" + frame)).toEqual(working);
+      expect(detectAgentState("agy", "⣻  Running command... 1s\n└ Tip: Use /settings.\n" + frame)).toEqual(working);
+      expect(detectAgentState("agy", "⡿  Working...\n  Finished.\n\n" + frame)).toEqual(idle);
+    }
+    const moved = picker.replace("> /demo-open", "  /demo-open").replace("  /demo-save", "> /demo-save");
+    expect(detectAgentState("agy", moved.replace("Show details", "Generating..."))).toEqual(idle);
+    // Constructed narrow redraws. A tip can hide the status on the next row.
+    const wrapped = "└ Tip: Use /settings to configure your\n  environment.\n" + picker;
+    expect(detectAgentState("agy", "⣻  Running command... 1s\n" + wrapped)).toEqual(working);
+    expect(detectAgentState("agy", wrapped).agentState).toBe("unknown");
+  });
+
+  test("agy drafts, incomplete menus and stale hints cannot supply activity", () => {
+    const picker = fixture("agy", "slash-picker");
+    const rule = "─".repeat(50);
+    const draft = (text: string) => `${rule}\n> ${text}\n${rule}\n    auto · Gemini 4 Neon · high`;
+    for (const frame of [
+      draft("generating"), draft("esc to cancel"), draft("? for shortcuts"),
+      picker + draft("still typing"), picker.replace(" · tab Complete", ""),
+      picker.replace("> /demo-open", "  /demo-open"), picker.replace("> /demo-", "> plain text"),
+      picker.replace("  /demo-save", "> /demo-save"), "└ Tip: clipped\n" + picker, "⡿  Work\n" + picker,
+      picker.replace("> /demo-\n", "> /demo-\n  second line\n"),
+      picker.split("esc to cancel")[0]!, picker.slice(picker.indexOf("> /demo-")),
+    ]) expect(detectAgentState("agy", frame)).toEqual({ agentState: "unknown", reason: "no_matching_rule" });
+    const wire = draft('[[TAP v0.23 note example preview="generating"]]');
+    expect(detectAgentState("agy", wire)).toEqual({ agentState: "unknown", reason: "sentinel_unsubmitted" });
+    expect(detectAgentState("agy", wire.replace("    auto", "? for shortcuts    auto")).reason).toBe("sentinel_unsubmitted");
+    for (const name of ["blocked-real", "trust-auto-real"]) {
+      expect(detectAgentState("agy", picker + fixture("agy", name)).agentState).toBe("blocked");
+    }
+  });
+
   // tap-aimey: agy 1.2.9 hides `? for shortcuts` while its composer holds text.
   // draft-real is a live 237-column capture of our wrapped wire, email redacted.
   test("agy names our unsubmitted wire and never reads a draft as idle", () => {

@@ -43,6 +43,97 @@ test("fresh default install uses local bin without creating Scripts or a PATH wa
   expect(result.stderr.toString()).not.toContain("shell setup required");
   expect(f.manifest().entries.some((e:any)=>e.kind==="symlink" && e.path===f.current)).toBe(true);
 });
+test("foreign tap commands stop before installation and a separate bin directory works", () => {
+  const f = fixture();
+  mkdirSync(join(f.home, ".local/bin"), { recursive: true });
+  const personal = join(f.home, "other/bin/tap");
+  symlinkSync(personal, f.current);
+  for (const present of [false, true]) {
+    if (present) {
+      mkdirSync(join(f.home, "other/bin"), { recursive: true });
+      writeFileSync(personal, "mine", { mode: 0o755 });
+    }
+    for (const args of [["--report"], []]) {
+      const result = install(...args);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr.toString()).toContain(`refusing to replace unrecognized symlink ${f.current}`);
+      expect(result.stderr.toString()).toContain("leftover TAP link");
+      expect(result.stderr.toString()).toContain("TAP_INSTALL_BIN");
+      expect(readlinkSync(f.current)).toBe(personal);
+      expect(existsSync(join(process.env.TAP_INDEX_HOME!, "install-manifest.json"))).toBe(false);
+      expect(existsSync(join(f.home, ".tap"))).toBe(false);
+    }
+  }
+  process.env.TAP_INSTALL_BIN = join(f.home, "tap-bin");
+  const result = install();
+  expect(result.exitCode).toBe(0);
+  expect(readlinkSync(join(process.env.TAP_INSTALL_BIN, "tap"))).toBe(join(repo, "bin/tap"));
+  expect(readlinkSync(f.current)).toBe(personal);
+  expect(readFileSync(personal, "utf8")).toBe("mine");
+});
+
+test("linked bin directories work and a personal ingest link survives preview and install", () => {
+  const f = fixture(), index = process.env.TAP_INDEX_HOME!;
+  const bin = join(f.home, "bin"), ingest = join(index, "ingest/README.md");
+  process.env.TAP_INSTALL_BIN = bin;
+  symlinkSync("commands", bin);
+  const blocked = install();
+  expect(blocked.exitCode).toBe(1);
+  expect(blocked.stderr.toString()).toContain("TAP_INSTALL_BIN");
+  expect(readlinkSync(bin)).toBe("commands");
+  mkdirSync(join(f.home, "commands"));
+  mkdirSync(join(index, "ingest"), { recursive: true });
+  writeFileSync(join(index, "personal"), "keep");
+  symlinkSync("../personal", ingest);
+  expect(install("--report").stdout.toString()).toContain(`preserves user-owned ${ingest}`);
+  const result = install();
+  expect(result.exitCode).toBe(0);
+  expect(result.stderr.toString()).toContain(`skipped ingest contract — ${ingest}`);
+  expect(readlinkSync(bin)).toBe("commands");
+  expect(readlinkSync(join(bin, "tap"))).toBe(join(repo, "bin/tap"));
+  expect(readlinkSync(ingest)).toBe("../personal");
+  expect(readFileSync(ingest, "utf8")).toBe("keep");
+  expect(f.manifest().entries.some((e: { path: string }) => e.path === ingest)).toBe(false);
+});
+
+test("a dangling ingest directory does not block the command install", () => {
+  const f = fixture(), index = process.env.TAP_INDEX_HOME!;
+  const dir = join(index, "ingest");
+  mkdirSync(index, { recursive: true });
+  symlinkSync("missing", dir);
+  const result = install();
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(result.stderr.toString()).toContain(`skipped ingest contract — ${dir}`);
+  expect(readlinkSync(dir)).toBe("missing");
+  expect(existsSync(join(index, "missing"))).toBe(false);
+  expect(readlinkSync(f.current)).toBe(join(repo, "bin/tap"));
+});
+
+for (const interrupted of [false, true]) test(`a recorded checkout move repairs both dangling links but leaves a substituted command alone (interrupted: ${interrupted})`, () => {
+  const f = fixture(), index = process.env.TAP_INDEX_HOME!;
+  const old = join(f.home, "prior checkout");
+  const ingest = join(index, "ingest/README.md");
+  mkdirSync(join(index, "ingest"), { recursive: true });
+  mkdirSync(join(f.home, ".local/bin"), { recursive: true });
+  const entries = [
+    { kind: "symlink", path: f.current, target: join(old, "bin/tap") },
+    { kind: "symlink", path: ingest, target: join(old, "skills/lead/references/ingest/README.md") },
+  ];
+  for (const entry of entries) symlinkSync(entry.target, entry.path);
+  // --init records the new repo before publishing either replacement link.
+  writeFileSync(join(index, "install-manifest.json"), JSON.stringify({ version: 1, repo: interrupted ? repo : old, entries }));
+  expect(install("--report").exitCode).toBe(0);
+  expect(install().exitCode).toBe(0);
+  expect(readlinkSync(f.current)).toBe(join(repo, "bin/tap"));
+  expect(readlinkSync(ingest)).toBe(join(repo, "skills/lead/references/ingest/README.md"));
+  rmSync(f.current);
+  symlinkSync("foreign", f.current);
+  const before = f.manifest();
+  expect(install().exitCode).toBe(1);
+  expect(readlinkSync(f.current)).toBe("foreign");
+  expect(f.manifest()).toEqual(before);
+});
+
 test("installer relinks only a completion symlink proven by the prior manifest",()=>{
   const f=fixture();
   const site=join(f.home,".local/share/zsh/site-functions");mkdirSync(site,{recursive:true});

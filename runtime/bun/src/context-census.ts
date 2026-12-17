@@ -1,9 +1,9 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { resolveBus } from "./bushome";
 import { readIndexJson } from "./index-home";
 import { latestOutbound } from "./latest-outbound";
-import { frontmatterFields } from "./payload-fields";
+import { readFrontmatter } from "./payload-fields";
 import { isSettled } from "./watch-lease";
 
 /** A displayed percentage, against the harness's own denominator. Never infer a token cap. */
@@ -66,7 +66,7 @@ export function pendingInboundAsks(local: string, index: string, team: string, h
         if (isSettled(join(bus, "receipts"), id)) continue;
         let fields: Record<string, string> = {};
         for (const folder of ["spool", "payloads", "spool"]) {
-          try { fields = frontmatterFields(readFileSync(join(bus, folder, `${id}.md`), "utf8")); } catch { fields = {}; }
+          try { fields = readFrontmatter(join(bus, folder, `${id}.md`)); } catch { fields = {}; }
           if (Object.keys(fields).length) break;
         }
         if (["id", "from", "to", "reply"].some(key => !fields[key])) return unknown();

@@ -170,6 +170,22 @@ for (const harness of ["claude", "codex"]) for (const scenario of ["ready", "unk
 // The account email in agy's header is replaced with user@example.com.
 import { composerInput } from "../src/submit-frame";
 import { pendingInputText } from "../src/pane/reader";
+test("agy painted permission and trust hints still hold every submit reader", () => {
+  for (const [name, reason] of [["blocked-real", "permission_prompt"], ["trust-auto-real", "trust_prompt"]] as const) {
+    const plain = readFileSync(join(import.meta.dir, `fixtures/agent-state/agy/${name}.txt`), "utf8");
+    // Apply the observed 1.5.31 key-by-key styling to the real dialog text.
+    const painted = plain.replace(/↑\/↓|tab(?= Amend)|enter(?= Confirm)/g,
+      "\x1b[1m\x1b[38;2;122;162;247m$&\x1b[0m\x1b[38;2;126;134;173m");
+    expect(painted).not.toBe(plain);
+    expect(detectAgentState("agy", painted)).toEqual({ agentState: "blocked", reason });
+    expect(classifyPane(painted, "agy", false).kind).toBe("no-band");
+    expect(composerInput(painted, "agy")).toEqual({ state: "blocked" });
+    const io = { capture: () => ({ code: 0, stdout: painted }), paneWidth: () => "118" };
+    expect(pendingInputText(io, "%1", "agy")).toEqual({ status: "blocked" });
+    expect(sentinelSubmitDecision(painted, "agy", wire, true)).toEqual({ action: "withhold", reason: "dialog" });
+  }
+});
+
 for (const harness of ["opencode", "cursor", "agy"]) {
   const blocked = readFileSync(join(import.meta.dir, `fixtures/agent-state/${harness}/blocked-real.txt`), "utf8");
   const idle = readFileSync(join(import.meta.dir, `fixtures/agent-state/${harness}/idle-real.txt`), "utf8");

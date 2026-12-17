@@ -55,8 +55,9 @@ export function recordLockPark(metaPath: string, path: string): string {
   try {
     const meta = JSON.parse(readFileSync(metaPath, "utf8"));
     if (!meta || typeof meta !== "object" || Array.isArray(meta)) throw new Error("invalid spool metadata");
-    // Attribution must not remint clocks, reclassify waiter ownership, or retire mail.
-    meta.reason = "lock-park";
+    // These reasons still govern draft protection, Enter-only submission or
+    // copy-mode recovery. Record contention without changing the next action.
+    if (!["pending-input", "staged-idle", "copy-mode"].includes(meta.reason)) meta.reason = "lock-park";
     meta.lock_park = { observed_at: new Date().toISOString(), lock_path: path, ...observation };
     atomicWrite(metaPath, JSON.stringify(meta, null, 2) + "\n");
   } finally { lock.release(); }

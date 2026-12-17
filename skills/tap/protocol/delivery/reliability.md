@@ -12,47 +12,35 @@ A successful send leaves the message on disk before returning. If placement
 fails, send fails visibly. Atomic placement is a process-level persistence
 contract; it does not promise survival of storage failure or power loss.
 
-The sentinel is a best-effort doorbell, and it may ring twice: a repeat carries
-the same id and is not a failure. A possible effect does not license arbitrary
-replay. The courier never starts another injection attempt on its own after a
-possible effect; the one blessed re-entry is the sender's
-[explicit same-ID retry](#explicit-same-id-retry). Pre-effect refusal or parking
-is not an injection; ordinary deferred delivery may proceed only under its
-existing identity, custody and no-effect rules. Courier-automatic retry is
-deferred until measured unobserved mail or repeated manual recovery shows its
-value. The no-retry rule still holds for non-idempotent control and mutation effects.
+A sentinel may ring twice with the same ID. A repeated doorbell creates no new
+obligation. If a paste may already have reached the pane, the sender can request
+an [explicit same-ID retry](#explicit-same-id-retry). The courier can continue
+an interrupted [first paste after a draft clear](#first-paste-after-a-draft-clear).
+It never automatically repeats a possible paste, interrupt or control action.
 
-The forward **no-silent-misses requirement** is recoverability: unconfirmed mail
-stays pollable and unfinished work stays visible to a responsible sender,
-recipient or supervisor. An `.unconfirmed` receipt, an aging `tap outstanding`
-entry or a visible pending retry can expose the work. Explicit cancellation
-records a disposition; it is not recipient observation.
+**No silent misses.** Unconfirmed mail stays pollable. A sender, recipient or supervisor can see
+unfinished work through `.unconfirmed`, `tap outstanding` or a pending retry.
+Cancellation alone establishes no recipient observation.
 
-A loud pre-placement refusal alone is insufficient if it leaves neither a
-pending item nor a scheduled retry. That gap is open: a review request and its
-escalation can both refuse with `reset_custody_busy` and leave no `.placed`
-receipt (one stall: ~50 min), invisible to both ratios in
-[Delivery receipt measures](./receipt-measures.md).
-Refusals are now countable but not yet recoverable. A send refused before
-placement, or withdrawn after placing (`--no-spool`, manual-relay park,
-clear-fence or pane refusal), appends one tab-separated line to
-`send-refusals.log` under `$TAP_INDEX_HOME` (default `~/.tap`): UTC time,
-sender, recipient, team, error id, phase (`pre` or `withdrawn`; a five-field
-legacy row is `pre`); `-` is an unresolved field; no body. Count per night, generations included: `cut -c1-10 send-refusals.log* | sort | uniq -c`. Best effort and silent;
-at 1 MiB it rotates to a dated generation, keeping two (3 MiB),
-under a flock; logging remains best effort. A refused
-ask still leaves no pending item (revisit if a seat loses a refusal). A
-withdrawn send may keep its `.placed`: count `withdrawn` as its own series.
+A pre-placement refusal such as `reset_custody_busy` can stall an ask and its
+escalation. It leaves no pending work or `.placed` receipt and falls outside the
+[delivery ratios](./receipt-measures.md). A refused ask leaves no pending item.
+Revisit recovery if a seat loses a refusal. Withdrawals after placement
+(`--no-spool`, manual relay, clear fence or pane refusal) may retain `.placed`.
+Count them separately.
 
-The killed-mid-attempt window is closed the same way (tap-c9vlf, September 24,
-2026). The drain marks `repark_pending` write-ahead, before it moves a parked
-body to `payloads/`, so a kill between that move and the disposition strands a
-licensed entry — mark, no attempt evidence — that the waiter or the next armed
-watch tick moves back and delivers, rather than an unmarked body the orphan
-sweep retires as unconfirmed. The mark licenses a repark only without attempt
-evidence: mark plus `.attempted` is a possible effect, surfaced as unconfirmed,
-never moved back and never silently retired. Nothing in the window may end as an
-unconfirmed retirement of a message that provably had no effect.
+Both append a TSV row to `$TAP_INDEX_HOME/send-refusals.log` (default root
+`~/.tap`) with UTC time, sender, recipient, team, error ID and phase (`pre` or
+`withdrawn`, legacy five-field rows imply `pre`). Unresolved fields use `-`.
+No body is logged. Logging is silent and best effort. Rotation under flock
+at 1 MiB retains two dated generations (3 MiB total).
+Count by night with `cut -c1-10 send-refusals.log* | sort | uniq -c`.
+
+Before moving a parked body to `payloads/`, the drain writes `repark_pending`
+(tap-c9vlf). If killed, the waiter or next armed watch tick can move it back
+only while the current attempt has no possible effect. A spent attempt surfaces
+as unconfirmed. A draft retry has its own attempt marker. Never retire a message
+as unconfirmed when the evidence proves it had no effect.
 
 The mark itself never strands an entry. A busy metadata lock, a failed metadata
 read, or a failed write refuses the move and reports
@@ -64,6 +52,23 @@ without the mark, losing kill-window protection for that one entry, and reports
 `spool_repark_unmarked reason=unparseable` rather than refusing forever.
 
 **Courier drain effects under reset custody (tap-g191v).** The retired checkpoint cut copied `payloads/`, then `receipts/`, then `spool/` as separate components, so a body moved or minted between two copies would reach neither archive. Each durable drain effect holds reset custody with its fence rechecked: the canonical move before submit, the shared native `.attempted` mint (including the Bash door), each post-submit receipt/removal or repark, the digest canonicalize, terminalization, retirement (canonical link, `.cancelled` and removal as one span) and courier notice placement, taken at the notice callers and never inside `canonicalPlaceLocked`. Readiness, identity probes, copy-mode exit and submit stay outside custody. Obligation/claim/pane locks may enclose reset. Reset precedes metadata/clock/event locks, taken one at a time with `RESET_HELD_LOCK_WAIT_MS` (one second); never acquire reset while holding one. Reset holders do no pane I/O, spawn, day-long metadata wait or coordination-lock wait, without an exception for cancel. The other holders follow the same bound (tap-12ys6): retirement and terminalization remove under it, and retirement takes its notice obligation before reset; a terminalization whose removal refuses still reports terminal and leaves the sidecar to the drain's stale-sidecar reap. A send park holds reset only for its transaction and failed-park fallback, and a pane-effect cue only for each token write. A fenced or busy effect is not performed and never replayed: the body stays where it is and a preserved `spool_effect_fenced id=… stage=… reason=fenced|busy` registry event records it. The one retried move is a **busy repark** (tap-conft). It restores the park after a no-effect refusal and is not a delivery effect. Left in place, it strands a parked entry: the body stays in `payloads/`, the metadata still names a due probe, and the waiter, which runs while the spool body exists, has ended. The mark licenses only while no attempt evidence or receipt exists: one predicate gating every move and surfacing (retry, watch tick, reap, unverified-canonical verdict). A marked entry stays live for its waiter. The waiter retries that move alone, bounded by `TAP_SPOOL_REPARK_DELAYS` (default `1 2 4 8 15 30 30 30`), no lock across a pause. Each retry takes the id's obligation lock first (every mover holds it across its attempt — the race guard), then reset custody, then the metadata lock, moves the body back before clearing the mark — a kill between leaves an inert stale mark, not the clear-first miss. Evidence, a receipt, or a gone body consumes the mark without a move — withdrawn, possible-effect mail is never re-parked. If the waiter died, the next armed tick re-drives licensed strands via the same retry, listing `spool/`, not the cleanup cursor (tap-kip6q): zero waits, busy skips a tick, delivering that pass. After a landed repark the waiter re-probes on its cadence; an exhausted bound logs `spool_repark_abandoned id=… reason=…` and leaves the body canonical. A drain also stops its pass on seeing the fence. `acquireResetFence` still waits at most ten seconds for custody (`reset_custody_busy`); team reset now retires families. Send, drain and spool cancel take their obligation lock before shared reset admission. No admission is upgraded. Contention waits use jittered backoff within the existing deadline; they never retry a possible delivery effect.
+
+## First paste after a draft clear
+
+The drain records `.attempted` before the red blink. It checks each key,
+waits for paint and stops on edits. See the [one spare clear](operator-input-holds.md#one-spare-clear) exception.
+If a live hold blocks delivery after admission and the drain proves it tried
+neither paste nor Enter, it queues one ordinary same-ID retry under the
+claim and obligation lock, regardless of the original hold. Digest members
+resume individually. The request records
+`actor=courier` and `trigger=draft-clear`. Age and marker stay intact.
+
+The waiter samples for an empty composer every 250 ms for up to 30 seconds,
+then follows its ordinary cadence. The retry leaves new input alone, never
+interrupts, rechecks the recipient and uses the same one-shot admission as a
+resend. A read, settlement or cancellation suppresses it. A crash, zero Enter
+count or missing receipt cannot authorize a paste. A sender can start a new
+request if a crash left a courier request without its spool row.
 
 ## Explicit same-ID retry
 

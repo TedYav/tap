@@ -83,5 +83,11 @@ run_mutant disabled-any-gate \
 run_mutant idle-fallback \
   'return { agentState: "unknown", reason: "no_matching_rule" };' \
   'return { agentState: "idle", reason: "no_matching_rule" };'
+run_mutant agy-cancel-always-means-work \
+  'if (menu) {' \
+  'if (false && menu) {'
+run_mutant agy-miss-spinner-above-tip \
+  'above.at(-1 - tipRows)' \
+  'above.at(-1)'
 
 echo "agent-state-mutants: ok"

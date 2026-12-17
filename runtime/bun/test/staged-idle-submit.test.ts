@@ -18,6 +18,7 @@ import { redeliver, realDrainEffects } from "../src/spool-drain-effects";
 import { drainOnce, type DrainContext, type DrainEffects, type SpoolBinding } from "../src/spool-drain";
 import { DEFAULT_AGENT_FAMILIES } from "../src/observe";
 import { acquirePathLock } from "../src/panelock";
+import { recordLockPark } from "../src/lock-attribution";
 import { installSpoolPane } from "./support/spool-pane";
 import { attemptCount, retryMarkerPath } from "../src/retry";
 import { noEffectProof } from "../src/spool-effect-proof";
@@ -778,7 +779,7 @@ test("eligibility or missing frame readers refuse before any observation", () =>
 
 // ── The drain seams ─────────────────────────────────────────────────────────
 
-function drainFixture(mode: "idle" | "absent" | "busy" = "idle") {
+function drainFixture(mode: "idle" | "absent" | "busy" = "idle", stagedWire = wire(ID)) {
   const root = mkdtempSync(join(tmpdir(), "staged-idle-drain-")); roots.push(root);
   const home = join(root, ".tap", "bus");
   for (const path of [home, join(home, "spool"), join(home, "payloads"), join(home, "receipts"), join(home, "index")]) mkdirSync(path, { recursive: true });
@@ -802,7 +803,7 @@ function drainFixture(mode: "idle" | "absent" | "busy" = "idle") {
     landUnverifiedAttempt(home, id);
     beginDeliveryAttempt(home, id); // the real backstop: .attempted exists
   };
-  const bandText = mode === "absent" ? "" : wire(ID);
+  const bandText = mode === "absent" ? "" : stagedWire;
   let capture = mode === "busy" ? workingFrame(bandText) : frame(bandText);
   let enters = 0, injections = 0;
   const fx: PaneEffects = {
@@ -879,6 +880,20 @@ test("drain happy path: the idle Enter verifies, .sent lands, the entry retires"
   expect(existsSync(join(f.home, "receipts", `${ID}.sent`))).toBe(true);
   expect(existsSync(join(f.home, "spool", `${ID}.md`))).toBe(false);
   expect(existsSync(join(f.home, "payloads", `${ID}.md`))).toBe(true);
+});
+
+test("a late urgent draft already pasted as ordinary mail keeps only its idle Enter through contention", async () => {
+  const f = drainFixture("idle", wire(ID).replace("]]", " urgent]]"));
+  f.park(ID, { policy: "urgent", draft_deadline_epoch: 900 });
+  recordLockPark(join(f.ctx.spoolDir, ID + ".meta.json"), join(f.home, "released.lock"));
+  const body = join(f.ctx.spoolDir, `${ID}.md`);
+  writeFileSync(body, readFileSync(body, "utf8").replace("kind: note", "kind: note\nurgency: urgent"));
+  const keys: string[] = [];
+  f.fx.pressKeys = (_, input) => { keys.push(...input); return true; };
+  expect(await redeliver(f.ctx, ID, f.binding, {}, f.fx)).toBe(0);
+  expect(f.counts()).toEqual({ enters: 1, injections: 0 });
+  expect(keys).toEqual([]);
+  expect(existsSync(join(f.ctx.receiptsDir, `${ID}.sent`))).toBe(true);
 });
 
 test("an expired staged-idle window disposes to the manual path, never re-arms", async () => {

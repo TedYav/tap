@@ -1,6 +1,6 @@
 ---
 name: escalate
-description: "When only the user can unblock work, escalate the question."
+description: "Reach the user through their configured notifier when work needs their decision."
 argument-hint: "-f <path>"
 allowed-tools: 'Bash, Write'
 role: maker

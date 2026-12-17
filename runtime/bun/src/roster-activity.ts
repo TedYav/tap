@@ -14,7 +14,7 @@
 // and a later transcript write can follow yesterday's painted line.
 // Missing or ambiguous evidence leaves the native answer and no date: never a guess.
 
-import { bracketedRegion, CLAUDE_SPINNER, claudeStatusRow, type AgentState, type AgentStateResult } from "./agent-state";
+import { bracketedRegion, CLAUDE_SPINNER, claudeStatusRow, codexQuestionStatus, type AgentState, type AgentStateResult } from "./agent-state";
 
 export type WaitingOn = { kind: "shell" | "terminal"; count: number } | { kind: "compute"; id: string };
 
@@ -78,7 +78,8 @@ export function readCodex(screen: string): CodexReading | null {
   const rows = screen.replace(ANSI, "").split("\n");
   const composer = rows.findLastIndex(row => CODEX_COMPOSER.test(row));
   if (composer < 0) return null;
-  const near = rows.slice(Math.max(0, composer - 6), composer).filter(row => row.trim());
+  const questionClock = codexQuestionStatus(screen, composer);
+  const near = questionClock ? [questionClock] : rows.slice(Math.max(0, composer - 6), composer).filter(row => row.trim());
   let workingElapsed: number | null = null;
   for (const row of near) {
     const working = row.match(CODEX_WORKING);

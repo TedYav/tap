@@ -1,7 +1,7 @@
 ---
 user-invocable: false
 name: team
-description: "When choosing a TAP recipient or checking membership, list the roster and metadata."
+description: "Find a teammate by name, harness, or status before sending a message."
 argument-hint: ''
 allowed-tools: 'Bash'
 role: maker

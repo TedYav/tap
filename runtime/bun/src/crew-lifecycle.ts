@@ -78,8 +78,8 @@ export function crewOf(all: Record<string, Row>, owner: string): string[] {
 }
 
 /** The caller's own non-crew row, or the owner-inference refusal. */
-function inferOwner(ctx: ResolvedContext, all: Record<string, Row>): string {
-  const refuse = (why: string) => new TapError(1, "crew_owner_unidentified", OWNER_GRAMMAR,
+export function inferOwner(ctx: ResolvedContext, all: Record<string, Row>, action = OWNER_GRAMMAR): string {
+  const refuse = (why: string) => new TapError(1, "crew_owner_unidentified", action,
     `cannot identify crew owner; pass the crew owner explicitly (${why})`);
   const seen = observeCallerIdentity(process.env, false, true);
   if (seen.state !== "inside") throw refuse("caller is not in an attributable tmux pane");

@@ -8,9 +8,22 @@ Inside Git, TAP enrolls the repository root even if you start in a subdirectory.
 Outside Git, it enrolls the starting folder, which can be empty.
 Keep the permanent TAP clone outside that project.
 
-The human chooses permissions and a few defaults, approves a preview, then
-reopens their Claude Code or Codex chat in tmux for the first reply. Some
-agents group the questions. Terminal checks come afterward.
+Aim for one real reply before offering extras. Use the two signed-in CLIs
+without presets unless the human asked for them. Ask about permissions and
+delivery, show what will change, and wait for approval. Leave model tuning,
+aliases and extra plugins for later. Keep a short record of changes outside
+the installer so the human can undo them.
+
+Before changing Claude Code settings, have the human back up `settings.json`
+locally. Claude Code 2.1.351 can round unquoted integers when adding or
+removing plugins or marketplaces. Stop if the human needs exact numeric
+IDs outside the range `-9007199254740991` to `9007199254740991`. A string
+is an option only if the setting accepts it. Never ask the human to share
+the file.
+
+Before registering the Codex plugin, note the permissions on `config.toml`.
+Codex can make it owner-only (`0600`) even through a symlink. Removing the
+plugin may leave that change in place.
 
 1. Check `git --version`. If Git is missing, show the human the install command
    for their platform and ask before installing. Have them handle any terminal
@@ -28,6 +41,9 @@ agents group the questions. Terminal checks come afterward.
    or fetch error to the human and stop.
 2. Read `<clone>/docs/AGENT-SETUP.md` in that verified checkout. Carry its
    absolute path into the runbook so you use the same clone throughout.
+   Before the first launch, show the human which project folder and two Codex
+   hook paths to expect. Walk them through any trust screens they handle,
+   one choice at a time. Follow the runbook's consent rules for the automatic test.
 3. Finish only after one agent shows the human the other's actual reply. Name
    any startup prompt that needs the human. A queued message is not success.
 4. When done, open `<clone>/docs/cheatsheet.html` for the human.

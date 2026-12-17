@@ -16,7 +16,7 @@ export const pluginCommand: PluginCommand = (host, home, args) => runPluginComma
 function runPluginCommand(host: PluginHost, home: string, args: string[], timeout: number): unknown {
   const path = [process.env.PATH || "", join(homedir(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"].join(":");
   const executable = Bun.which(host, { PATH: path });
-  if (!executable) throw new Error(`${host} CLI is unavailable; install it, then rerun ./install.sh`);
+  if (!executable) throw new Error(`${host} CLI is unavailable. Put ${host} on PATH and retry`);
   const env = { ...process.env };
   if (host === "codex") env.CODEX_HOME = home;
   else if (physical(home) === physical(join(homedir(), ".claude"))) delete env.CLAUDE_CONFIG_DIR;

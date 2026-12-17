@@ -325,6 +325,45 @@ test("an operation's events share one writer child and are all written before it
   expect(new Set(rows.map(row => row.pid)).size).toBe(1);
 });
 
+test("a numeric output budget does not erase the fractional seconds of a launch", () => {
+  const f = streamFixture(), at = "2026-12-15T12:26:00.128000+00:00";
+  Object.assign(f.env, { CLAUDE_CODE_MAX_OUTPUT_TOKENS: "128000" });
+  f.call("emit", { event: "readiness_signal", emitted_at: at, fields: {
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS: "128000", detail: "CLAUDE_CODE_MAX_OUTPUT_TOKENS=128000",
+  } });
+  expect(f.rows()[0]).toMatchObject({
+    emitted_at: at, CLAUDE_CODE_MAX_OUTPUT_TOKENS: "<redacted>", detail: "CLAUDE_CODE_MAX_OUTPUT_TOKENS=<redacted>",
+  });
+});
+
+test("a caller's zero thinking budget leaves session IDs and clock digits intact", () => {
+  const f = streamFixture();
+  const child = f.run(`await withStartupTrace(async () => {
+    startupTrace("launch_start", {}, true);
+    process.env.MAX_THINKING_TOKENS = "0";
+    startupTrace("launch_complete", { session: "team/seat-100", pane_id: "%20" });
+  });`);
+  expect(child.status, child.stderr).toBe(0);
+  const last = f.rows().at(-1);
+  expect(last).toMatchObject({ session: "team/seat-100", pane_id: "%20" });
+  expect(Number.isFinite(Date.parse(last.emitted_at))).toBe(true);
+});
+
+test("the token budget exception never exempts a matching credential or an invalid count", () => {
+  const f = streamFixture();
+  Object.assign(f.env, {
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS: "128000", HF_TOKENS: "128000",
+    MAX_THINKING_TOKENS: "128k", claude_code_max_output_tokens: "901",
+  });
+  f.call("emit", { event: "probe", fields: { detail: "counts 128000 128k 901" } });
+  expect(f.rows()[0].detail).toBe("counts <redacted> <redacted> <redacted>");
+  for (const value of ["042", "-99", "+52", "1e3", "1.5", " 42", "9007199254740993"]) {
+    Object.assign(f.env, { MAX_THINKING_TOKENS: value });
+    f.call("emit", { event: "probe", fields: { detail: `invalid [${value}]` } });
+    expect(f.rows().at(-1).detail).toBe("invalid [<redacted>]");
+  }
+});
+
 test("a caller env's secret values are redacted by the shared writer", () => {
   const f = streamFixture();
   const child = f.run(`await withStartupTrace(async () => {

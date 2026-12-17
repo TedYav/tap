@@ -15,7 +15,7 @@ function fixture(body: unknown, check: (path: string) => void) {
 }
 function row(handle: string, extra: Record<string, unknown> = {}) {
   return {
-    team: "", handle, harness: "", pane: "", status: "active", status_reason: "",
+    team: "", handle, instance: "", harness: "", pane: "", status: "active", status_reason: "",
     delivery: "pane", pane_id: "", unattended: false, session: "", registered_at: "",
     crew: false, server_epoch: "", boot_id: "", preset: "", ...extra,
   };

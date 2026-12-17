@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -19,6 +19,30 @@ function sample(harness: string, events: unknown[], session = "seat") {
   writeFileSync(path, events.map(e => JSON.stringify(e)).join("\n")+"\n");
   return readContextTokens(harness, session, path);
 }
+test("settled readings skip older JSON and share parsed Claude records", () => {
+  const meta = {type:"session_meta",payload:{id:"seat"}};
+  const old = {type:"response_item",text:"older transcript text"};
+  const turn = turnContext(), usage = codex(33), assistant = claudeTuned("claude-x");
+  const parsed = spyOn(JSON, "parse");
+  try {
+    const a = sample("codex",[meta, old, turn, usage]);
+    const b = sample("claude",[old, assistant]);
+    const reads = parsed.mock.calls.map(([line]) => line);
+    expect(a).toMatchObject({input_tokens:33,tuning:{model:"gpt-6-astra"}});
+    expect(b).toMatchObject({input_tokens:340046,tuning:{model:"claude-x"},prompt_cache:{unknown_reason:"ttl_not_reported"}});
+    expect(reads).not.toContain(JSON.stringify(old));
+    expect(reads.filter(line => line === JSON.stringify(assistant))).toHaveLength(1);
+  } finally { parsed.mockRestore(); }
+});
+test("after cache stops, tuning can cross malformed and compact rows but ignores a partial last line", () => {
+  const path = join(root,"partial.jsonl");
+  writeFileSync(path,[JSON.stringify(claudeTuned("earlier")), "{", "",
+    JSON.stringify({type:"system",subtype:"compact_boundary",sessionId:"seat"}),
+    JSON.stringify(claudeTuned("unfinished"))].join("\n"));
+  expect(readContextTokens("claude","seat",path)).toMatchObject({
+    unknown_reason:"awaiting_usage_after_compact",tuning:{model:"earlier"},prompt_cache:null,
+  });
+});
 test("Codex uses last input, includes cache once, and binds header identity", () => {
   const events = [{type:"session_meta",payload:{id:"seat"}},codex()];
   expect(sample("codex",events)).toMatchObject({input_tokens:303506,window_tokens:380000,used_percent:80,observed_at:at});

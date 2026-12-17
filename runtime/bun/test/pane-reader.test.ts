@@ -13,6 +13,7 @@ import {
 } from "../src/pane/reader";
 import { sanitizeFilenameComponent, writeInputBackup } from "../src/pane/draft";
 import { inputBackupBody } from "../src/input-backup";
+import { classifyPane } from "../src/pane-state";
 
 const WIRE = "[[TAP v0.23 ask fable-leader-20260101T000000Z-0123456789ab]]";
 const io = (frame: string, width = "80") => frameIo(frame, width);
@@ -188,6 +189,19 @@ test("the transcript keeps everything above the LAST prompt row", () => {
   expect(peekTranscript(frame, "claude", promptRowReAwk("claude"))).toBe("❯ old\nmiddle transcript\n");
   // No prompt at all: every row is transcript, each terminated as `print` did.
   expect(peekTranscript("a\nb", "claude", promptRowReAwk("claude"))).toBe("a\nb\n");
+});
+
+test("agy keeps a slash draft pending and withholds clipped or multiline input from peek", () => {
+  const picker = readFileSync(join(import.meta.dir, "fixtures/agent-state/agy/slash-picker.txt"), "utf8");
+  for (const frame of [picker, "⡿  Working...\n" + picker]) {
+    expect(classifyPane(frame, "agy", false)).toEqual({ kind: "draft", text: "/demo-" });
+    expect(pendingInputProbe(io(frame), "%p", "agy", 4096)).toMatchObject({ state: "pending", text: "/demo-" });
+  }
+  const transcript = (frame: string) => peekTranscript(frame, "agy", promptRowReAwk("agy"));
+  expect(transcript(picker.slice(picker.indexOf("> /demo-")))).toBe("");
+  expect(transcript("history\n" + picker.replace("> /demo-", "> draft\n> continuation"))).toBe("history\n");
+  const dialog = readFileSync(join(import.meta.dir, "fixtures/agent-state/agy/blocked-real.txt"), "utf8");
+  expect(transcript(dialog)).toContain("Run this command?");
 });
 
 test("peek's human view carries the state header and a terminated transcript", () => {

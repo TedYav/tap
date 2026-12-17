@@ -25,10 +25,10 @@ import { codexMainPane } from "../codex-sidebar";
  */
 import { createHash } from "node:crypto";
 import { AWK_POSIX_SPACE, HERMES_PREFIX, PYTHON_SPACE, normalizeInputMatch } from "../terminal-text";
-import { approvalPrompt } from "../agent-state";
-import { claudeActiveBoxRange, claudeFeedbackCard } from "../pane-state";
+import { approvalPrompt, bracketedRegion } from "../agent-state";
+import { claudeActiveBoxRange, claudeFeedbackCard, claudeScrolledViewport } from "../pane-state";
 import { agyComposer, agyPermissionOverlay, composerInput } from "../submit-frame";
-import { opencodeBoxText, opencodeTerminalOverprint } from "../opencode-composer";
+import { opencodeBoxText, opencodeSearchPanel, opencodeTerminalOverprint } from "../opencode-composer";
 import { tmux } from "../tmux";
 import {
   promptGlyph,
@@ -184,6 +184,7 @@ export function inputLine(io: PaneIo, target: string, cmd: string): { ok: true; 
   // this as "no band" are the polarity rule's status-3 side, and turning a
   // capture failure into a distinct value here would change what they do.
   if (r.code !== 0) return { ok: true, line: "" };
+  if (cmd.startsWith("claude") && claudeScrolledViewport(r.stdout)) return { ok: true, line: "" };
   const box = cmd.startsWith("claude") ? claudeActiveBoxRange(r.stdout) : null;
   if (box) return { ok: true, line: `${r.stdout.split("\n")[box.start]}\n` };
   const re = promptRowReGrep(cmd);
@@ -233,6 +234,7 @@ export function inputRegion(io: PaneIo, target: string, cmd: string): Region {
   // The generic branch is an `awk` pipeline whose status the incumbent never
   // reported: a failed capture printed nothing at status 0. Preserved.
   if (r.code !== 0) return { status: "ok", region: "" };
+  if (cmd.startsWith("claude") && claudeScrolledViewport(r.stdout)) return { status: "no-band", region: "" };
   const box = cmd.startsWith("claude") ? claudeActiveBoxRange(r.stdout) : null;
   if (box) return { status: "ok", region: r.stdout.split("\n").slice(box.start, box.bot).join("\n") + "\n" };
   const re = promptRowReAwk(cmd);
@@ -265,6 +267,7 @@ export function escapedPromptFromFrame(frame: string, cmd: string): string {
   // OpenCode has no glyph prompt row; a stray chevron in the transcript tail
   // must not be mistaken for one. Its input state comes from the box.
   if (cmd === "opencode") return "";
+  if (cmd.startsWith("claude") && claudeScrolledViewport(frame)) return "";
   const box = cmd.startsWith("claude") ? claudeActiveBoxRange(frame) : null;
   if (box) return `${frame.split("\n")[box.start]}\n`;
   const re = promptRowReAwk(cmd);
@@ -651,7 +654,13 @@ export type PendingProbe = {
 
 export function pendingInputProbe(io: PaneIo, target: string, cmd: string, capBytes: number, io2: PaneIo = io): PendingProbe {
   const empty: PendingProbe = { state: "empty", recoverable: false, reason: "empty", hash: "", text: "", bytes: 0 };
-  const first = pendingInputText(io, target, cmd);
+  // Reuse Claude's first escaped sample. A feedback card with a scroll
+  // marker must stay blocked even though a generic modal maps to empty below.
+  const sample = cmd.startsWith("claude") ? captureInputFrame(io, target, cmd, true) : undefined;
+  if (sample && (!sample.ok || claudeScrolledViewport(sample.frame))) {
+    return { ...empty, state: "blocked", reason: "no-input-prompt" };
+  }
+  const first = pendingInputText(io, target, cmd, sample?.ok ? commandSubstitution(sample.frame) : undefined);
   // rc 3 only. The incumbent tested `[ "$rc" = 3 ]`, so rc 4 — a recognized
   // modal — fell through to the empty return and reported `state=empty`. That
   // is the incumbent's shape; a modal-bearing pane reports empty here and the
@@ -712,6 +721,12 @@ export function hasControlCharacter(text: string): boolean {
 export function inputStateFromRegion(
   region: string, escapedInput: string, glyph: string, promptRe: string, cmd: string,
 ): "empty" | "unsubmitted-sentinel" | "other-text" {
+  // OpenCode's box reader already removed its rail. A leading › or ❯
+  // here is part of the draft, even beside a marker.
+  if (cmd === "opencode" && !escapedInput) {
+    if (!pyStrip(region)) return "empty";
+    return regionIsSentinel(region, "^") ? "unsubmitted-sentinel" : "other-text";
+  }
   const g = glyph || "[›❯→]";
   const strip = stripFirstRow(promptRe || `^[[:space:] ]*${g}`);
   let cleaned: string;
@@ -778,8 +793,28 @@ export function regionIsSentinel(region: string, promptRe: string): boolean {
 export function peekTranscript(full: string, cmd: string, promptRe: RegExp): string {
   const lines = full.split("\n");
   const rows = (kept: string[]): string => kept.length ? kept.join("\n") + "\n" : "";
+  if (cmd === "agy") {
+    // A highlighted completion also starts with >. Cut at the composer on
+    // this plain capture, independently of the styled input-state sample.
+    const band = bracketedRegion(full, /^\s*>/);
+    if (band) {
+      const history = full.slice(0, full.length - band.input.length);
+      // A permission dialog can bracket an earlier turn echo like a draft.
+      // Keep the live question above its choices without restoring that band.
+      if (/^\s*Requesting permission for:/i.test(band.footer) && approvalPrompt("agy", full)) {
+        const dialog = band.footer.split("\n");
+        const choice = dialog.findIndex(row => promptRe.test(row));
+        if (choice >= 0) return history + rows(dialog.slice(0, choice));
+      }
+      return history;
+    }
+    // A clipped picker can leave only the draft and the highlighted row.
+    if (/^\s*↑\/↓ Navigate · enter Select · tab Complete\s*$/m.test(full)) return "";
+  }
   if (cmd === "opencode") {
     // Strip the ACTIVE input box and everything below it: border, status row.
+    const palette = opencodeSearchPanel(full);
+    if (palette) return rows(lines.slice(0, palette.top));
     // The per-turn '▣ Build · …' markers STAY — they are transcript, not box
     // chrome, and keying on them truncated the transcript at the first
     // completed turn.
@@ -790,7 +825,7 @@ export function peekTranscript(full: string, cmd: string, promptRe: RegExp): str
     while (start - 1 >= 0 && /^[ \t\u00a0]*┃/.test(lines[start - 1]!)) start--;
     return rows(lines.slice(0, start));
   }
-  const box = cmd.startsWith("claude") ? claudeActiveBoxRange(full) : null;
+  const box = cmd.startsWith("claude") ? claudeScrolledViewport(full) ?? claudeActiveBoxRange(full) : null;
   if (box) return rows(lines.slice(0, box.start));
   let last = -1;
   for (let i = 0; i < lines.length; i++) if (promptRe.test(lines[i]!)) last = i;
@@ -869,9 +904,10 @@ export function paneRead(
 ): string {
   const captured = captureInputFrame(io, target, cmd, false);
   const full = commandSubstitution(captured.ok ? captured.frame : "");
-  const region = inputRegion(io, target, cmd);
-  const escaped = commandSubstitution(escapedInputLine(io, target, cmd));
-  const state = classifyPeekInput(io, target, cmd, region, escaped);
+  // Use the transcript's own frame for a known partial. Neither an older
+  // prompt nor a chevron inside the draft can establish its contents.
+  const state = (cmd.startsWith("claude") && claudeScrolledViewport(full)) || (cmd === "opencode" && opencodeSearchPanel(full)) ? "other-text"
+    : classifyPeekInput(io, target, cmd, inputRegion(io, target, cmd), commandSubstitution(escapedInputLine(io, target, cmd)));
   // The transcript split uses awk's prompt expression. Input classification
   // uses the full harness-specific sed expression, including named Hermes rows.
   const transcript = peekTranscript(full, cmd, promptRowReAwk(cmd));

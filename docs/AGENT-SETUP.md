@@ -5,7 +5,7 @@ archive or use a permanent clone, configure the chosen harnesses, and verify an
 actual reply before reporting success. Start in the folder where the human wants
 to work. Inside Git, TAP enrolls the repository root. Outside Git, it enrolls
 the starting folder. Keep the TAP clone outside the project. This is the
-installation runbook; the [configuration wizard](../skills/config-wizard/SKILL.md)
+installation runbook; the [configuration wizard](../skills/setup/SKILL.md)
 owns the configuration step below.
 
 TAP is beta software; expect bugs. Tell the human before you start. Direct bug reports and
@@ -24,6 +24,14 @@ A human who wants another agent to start this install copies the prompt from the
   ask them to add it.
 - On any refusal, stop and show the exact message. Do not work around it by
   deleting files, replacing config, changing permissions or bypassing a check.
+- Before installing, updating or removing TAP with Claude Code, have the
+  human back up Claude's `settings.json` locally. Claude Code 2.1.351 can
+  round unquoted integers when its CLI adds or removes a plugin or
+  marketplace. Stop if the human needs exact numeric IDs outside the range
+  `-9007199254740991` to `9007199254740991`. A quoted string is an option
+  only if the setting accepts it.
+  Leave that choice to the human. Have them compare with the backup
+  afterward without pasting private settings into chat.
 - Use `install.sh --sync` only for a requested update or to finish this requested
   clone installation when the installer reports `STALE`. Run it from the permanent
   clone. Archive installs use the release bootstrap for upgrades; they refuse `--sync`.
@@ -77,6 +85,8 @@ a separate Bun, or run Git ancestry checks to verify this route.
 
 ### Permanent clone
 
+Choose a permanent TAP path without spaces or shell punctuation so the harness can run TAP’s hooks. Project folders can still contain spaces. If TAP is already installed, uninstall from the original location before moving the clone.
+
 If you came from the web setup instructions, use the permanent clone already
 verified there. Otherwise check that Git is installed as described under
 Requirements below. Use the human’s TAP address if supplied. For a new
@@ -108,6 +118,22 @@ tap_root="$HOME/tap"
 
 A linked worktree has a separate git directory under the common repository’s
 `worktrees/` directory. Stop if the clone is a worktree or its role is uncertain.
+
+### Switching clones
+
+Skip this step for a first install or an update at the same path. Installing
+from a new path can register Claude hooks twice and leave the TAP plugins
+for Claude and Codex pointing to the old path, even if the installer succeeds.
+
+1. Keep the original clone at its verified path. If it already moved, stop
+   and ask the human to restore it only if the old path is vacant.
+2. From the original clone, run `./bin/tap uninstall --dry-run`. Show the
+   human the preview and get approval before stopping any listed TAP sessions
+   and running `./bin/tap uninstall --yes --history keep`.
+3. Read the final message even if the command exits successfully. If TAP
+   says to keep the clone, stop and show the human what remains. Once TAP
+   confirms it no longer uses the original clone, the human can move it or
+   install from the new path.
 
 ### Requirements for both routes
 
@@ -217,7 +243,26 @@ For a clone, after the requirements are installed, preview harness wiring:
 ```
 
 The installer links into the permanent clone or the archive's stable `current`
-path. It also wires TAP's hooks and plugins into each supported harness home
+path. Before installing, check whether the harness settings are symlinks.
+TAP skips session and shell hooks in symlinked Claude settings, Cursor hooks
+and Codex `config.toml`. Tell the human where the shell guard will be missing.
+Use `-f <file>` for message bodies.
+
+Check permissions on Codex's `config.toml` before installing. Codex can
+rewrite a regular file or a symlink's target when registering the plugin,
+even when TAP skips its hooks. Permissions can tighten to owner-only
+(`0600`) and stay that way after removal.
+
+The installer can still edit Claude's `settings.json` through a symlink to
+add or remove the permission observer. It can also edit the targets of
+symlinked Codex `AGENTS.md` and Antigravity `hooks.json` files. A rewrite
+can change the target's permissions to owner-only (`0600`). Point out
+any shared targets before the human decides whether to install. Note the
+original permissions locally. Uninstall can leave TAP entries in linked
+files for their owner to remove. Review those entries and permissions with
+the owner before retrying cleanup.
+
+TAP wires hooks and plugins into each supported harness home
 (`~/.claude`, `~/.codex`, `~/.cursor`, `~/.config/opencode`, the Gemini home)
 only when that harness's command is on PATH or its hooks file already exists.
 A bare home directory with neither is left untouched, and a missing directory
@@ -289,8 +334,8 @@ terminal finds `tap`.
 ### Walk the human through configuration
 
 When a non-TTY runner skipped the wizard, or settings remain, read
-`skills/config-wizard/SKILL.md` under `tap_root` and follow its
-[walkthrough](../skills/config-wizard/SKILL.md#walkthrough). It owns every
+`skills/setup/SKILL.md` under `tap_root` and follow its
+[walkthrough](../skills/setup/SKILL.md#walkthrough). It owns every
 knob and the answers format; this runbook fixes their order. Follow its batching
 rule: group independent preference questions up to the harness's structured-dialog
 limit, each with its own answer and recommended option first; split the rest into
@@ -306,15 +351,13 @@ terminal wizard:
    TAP seats need that flag too.
    Invite them to request another harness at <https://github.com/TedYav/tap/issues>, or
    to have an agent add it later with `tap help skill extend`.
-2. **Ask how they want to launch.** Presets for the common models of each
-   harness they use, one preset to try the idea, or bare harnesses with
-   configuration later. All three are fine first choices; bare is the shortest
-   route to a first reply. OpenCode has no common-model preset: ask which
-   models they like.
-3. **Ask about effort**, if they chose Claude or Codex presets: the vendor's
-   default effort, or a pinned level. The presets arrive with basic calibration
-   and role notes, including a pronoun for each model's seat, that they can
-   edit later.
+2. **Get to the first reply.** Use the [no-preset path](EASY-MODE.md)
+   unless the human asked for presets. Skip the catalog, effort and alias
+   questions on that path. Keep their existing choices. They can add a
+   preset once they've seen the agents talk.
+3. **Only if they want presets now**, offer a single model or a starter set.
+   Ask about effort for Claude or Codex. OpenCode models depend on their
+   providers, so ask which one they use.
 4. **Ask each permission choice.** Recommend auto, the default, and name
    bypass as the alternative with its one-sentence consequence (above); ask
    once before enabling bypass unless already authorized. A harness with no
@@ -328,11 +371,20 @@ terminal wizard:
    Cursor and Antigravity take the same auto/bypass choice; Antigravity has no
    automatic approval mode, so auto stops the seat on every permission request,
    which the wizard explains; say so when Antigravity is chosen.
-5. **Ask the two new-user questions:** whether TAP asks before setting up a team
-   in a new project, and whether arriving messages interrupt a draft or wait. The draft
-   choice applies in bypass mode, in OpenCode and Hermes seats, and in panes
-   joined by hand with `tap in`. In auto mode, Claude Code, Codex, Cursor and
-   Antigravity seats always wait for an empty input box.
+5. **Ask the two new-user questions.** Should TAP ask before setting up a team
+   in a new project? Should messages wait for the person to finish typing?
+   Recommend cautious (`injection.behavior` set to `wait`) and include it in
+   the answers when accepted. Omission leaves a fresh machine on `clobber`.
+   Explain both risks before asking. Cautious leaves drafts alone, so an
+   unfinished message can block even urgent mail indefinitely. Aggressive
+   (`clobber`) can clear a draft to keep the team moving. The person can lose
+   an image or a paste even if its label comes back. Normal grace is 30 seconds.
+   Urgent mail shortens it to at most 10 seconds. TAP tries to flash red in
+   the last 10 seconds. Flashes can be late or missed.
+   Typing `WAIT` snoozes once per draft for up to two minutes. Explain that
+   TAP can cut off or accidentally submit text, especially long multiline
+   drafts. Auto seats still require empty input. Keep existing policies
+   unless the person chooses a change.
 6. **Offer shell aliases last**, when they chose presets: typing `opus`,
    `fable`, `sol` or `astra` instead of `tap launch opus`. Detect their shell
    first. The writer supports Bash and Zsh.
@@ -355,6 +407,11 @@ inactive until explicitly adopted.
 zero-preset answers example.
 
 ## 3. Verify the command and first reply
+
+Before the first launch, if TAP reports `tmux_server_unavailable`, have the
+human start tmux from their terminal with `tmux new-session -d` or use their
+[preferred server manager](GETTING-STARTED.md#tap-and-tmux). Retry the launch.
+Do not choose a persistent launch command on their behalf.
 
 ```bash
 tap help
@@ -391,6 +448,30 @@ would write. The `folder_trust_grants` list shows the harnesses, configuration
 paths and settings for trust in the starting folder. Use those values in the
 question below. If they choose a different folder, preview again from there.
 
+If Codex will run in auto mode and the starting folder is below `team_root`,
+explain that sending a reply can fail. TAP stores messages at the root, which
+may be outside the seat's writable workspace. If the human agrees to use the
+whole checkout, offer two fresh seats at its root. Otherwise offer a small
+practice project. Preview the chosen folder again before proceeding.
+
+Before offering the test, show the human the project folder and the two
+absolute hook paths under the verified TAP installation. Explain that
+`hooks/tap-codex-session-start.sh` gives Codex its TAP instructions and
+`hooks/tap-shell-body-guard.ts` checks how the shell passes message text.
+For an archive install, the guard is `hooks/tap-shell-body-guard.sh`.
+Folder trust and hook approval are separate decisions. Hook commands can
+run outside the Codex sandbox.
+
+Compare the folder-trust list with the install report. If it names extra
+harnesses, explain why before asking for approval. Granting trust can create
+a settings folder for a CLI on PATH. A later install or sync can then add
+hooks or skills for that CLI. Check `./install.sh --report` again before
+updating a clone.
+
+If the human prefers to handle folder trust in each harness, repeat the
+preview with `--no-trust-folders` and show that result. The flag skips all
+folder grants for this run. The harnesses can still ask when they start.
+
 > Ready to test TAP. I can test automatically, which means I will:
 >
 > - set up the team at `<team_root>` from our starting folder `<project_dir>`. The preview lists `<paths and actions, or “no file changes”>`. It requests `<harness, path and setting for each folder-trust grant, or “no folder trust”>`.
@@ -408,17 +489,18 @@ for retrying the exact command once with sandbox escalation, which automatic
 review evaluates. That is expected, not a stale registration."
 
 **Automatic**, in this order. From the same starting folder used for the
-approved preview, run `tap init --yes`. Check its receipt before launching.
+approved preview, run `tap init --yes`, keeping `--no-trust-folders` if it
+was in that preview. Check the receipt before launching.
 Relaunch yourself inside TAP as described below. Launch the other harness
 as a seat named `partner`, from the project, with the bare harness form so the
 handle is exactly `partner`: `tap launch codex partner` when you are Claude
 Code, `tap launch claude partner` when you are Codex. Codex's hook review
 appears on whichever seat is Codex.
-When the partner is Codex, watch its pane: on **Hooks need review** choose
-**Review hooks**, confirm the two commands are `hooks/tap-codex-session-start.sh`
-and `hooks/tap-shell-body-guard.ts` under the permanent clone, and trust each one
-individually, never **Trust all**; any other entry, or a path elsewhere, stops
-the test, and you show the human the screen. When you are Codex, the review
+When the partner is Codex, watch its pane. On **Hooks need review**, choose
+**Review hooks**. Check both commands against the two paths you showed the
+human for this installation. If either path differs or another hook appears,
+stop the test and show the human the screen. Trust each approved hook
+individually. Never choose **Trust all**. When you are Codex, the review
 appears in your own relaunched seat before the conversation picker: include that
 in the relaunch steps, naming the two hooks, since their yes already covers it.
 Then ask the partner a question with `tap send partner --ask -f <file>`, wait
@@ -435,6 +517,14 @@ the relaunch below; it is optional on this path. Success on either path is the
 other pane's actual answer shown in the asking pane; a roster entry, queued
 receipt or sentinel is not. Use fresh, agreed seat names if conversations
 already exist; never replace one.
+
+When the human handles a trust screen, name the session and walk them through
+the choice before continuing. For folder trust, compare the path on screen with
+the project they chose. For **Hooks need review**, guide them to **Review hooks**
+and check each command against the paths you showed them. Have them approve
+only the hooks they recognize and want to run, one at a time. If another hook
+appears or a path differs, pause and explain the mismatch. If they skip review,
+explain which TAP hooks remain inactive and respect that choice.
 
 Outside the approved list, the human finishes any sign-in, trust or permission
 prompt in the pane that shows it; `tap attach <seat>` visits a seat by its
@@ -542,6 +632,19 @@ Shift+Enter and scrollback options the human may apply themselves.
 
 ## 5. Report to the human
 
+Lead with the actual answer and who sent it. Point to `tap uninstall --dry-run`
+for the installer's inventory. Give the human a short record of changes
+outside it, even if setup stopped early. Include any new dependency, PATH
+entry, project instruction, ignore rule or trust approval. For each one,
+name the file or tool, what was there before and how to undo just the
+addition. Omit credentials and settings file contents.
+
+If there were no extra changes, say so and skip the note. Otherwise offer
+to save the record outside the project and TAP's folders so it survives
+history removal. With the human's OK, use a new private file such as
+`~/tap-setup-notes.md`. Never overwrite an existing file. Tell them where
+to find it and that they can discard it after cleanup.
+
 Report:
 
 - Install type and path, installed command path, and source commit. For a clone,
@@ -555,16 +658,17 @@ Report:
 - Each terminal check's result, any change the human accepted, and any check
   still failing.
 - Any refusal or unfinished step, with its exact message.
-- The verified sender and recipient seat names, and the next command:
-  `tap attach <verified-sender-seat>`, substituting the actual sender’s name.
+- The verified sender and recipient names. Show the actual `<team>/<agent>`
+  session names and give the `tap attach` command for the sender. They can
+  keep both terminals open or switch between sessions in one terminal.
 
 Point them to the [cheat sheets](CHEATSHEET.md). If verification is
 incomplete, say so rather than calling the installation ready.
 
 End by telling the human that the configuration is not final: the configuration
 skill repeats this walkthrough and changes any choice. Claude and Codex name it
-`tap:config-wizard`; flat hosts name it `tap-config-wizard`. In any agent session,
-run `tap help skill config-wizard` and follow the returned file, so the human
+`tap:setup`; flat hosts name it `tap-setup`. In any agent session,
+run `tap help skill setup` and follow the returned file, so the human
 never needs to edit the config file by hand.
 
 Finish with this short recap, in plain words, as the last thing you tell the human

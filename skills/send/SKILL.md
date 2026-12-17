@@ -1,7 +1,7 @@
 ---
 user-invocable: false
 name: send
-description: "When messaging a TAP seat: tap send is a note, tap send --ask is a question owed a reply, tap assign is a work order."
+description: "Send a TAP note or ask a teammate a question. Use tap assign for work orders."
 argument-hint: "<to> -f <path>"
 allowed-tools: 'Bash, Write'
 role: maker
@@ -55,7 +55,11 @@ that may include frontmatter. `-m` remains available for short shell-safe text.
 
 **Plain notes are recipient-settled.** `tap read` settles a note; `--ask` requests a reply. Work orders use `tap assign <to> -f <path>`, which stamps `reply=expected` and `kind=order`. A plain send that reads like a work order is refused. `--fyi` and `--wake` remain accepted note spellings and do not bypass that guard.
 
-A bare composer receives the message immediately without a flash. A human draft gets one 30-second grace: green at park, red with 10 seconds remaining, then the existing backup/clear/submit path; urgent drafts get zero grace and immediate red. A queued-followup list holds delivery without a flash until it clears. Existing queued siblings can still coalesce. The courier never marks messages read, including old queued notes. Reading a digest records its envelope separately; read the items individually or with `--all`.
+An empty composer normally gets mail without a flash. A draft gets 30 seconds of grace. TAP tries to flash green, then red in the last 10 seconds. Urgent mail starts red and caps the remaining grace at 10 seconds. A missed flash doesn’t restart the clock.
+
+Uppercase `WAIT` snoozes mail once per draft for up to two minutes. After grace and any snooze, `injection.behavior=wait` leaves the draft alone. Only `clobber` on an eligible seat lets TAP save and clear it.
+
+Queued follow-ups hold ordinary mail without a flash. Queued messages can share a digest. The courier never marks them read. Reading the envelope alone leaves the items open. Read each item or use `--all`.
 
 `--delivery interrupt` explicitly permits aborting the recipient's current turn
 or tool call; `--urgent` is its exact alias. Important content and `kind=escalate`

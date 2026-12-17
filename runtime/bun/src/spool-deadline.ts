@@ -36,11 +36,14 @@ import { dirname, join } from "node:path";
 import { Bus } from "./bus";
 import { archivedPayload } from "./bus-archive-index";
 import { canonicalPlaceLocked } from "./courier";
+import { recordedPermissions } from "./delivery-permissions";
 import { envelopeField } from "./envelope";
 import { appendRegistryEventOrWarn } from "./events";
 import { atomicWrite, jsonObj, lockNameFits, receiptBytes } from "./fsatomic";
-import { COURIER_IDENTITY, HELP_HANDLE, USER_IDENTITY, WATCH_IDENTITY, mintId, validId } from "./ids";
-import { classifyNotice, FEEDBACK_DRAFT_HELD, STUCK_READINESS_HELD, hasRecipientRead, noticeBody, KIND_DELIVERY_FAILED } from "./notice";
+import { recipientState } from "./harness-queue";
+import { COURIER_IDENTITY, HELP_HANDLE, USER_IDENTITY, WATCH_IDENTITY, mintId, validId, validToken } from "./ids";
+import { injectionBehavior } from "./injection-behavior";
+import { classifyNotice, FEEDBACK_DRAFT_HELD, STUCK_READINESS_HELD, URGENT_DRAFT_HELD, hasRecipientRead, noticeBody, KIND_DELIVERY_FAILED } from "./notice";
 import { submitNotice } from "./notice-submit";
 import { acquirePathLock } from "./panelock";
 import { RESET_HELD_LOCK_WAIT_MS, withResetCustody, withResetCustodyAsync, type CustodyRefusal } from "./reset";
@@ -357,7 +360,7 @@ function atomicWriteNew(dest: string, contents: string | Buffer): boolean {
 
 // --- the sender notice ------------------------------------------------------------------
 
-export type NoticeOutcome = "park-expired" | "shell-mode" | "feedback-draft" | "stuck-readiness" | "failed" | "possible" | "unconfirmed" | "unrouted" | "lock-park";
+export type NoticeOutcome = "park-expired" | "shell-mode" | "feedback-draft" | "urgent-draft" | "stuck-readiness" | "failed" | "possible" | "unconfirmed" | "unrouted" | "lock-park";
 
 export interface NotifyInput {
   id: string;
@@ -433,13 +436,21 @@ export function notifySenderOnEscalate(ctx: DeadlineContext, input: NotifyInput)
   // SELF-RECURSION GUARD, scoped narrowly to failure notices only.
   if (kind === KIND_DELIVERY_FAILED) return false;
   const sender = input.addressee || (envelopeField(raw, "from") ?? "");
-  if (!sender || sender === target) return false;
+  if (!sender) return false;
+  if (sender === target) {
+    // Equal handles are self unless the stopped draft names two distinct teams.
+    if (input.outcome !== "urgent-draft" || input.addressee) return false;
+    const from = envelopeField(raw, "from_team"), to = envelopeField(raw, "to_team");
+    if (!from || !to || from !== ctx.team || from === to || !registryMatchesTeam(targetRegistry, to)) return false;
+  }
   // Resolve the SENDER's pane on the sender's own registry — the acting registry of
   // the bus being drained — falling back to the bound (recipient-team) registry only
   // when that cannot be resolved, which keeps same-team behavior byte-identical.
   const senderRegistry = ctx.actingRegistry && isFile(ctx.actingRegistry) ? ctx.actingRegistry : targetRegistry;
   if (!senderRegistry) return false;
-  const row = paneBinding(senderRegistry, sender);
+  // A same-named recipient must never receive the sender's wake via the
+  // fallback registry. The durable notice remains available on the source bus.
+  const row = sender === target && !registryMatchesTeam(senderRegistry, ctx.team) ? null : paneBinding(senderRegistry, sender);
   // The operator (tap-gridx) has no seat that could read or settle a notice, so a
   // durable notice addressed to `user` would stay open for good: record the
   // outcome as an event instead. Only a confirmed absence of a `user` seat row
@@ -478,6 +489,7 @@ export function notifySenderOnEscalate(ctx: DeadlineContext, input: NotifyInput)
     if (envelopeField(nraw, "kind") !== KIND_DELIVERY_FAILED) return false;
     if (input.outcome === "park-expired") return hasWholeLine(knownNotice, `PARK EXPIRED: ${id} to ${target} reached its retention limit.`);
     if (input.outcome === "feedback-draft") return hasWholeLine(knownNotice, FEEDBACK_DRAFT_HELD(id, target));
+    if (input.outcome === "urgent-draft") return hasWholeLine(knownNotice, URGENT_DRAFT_HELD(id, target));
     if (input.outcome === "stuck-readiness") return hasWholeLine(knownNotice, STUCK_READINESS_HELD(id, target));
     if (input.outcome === "shell-mode") return hasWholeLine(knownNotice, `DELIVERY HELD: ${id} to ${target} is blocked by OpenCode shell mode.`);
     if (input.outcome === "lock-park") return hasWholeLine(knownNotice, `DELIVERY QUEUED: ${id} to ${target} is waiting for the pane submit lock.`);
@@ -677,6 +689,34 @@ export type DeadlineVerdict =
   | "escalated"           // marked; the sender was NOT confirmed woken (or the class owes no wake): entry stays escalated-and-held
   | "terminalized";       // marked, sender confirmed woken, retry state removed
 
+// Only the first escalation owns this notice. The original stays in spool so
+// the addressee can read it or the sender can withdraw it. Resend coalesces
+// with a parked id and cannot restart this delivery.
+function notifyStoppedDraft(ctx: DeadlineContext, row: DeadlineRow, meta: Record<string, unknown>): void {
+  const { id, target, targetRegistry } = row;
+  if (meta.policy !== "urgent" || meta.reason !== "pending-input" || meta.reason_class !== "busy"
+    || meta.waiter_lifetime !== "grace-window" || meta.deadline_source !== "" || meta.retry !== undefined
+    || meta.attempt_fence !== 1 || meta.id !== id || meta.target !== target || meta.target_registry !== targetRegistry
+    || !validToken(target) || recordedPermissions(targetRegistry, target) !== "bypass"
+    || recipientState(ctx.home, id).state !== "unobserved"
+    || ["unconfirmed", "harness-queued"].some(suffix => exists(join(ctx.home, "receipts", `${id}.${suffix}`)))) return;
+  try { if (injectionBehavior(envOf(ctx)) !== "clobber") return; } catch { return; }
+  const raw = pyReadUtf8(payloadPath(ctx.spoolDir, id));
+  const fromTeam = envelopeField(raw, "from_team"), toTeam = envelopeField(raw, "to_team");
+  if (envelopeField(raw, "id") !== id || envelopeField(raw, "to") !== target || envelopeField(raw, "urgency") !== "urgent"
+    || ((fromTeam || toTeam) && (!fromTeam || !toTeam || !validToken(fromTeam) || !validToken(toTeam)
+      || fromTeam !== ctx.team || toTeam !== meta.to_team))) return;
+  const address = fromTeam ? `${fromTeam}/${id}` : id;
+  const recipient = toTeam ? `${toTeam}/${target}` : target;
+  if (!notifySenderOnEscalate(ctx, { id, target, targetRegistry, outcome: "urgent-draft", durableId: `${id}-draft-held`,
+    // A foreign recipient registry cannot identify the sender's pane.
+    publishOnly: !!fromTeam && !isFile(ctx.actingRegistry),
+    detail: `When ready, ${recipient} can read the parked message with tap read ${address}` })) {
+    appendRegistryEventOrWarn(ctx.verbLabel, { log: ctx.eventLog, actor: "courier", action: "grace_disposition_incomplete",
+      handle: target, pane: row.pane, team: ctx.team, detail: `id=${id} stage=urgent-draft-notice`, env: envOf(ctx) });
+  }
+}
+
 function due(ctx: DeadlineContext, deadlineEpoch: string): boolean {
   // `[ -n "$deadline_epoch" ] && [ "$now" -ge "$deadline_epoch" ]`: Bash integer
   // comparison; a non-integer deadline made `[` fail (non-zero) — not due.
@@ -740,7 +780,7 @@ export async function disposeAtDeadline(ctx: DeadlineContext, row: DeadlineRow, 
     let possible = true;
     try { lstatSync(currentAttemptMarker(ctx.home, ctx.spoolDir, row.id)); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") possible = false; }
-    if (!watcherProbe && graceCanReprobe(meta, possible) && (ready === "ready" || ready === "busy" || ready.startsWith("busy:"))) return "reprobe-eligible";
+    if (!watcherProbe && graceCanReprobe(meta, possible, envOf(ctx)) && (ready === "ready" || ready === "busy" || ready.startsWith("busy:"))) return "reprobe-eligible";
     if (isDone(ctx, row.id) || !entryFiles(ctx, row.id)) return "escalate-declined";
     if (watcherProbe) {
       // Alert BEFORE the mark: escalated rows leave the drain, so a failed publication
@@ -754,6 +794,7 @@ export async function disposeAtDeadline(ctx: DeadlineContext, row: DeadlineRow, 
       // The watcher's hook still fires when defined — TWO addressees are fine; ZERO
       // was the defect (tap-13c8). Its result was never read at this site.
       if (ctx.alert.mode !== "none") alertHuman(ctx, row.id, row.target, `reason=${row.reason} ready=${ready}`);
+      if (!possible && !row.deadlineSource && recipientIsPresent(ready)) notifyStoppedDraft(ctx, row, meta);
     }
     if (row.deadlineSource !== "readiness-gate" && row.deadlineSource !== "autosettle-hold") return "escalated";
     if (!notifySenderOnEscalate(ctx, { id: row.id, target: row.target, detail: `reason=${row.reason} ready=${ready}`,

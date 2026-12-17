@@ -1,7 +1,7 @@
 // Historical queue observations, never a diagnosis of the current composer.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { envelopeField } from "./envelope";
+import { envelopeField, readEnvelopeHeader } from "./envelope";
 
 type Meta = Record<string, unknown>;
 type Row = { id: string; meta: Meta; first: number | null; probes: number };
@@ -30,7 +30,7 @@ function rowsFor(spool: string, from: string): Row[] {
     try {
       const meta = JSON.parse(readFileSync(join(spool, name), "utf8"));
       if (!meta || typeof meta !== "object" || Array.isArray(meta) || meta.policy === "autosettle") continue;
-      if (from && envelopeField(readFileSync(payload, "utf8"), "from") !== from) continue;
+      if (from && envelopeField(readEnvelopeHeader(payload), "from") !== from) continue;
       rows.push({ id, meta, first: epoch(meta.first_spooled_epoch), probes: epoch(meta.busy_pending_probes) ?? 0 });
     } catch { /* A malformed row supplies no observation. */ }
   }

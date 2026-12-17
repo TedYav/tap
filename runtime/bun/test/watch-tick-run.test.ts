@@ -91,7 +91,15 @@ function seamsOf(c: Case, arm: string, effects: string[][], stderr: string[]): T
       try { return leaseSet(arm, pairs, { ...e }) === 0; } catch { return false; }
     },
     clearPause: (n, at, pa, pu) => { rec("clear-pause", n, at, pa, pu, ""); try { return clearPause(arm, n, at, pa, pu, {}) === 0; } catch { return false; } },
-    leaseCurrent: () => { rec("lease-current"); const seq = w.lease_current; return seq[Math.min(lcCalls++, seq.length - 1)]!; },
+    leaseCurrent: (at, episode) => {
+      // The legacy trace scripts the original lease checks. Additional
+      // pre-dispatch checks read the actual episode this replay committed.
+      if (episode !== undefined) {
+        const record = readLoose(arm);
+        return fieldValue(record, "armed_at") === at && fieldValue(record, "episode_started_at") === episode;
+      }
+      rec("lease-current"); const seq = w.lease_current; return seq[Math.min(lcCalls++, seq.length - 1)]!;
+    },
     remindersPresent: () => w.reminders !== null,
     remindFire: (at) => { bun("remind", at, "remind.ts", `${BUS}/watch/reminders.json`, "fire", SCRIPTS, at); return w.reminders?.fire_rc ?? 0; },
     remindFinish: (at) => { bun("remind", at, "remind.ts", `${BUS}/watch/reminders.json`, "finish", at); return w.reminders?.finish_rc ?? 0; },
@@ -675,3 +683,38 @@ describe("the approval-timeout door (tap-rlebf.2)", () => {
     } finally { removeScratchTree(scratch); }
   });
 });
+
+for (const phase of ["spool", "classify", "send", "evaluate", "refused"] as const) {
+  test(`the old tick loses authority at ${phase} before its next effect`, async () => {
+    const bus = mkdtempSync(join(tmpdir(), "watch-stale."));
+    try {
+      const arm = join(bus, "watch", "arm.json");
+      mkdirSync(join(bus, "watch"));
+      const initial = { armed_at: 100, armed_by: "lead", threshold_seconds: 10, last_porcelain_hash: "same",
+        episode_started_at: phase === "refused" ? 0 : 150, current_rung: 0, probed_seats: [] };
+      const fresh = { ...initial, armed_at: phase === "spool" ? 200 : 100, episode_started_at: 0 };
+      const replace = () => writeFileSync(arm, JSON.stringify(fresh));
+      writeFileSync(arm, JSON.stringify(initial));
+      if (phase === "refused") mkdirSync(arm + ".lock");
+      const actions: string[] = [];
+      const world: TickSeams = {
+        ...realTickSeams({ bus, scripts: bus, registry: join(bus, "registry.json"), env: { ...process.env, TAP_WATCH_NOW: "200" } }),
+        roster: () => [], processBlocked: () => ({ touched: "", rc: 0 }), approvalTimeouts: () => 0, detector: () => 0,
+        processSpool: () => { if (phase === "spool") replace(); return 0; },
+        headCommitTime: () => "100", porcelainHash: () => "same", busActivity: () => phase === "spool" ? "195" : "",
+        buildChain: () => { if (phase === "evaluate") { replace(); return "__human__\n"; } return "helper\n"; },
+        classify: () => { if (phase === "classify") replace(); return ""; },
+        sendProbe: () => {
+          actions.push("probe");
+          if (phase === "send") replace();
+          return { rc: 0, stdout: '{"status":"injected","delivery":"pane"}', err: "" };
+        },
+        evaluate: () => { actions.push("evaluate"); return 0; },
+        notifyHuman: () => { actions.push("notify"); return 0; },
+      };
+      expect(await runTick(world, {})).toBe(0);
+      expect(actions).toEqual(phase === "send" ? ["probe"] : []);
+      expect(JSON.parse(readFileSync(arm, "utf8"))).toEqual(fresh);
+    } finally { removeScratchTree(bus); }
+  });
+}

@@ -108,7 +108,9 @@ if [ "${1:-}" = help ] && [ "${2:-}" = debug ]; then
 fi
 if [ "${1:-}" = debug ]; then
   # Keep Bun off every stdio TTY without mixing diagnostics into public JSON.
-  BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 exec "$tap_bun" ${tap_bun_flags[@]+"${tap_bun_flags[@]}"} "$here/../runtime/bun/src/debug.ts" "${@:2}" </dev/null 9>&- > >(cat) 2> >(cat >&2)
+  # Only offline replay takes a redirected frame. Never read a terminal.
+  if [ "${2:-}" != frame ] || [ -t 0 ]; then exec </dev/null; fi
+  BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 exec "$tap_bun" ${tap_bun_flags[@]+"${tap_bun_flags[@]}"} "$here/../runtime/bun/src/debug.ts" "${@:2}" 9>&- > >(cat) 2> >(cat >&2)
 fi
 fi
 # The verb is the first non-verbose argument: global -v/--verbose flags are

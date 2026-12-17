@@ -350,7 +350,7 @@ test("Codex auto profile names only the tmux socket and the TAP index home (lock
     `default_permissions="${name}"`,
     `permissions.${name}.extends=":workspace"`,
     `permissions.${name}.network.enabled=true`,
-    'features.network_proxy={enabled=true,domains={"**"="deny"},dangerously_allow_all_unix_sockets=false}',
+    'features.network_proxy={enabled=true,domains={"?*"="deny"},dangerously_allow_all_unix_sockets=false}',
     `permissions.${name}.network.dangerously_allow_all_unix_sockets=false`,
     `permissions.${name}.network.unix_sockets={"/private/tmp/tmux-1/s"="allow"}`,
     `permissions.${name}.filesystem={"/h/idx"="write"}`,

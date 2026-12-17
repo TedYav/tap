@@ -194,7 +194,7 @@ li { margin-bottom:8px }
 <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Light theme" disabled>Light theme</button>
 <p class="eyebrow">TAP · skills</p>
 <h1>Skills for you and your agents.</h1>
-<p>Start with <code>tap:help</code> for help, <code>tap:walkthrough</code> for a tour of what TAP can do, <code>tap:config-wizard</code> for settings, and <code>tap:lead</code> when you want an agent to lead a team.</p>
+<p>Try <code>tap:help</code> to get two agents talking, <code>tap:walkthrough</code> for a live demo, or <code>tap:setup</code> to change a setting. The configuration skill is now <code>tap:setup</code> in the plugin and <code>tap-setup</code> on other hosts.</p>
 <nav class="nav" aria-label="Documentation"><a href="index.html">Home</a><a href="cheatsheet-level-1.html">Level 1</a><a href="cheatsheet-level-2.html">Level 2</a><a href="cheatsheet-level-3.html">Level 3</a><a href="cheatsheet-level-4.html">Level 4</a><a href="cheatsheet-level-5.html">Level 5</a><a href="cheatsheet-skills.html" aria-current="page">Skills</a></nav>
 </header>
 <section class="section" id="skills-you-invoke"><h2>Skills you invoke</h2>
@@ -202,7 +202,7 @@ li { margin-bottom:8px }
 <div class="skill-grid">
 <article class="card" id="help"><h3><a href="https://github.com/TedYav/tap/blob/main/skills/help/SKILL.md">tap:help</a></h3><p>Get started, or diagnose something that seems off. Getting started gets two harnesses exchanging a real reply, then chooses the next useful capability. Diagnosis starts from your symptom (mail not arriving, a stuck seat, copy or Shift+Enter not working, odd colors), runs checks that leave your setup alone, and changes nothing without your yes. Type <code>$tap:help</code> in Codex or <code>/tap:help</code> in Claude Code; bare <code>/help</code> is the harness&#39;s own help.</p></article>
 <article class="card" id="walkthrough"><h3><a href="https://github.com/TedYav/tap/blob/main/skills/walkthrough/SKILL.md">tap:walkthrough</a></h3><p>Once TAP is set up, take a guided tour: a short map of what TAP can do (messaging, more seats, role skills, seats that manage themselves, supervision, making TAP yours), then the area you pick, explained from your installed TAP, with one live demonstration you choose after hearing its cost. Not set up yet? It sends you to <code>tap:help</code>.</p></article>
-<article class="card" id="config-wizard"><h3><a href="https://github.com/TedYav/tap/blob/main/skills/config-wizard/SKILL.md">tap:config-wizard</a></h3><p>Help you configure TAP, including advanced settings, presets, permissions and notifications.</p></article>
+<article class="card" id="config-wizard"><h3><a href="https://github.com/TedYav/tap/blob/main/skills/setup/SKILL.md">tap:setup</a></h3><p>Help you configure TAP, including advanced settings, presets, permissions and notifications.</p></article>
 <article class="card" id="extend"><h3><a href="https://github.com/TedYav/tap/blob/main/skills/extend/SKILL.md">tap:extend</a></h3><p>Customize your installed TAP: a launch default, a new harness, a new command or any changed behavior. It tries your settings first, then changes TAP&#x27;s source in your clone, and helps you keep or share the change.</p></article>
 <article class="card" id="lead"><h3><a href="https://github.com/TedYav/tap/blob/main/skills/lead/SKILL.md">tap:lead</a></h3><p>Lead the team: choose a strategy, staff the work and ensure it gets an independent review.</p></article>
 <article class="card" id="self"><h3><a href="https://github.com/TedYav/tap/blob/main/skills/self/SKILL.md">tap:self</a></h3><p>Run a supported command in its own harness, with the agent composing the argument. Try <code>$tap:self compact</code> in Codex or <code>/tap:self compact</code> in Claude Code. Compact, rebrief, goal and loop support depends on the harness; the skill handles required handoffs. In Claude Code it can also switch the seat's model and effort after the reset, before it resumes work. <code>clear</code> is a deprecated alias of rebrief.</p></article>
@@ -225,7 +225,7 @@ li { margin-bottom:8px }
 <p>For a simple TAP command, use your harness's shell shortcut, such as <code>!tap in</code>, instead of the skill form (<code>/tap in</code> or <code>/tap:in</code>). It uses fewer tokens and is simpler. Use the skill when you want the agent to manage a lifecycle or make decisions.</p>
 </section>
 <section class="section" id="skills-an-agent-invokes"><h2>Skills an agent invokes</h2>
-<p>You normally describe the work and let the agent use these helpers. <code>send</code>, <code>assign</code>, <code>reply</code>, <code>outstanding</code> and <code>team</code> are deliberately absent from the user slash menu; the rest also work when you type them.</p>
+<p>Describe the work and let the agent use these helpers. Claude Code and Antigravity CLI hide <code>send</code>, <code>assign</code>, <code>reply</code>, <code>outstanding</code> and <code>team</code> from the slash menu. Antigravity also hides <code>self</code> and <code>harness-operator</code> because they need controls it doesn't support. Other menus can differ.</p>
 <div class="skill-grid">
 <article class="card" id="tap"><h3><a href="https://github.com/TedYav/tap/blob/main/skills/tap/SKILL.md">tap:tap</a></h3><p>Apply the shared messaging, liveness and tree-custody rules.</p></article>
 <article class="card" id="in"><h3><a href="https://github.com/TedYav/tap/blob/main/skills/in/SKILL.md">tap:in</a></h3><p>Register or reconnect the current pane when its binding changes or is uncertain.</p></article>
@@ -246,7 +246,7 @@ li { margin-bottom:8px }
 <pre><code>
 tap help skill lead
 </code></pre>
-<p>Open the returned file before using the skill. Namespaced and flat names resolve there too. The native plugin includes the full skill set. Flat hosts start with <code>tap</code>, <code>tap-in</code>, <code>tap-send</code>, <code>tap-escalate</code>, <code>tap-config-wizard</code>, <code>tap-help</code>, <code>tap-extend</code> and <code>tap-walkthrough</code>; the full-kit setting adds the rest. Skills guide agent behavior; TAP transports messages rather than enforcing a fixed workflow.</p>
+<p>Open the returned file before using the skill. Namespaced and flat names resolve there too. The native plugin includes the full skill set. Flat hosts start with <code>tap</code>, <code>tap-in</code>, <code>tap-send</code>, <code>tap-escalate</code>, <code>tap-setup</code>, <code>tap-help</code>, <code>tap-extend</code> and <code>tap-walkthrough</code>; the full-kit setting adds the rest. Skills guide agent behavior; TAP transports messages rather than enforcing a fixed workflow.</p>
 <p>Your team can write its own role skills, such as a coach, monitor or context genie. See <a href="cheatsheet-level-1.html">the five levels of TAP</a> for roles and growing teams, or read the <a href="https://github.com/TedYav/tap/blob/main/docs/SKILLS.md">Markdown skills guide</a>.</p>
 </section>
 <footer class="footer"><a href="index.html">All documentation</a> · <a href="cheatsheet-level-4.html">Roles and presets</a> · <a href="cheatsheet-level-5.html">Teams that run and evolve</a></footer>

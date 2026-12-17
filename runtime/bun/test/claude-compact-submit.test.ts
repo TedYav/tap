@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { submitQueuedClaude, type WakeRequest } from "../src/self-compact";
 import type { PaneEffects } from "../src/courier";
 import { classifySubmitFrame, composerInput } from "../src/submit-frame";
-import { claudeBox, classifyPane } from "../src/pane-state";
+import { claudeBox, claudeFeedbackCard, classifyPane } from "../src/pane-state";
 import { frameIo, pendingInputRegionText, pendingInputText } from "../src/pane/reader";
 import collapsed from "./fixtures/claude-compact-collapsed.json";
 import { proofFixture } from "./fixtures/compaction-proof";
@@ -58,11 +58,15 @@ function collapsedFixture(edit: (frame: string, index: number) => string = frame
   return f;
 }
 
-test("live collapsed Claude composer proves every chunk and submits compact exactly once", () => {
-  const f = collapsedFixture();
+for (const card of [false, true]) test(`collapsed Claude composer proves every chunk and submits compact exactly once (card=${card})`, () => {
+  const notice = ["╭" + "─".repeat(56) + "╮", "│ ✻ Feedback drafted: example".padEnd(57) + "│",
+    "│ clear text to review, send, or dismiss".padEnd(57) + "│", "╰" + "─".repeat(56) + "╯"].join("\n");
+  const withCard = (frame: string) => frame.replace(/^[^\n]+/, notice);
+  const f = collapsedFixture(card ? withCard : undefined);
   try {
     const out = submitQueuedClaude(f.request, f.fx, f.lock);
     expect(out.result.status).toBe("injected");
+    if (card) expect(claudeFeedbackCard(withCard(collapsed.frames[3]!))?.composer).toBe("visible");
     expect(out.boundary).toBeDefined();
     expect(f.keys.filter(k => k === "Enter")).toHaveLength(1);
     expect(f.keys.slice(0, -1).join("")).toBe(`/compact ${collapsed.focus} [[sv:self-collapse-probe]]`);
@@ -88,7 +92,7 @@ test("collapsed input is a suffix witness only; ordinary draft and submit reads 
   expect(composerInput(frame, "claude", true)).toMatchObject({ state: "text" });
   expect(classifySubmitFrame(frame, "claude", expected, "58", true, false, true)).toMatchObject({ state: "staged", scrolled: true });
   expect(classifySubmitFrame(frame, "claude", expected, "58", true, false).state).toBe("unobservable");
-  expect(classifyPane(frame, "claude", false).kind).toBe("no-band");
+  expect(classifyPane(frame, "claude", false)).toMatchObject({ kind: "draft", scrolled: true });
   expect(claudeBox(frame)).toBeNull();
   expect(classifySubmitFrame(frame, "claude", expected.replace("/compact ", "/goal "), "58", true, false, true).state).not.toBe("staged");
 });

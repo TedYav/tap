@@ -26,7 +26,7 @@ export function refreshPromptCache(cache: PromptCache, now: number): PromptCache
 }
 
 /** Events are newest first, from the same bounded read as context usage. */
-export function claudePromptCache(events: Record<string, any>[], session: string, now = Date.now() / 1000): PromptCache | null {
+export function claudePromptCache(events: Iterable<Record<string, any>>, session: string, now = Date.now() / 1000): PromptCache | null {
   let touch: string | null = null, model: string | undefined;
   let sawUsage = false;
   const result = (state: PromptCache["state"], reason: string | null = null, ttl: number | null = null): PromptCache => {

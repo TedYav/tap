@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, symlinkSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, symlinkSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { removeScratchTree } from "./support/scratch";
@@ -650,6 +650,68 @@ test("setup forwards --team to init", () => {
   expect(r.stdout).toContain("successfully initialized team: chosen\n");
   expect(currentTeam(dir)).toBe("chosen");
 }, 60000);
+
+test("a first noninteractive tap in keeps runtime files out of Git without hiding project files", () => {
+  const f = fixture(), nested = join(f.cwd, "lib");
+  mkdirSync(nested);
+  const result = f.run(["in", "writer", "--delivery", "poll", "--json"], nested);
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout).ok).toBe(true);
+  const local = join(f.cwd, ".tap");
+  expect(existsSync(join(f.cwd, ".gitignore"))).toBe(false);
+  expect(existsSync(join(nested, ".tap"))).toBe(false);
+  expect(existsSync(join(local, "team-registry.json"))).toBe(true);
+  for (const dir of ["team-history","backup/session-kill","opencode-unquiesced"]) {
+    mkdirSync(join(local,dir), {recursive:true});
+  }
+  for (const name of ["team-history/writer.lineage.jsonl","backup/session-kill/record","opencode-unquiesced/id.json",
+    "team-registry.json.crew-writer.lock","team-registry.json.self-last-journal.trial.json",
+    "clear-latency.jsonl","config","notes.md","team-registry.json.example","backup/mine"]) {
+    writeFileSync(join(local, name), "example\n");
+  }
+  const untracked = spawnSync("git", ["ls-files","--others","--exclude-standard"], {cwd:f.cwd,env:f.env,encoding:"utf8"});
+  expect(untracked.status, untracked.stderr).toBe(0);
+  expect(untracked.stdout.trim().split("\n")).toEqual([".tap/backup/mine",".tap/config",".tap/notes.md",".tap/team-registry.json.example"]);
+});
+
+test("first registration preserves an existing inner ignore file and points out manual cleanup", () => {
+  const f = fixture(), dir = join(f.cwd, ".tap"), path = join(dir, ".gitignore");
+  mkdirSync(dir);
+  const original = "# mine\r\nbus/\r\n";
+  writeFileSync(path, original);
+  const first = f.run(["register", "alice", "--delivery", "poll", "--json"]);
+  expect(first.status, first.stderr).toBe(0);
+  expect(JSON.parse(first.stdout).ok).toBe(true);
+  expect(readFileSync(path, "utf8")).toBe(original);
+  expect(first.stderr).toContain("git status");
+  expect(first.stderr).toContain("backup/session-kill/");
+  const next = f.run(["register", "bob", "--delivery", "poll", "--json"]);
+  expect(next.status, next.stderr).toBe(0);
+  expect(next.stderr).not.toContain("git status");
+});
+
+test("a first join never writes through an inner ignore link", () => {
+  const f = fixture(), dir = join(f.cwd, ".tap"), target = join(f.base, "outside-ignore");
+  mkdirSync(dir);
+  symlinkSync(target, join(dir, ".gitignore"));
+  const result = f.run(["in", "writer", "--delivery", "poll", "--json"]);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).toContain("git status");
+  expect(existsSync(target)).toBe(false);
+  expect(readlinkSync(join(dir, ".gitignore"))).toBe(target);
+});
+
+test("a first join respects existing coverage even when the inner ignore file is custom", () => {
+  const f = fixture(), dir = join(f.cwd, ".tap");
+  mkdirSync(dir);
+  writeFileSync(join(dir, ".gitignore"), "# user rules\n");
+  writeFileSync(join(f.cwd, ".gitignore"), ".tap/\n");
+  const r = f.run(["register", "alice", "--delivery", "poll", "--json"]);
+  expect(r.status, r.stderr).toBe(0);
+  expect(r.stderr).not.toContain("git status");
+  expect(readFileSync(join(dir, ".gitignore"), "utf8")).toBe("# user rules\n");
+  expect(readFileSync(join(f.cwd, ".gitignore"), "utf8")).toBe(".tap/\n");
+});
 
 test("register on a fresh project with spaces enrolls the derived team", () => {
   const f = fixture(); const dir = gitFolder(f, "Fresh Project");

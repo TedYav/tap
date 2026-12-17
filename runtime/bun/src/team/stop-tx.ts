@@ -1,3 +1,4 @@
+import { recordTeamDown, restoreDownRecord, type DownRun } from "./down-record";
 // Locked stop transaction for the TeamStop engine (U2 of the libsh-bun
 // TeamStop ladder). Port of `_tap_team_stop_tx_suspend_kill`
 // (skills/tap/scripts/tap-team-stop.sh L23-907 at head abc18451) as one
@@ -32,7 +33,7 @@ import { atomicWrite } from "../fsatomic";
 import { codePointCompare, spared } from "./selection";
 import { destructiveSessionTarget, type LifecycleTmux } from "../lifecycle-target";
 import { crewProcessMatchesRow, parentLifetimeMatchesRow, validateCrewProcess, validateParentHarnessLifetime, type CrewProcess } from "../crew-lifetime";
-import { crewFamilyHandles } from "../crew-ownership";
+import { crewFamilyHandles, linkedCrew } from "../crew-ownership";
 import {
   isDict as pyIsDict,
   jsonDumpBytes,
@@ -86,6 +87,7 @@ export interface StopTxEffects {
 }
 
 export interface StopTxInput {
+  downRun?: DownRun;
   session: string;
   mode: StopTxMode;
   policy: "suspend" | "clear" | "none";
@@ -436,7 +438,7 @@ export function runStopTx(input: StopTxInput): StopTxResult {
         const row = agents[ah];
         if (!pyIsDict(row)) continue;
         adoptedSnap.set(ah, pyClone(row));
-        if (row.crew === true) {
+        if (row.crew === true && (policy !== "suspend" || !linkedCrew(row))) {
           collectedCrew.push({ handle: ah, pane: pyStr(row.pane), parent: parentBySession.get(pyStr(row.session)) ?? "" });
           delete agents[ah];
           adoptedGone.add(ah);
@@ -451,6 +453,7 @@ export function runStopTx(input: StopTxInput): StopTxResult {
           row.status_reason = "session_stopped";
         }
       }
+      const down = recordTeamDown(doc, input.downRun, adoptedSnap);
       try {
         if (policy === "clear" && Object.keys(agents).length === 0) {
           try {
@@ -481,6 +484,7 @@ export function runStopTx(input: StopTxInput): StopTxResult {
           moved = true;
         } catch (exc) {
           try {
+            restoreDownRecord(doc, down);
             for (const [h, orig] of adoptedSnap) agents[h] = orig;
             doc[seatKey] = agents;
             saveDoc(path, doc);
@@ -540,6 +544,7 @@ export function runStopTx(input: StopTxInput): StopTxResult {
                 }
                 if (pyIsDict(cur) && cur.status === "suspended" && cur.status_reason === "session_stopped") rba[ah] = orig;
               }
+              restoreDownRecord(rbDoc, down);
               rbDoc[rbk] = rba;
               saveDoc(path, rbDoc);
               for (const rc of restoredCrew) crewEvent("crew_restored", rc.handle, rc.pane, `reason=self_kill_failed parent=${rc.parent}`);
@@ -573,7 +578,7 @@ export function runStopTx(input: StopTxInput): StopTxResult {
     }
 
     // full | prepare: strip-then-stamp is load-bearing order (tap-9tqt A).
-    // Crew rows are deleted (up/resume-all excludes them); the capture carries
+    // A linked crew pauses like its parent. For deleted legacy rows the capture carries
     // (handle, old_pane, parent) for events emitted after the save.
     const snap = new Map<string, Seat>();
     for (const t of seats) {
@@ -590,7 +595,7 @@ export function runStopTx(input: StopTxInput): StopTxResult {
     for (const t of seats) {
       const ent = agents[t.handle];
       if (!pyIsDict(ent) || ent.delivery === "poll") continue;
-      if (ent.crew === true) {
+      if (ent.crew === true && !linkedCrew(ent)) {
         collectedCrew.push({ handle: t.handle, pane: pyStr(ent.pane), parent: parentForSession });
         delete agents[t.handle];
         continue;
@@ -601,6 +606,7 @@ export function runStopTx(input: StopTxInput): StopTxResult {
     }
     doc[seatKey] = agents;
 
+    const down = recordTeamDown(doc, input.downRun, snap);
     if (mode === "prepare") {
       // One journal file, both images, written and fsynced BEFORE the registry
       // changes; if it cannot be published the mutation must not happen at
@@ -615,7 +621,7 @@ export function runStopTx(input: StopTxInput): StopTxResult {
       if (!input.runId) return done({ kind: "refused", detail: "no run id for the rollback journal" });
       const jrnPath = `${path}.self-last-journal.${input.runId}.json`;
       try {
-        writeJournalSync(jrnPath, jsonDumpBytes({ pre: Object.fromEntries(snap), post }));
+        writeJournalSync(jrnPath, jsonDumpBytes({ pre: Object.fromEntries(snap), post, ...(down ? { down } : {}) }));
       } catch (exc) {
         return done({ kind: "refused", detail: `cannot publish rollback journal (${msg(exc)})` });
       }
@@ -654,6 +660,7 @@ export function runStopTx(input: StopTxInput): StopTxResult {
       // kill window, so no concurrent writer could have edited these rows.
       // The complete pre-image comes back, stale bindings included (astra
       // amendment: never strip during restoration). (tap-team-stop.sh L885-893.)
+      restoreDownRecord(doc, down);
       for (const [h, ent] of snap) agents[h] = ent;
       doc[seatKey] = agents;
       saveDoc(path, doc);

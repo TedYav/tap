@@ -48,7 +48,13 @@ including through the held-terminal climb and its ancestry proof.
 
 Implicit `whoami`, `outstanding`, `poll` and `show` reuse caller and team discovery
 within one synchronous invocation. One process table supplies the ancestry
-walk; one live-pane inventory supplies pane id, tty, session and generation.
+walk. On macOS with system ps, first try the caller's own ancestor rows
+from libproc. An incomplete chain falls back to the full ps observation.
+Other platforms and PATH overrides keep their existing ps query.
+Parent-only ancestry checks can use the verified kernel parent even if
+the terminal name is unavailable. If ps cannot run and the kernel supplies
+no parent, ancestry is unobservable. Pane lookup still needs a valid tty row.
+One live-pane inventory supplies pane id, tty, session and generation.
 The inventory record replaces the separate targeted query for these reports.
 Pane precedence and registry matching remain unchanged. Machine-wide claim
 uniqueness is checked once, after the repository probes.

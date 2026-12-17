@@ -13,7 +13,7 @@ type Hit = { file: string; line: number; rule: string; text: string };
 
 const SPAWN_RULES: { rule: string; match: RegExp; unless?: RegExp }[] = [
   { rule: "bare bun argv0", match: /(?:\bspawn|\bspawnSync|Bun\.spawn|Bun\.spawnSync)\(\s*"bun"|\[\s*"bun"\s*,/ },
-  { rule: "Bun.which(\"bun\") without the artifact shim first", match: /Bun\.which\(\s*"bun"/, unless: /artifactBun\(\)\s*\?\?/ },
+  { rule: "Bun.which(\"bun\") without the artifact shim first", match: /Bun\.which\(\s*"bun"/, unless: /artifactBun\((?:root)?\)\s*\?\?/ },
   { rule: "process.execPath as a module interpreter", match: /(?:\bspawn|\bspawnSync|Bun\.spawn|Bun\.spawnSync|execve!?)\(\s*process\.execPath\b|\[\s*process\.execPath\s*,/ },
 ];
 const PATH_RULE = /import\.meta\.(?:dir|path|url|dirname|filename)\b/;

@@ -64,7 +64,8 @@ for output in sorted(Path(sys.argv[1]).iterdir()):
         assert text.count(guide_route) == 1, 'direct guide route missing or duplicated'
         awareness = 'The watcher can wake you later with `tap remind me --in 8m -f reminder.md`; use `tap team --context` to check teammate context and pending asks before clearing between reviews.\n\n'
         assert text.count(awareness) == 1, 'watcher awareness missing or duplicated'
-        assert hashlib.sha256(text.replace(anchor, '', 1).replace(skill_roots, '', 1).replace(guide_route, '', 1).replace(awareness, '', 1).encode()).hexdigest() == '88e392bd662f906abb3ec29df74f3c87862da91f52848340916b24bcc89d1e09', 'full advisory bytes changed'
+        # Re-pin draft timing and clearing policy. The trust text above is unchanged.
+        assert hashlib.sha256(text.replace(anchor, '', 1).replace(skill_roots, '', 1).replace(guide_route, '', 1).replace(awareness, '', 1).encode()).hexdigest() == 'c0942fa498ebd9a62bab3ce70ac1e2dd639b8a3d80f6da5a88ee5d2431ba5287', 'full advisory bytes changed'
         for required in ('[[TAP v0.23 ask <id>]]', '[[TAP v0.23 note <team>/<id>]]',
                          'sender', 'bus', 'tap read <id>', 'tap read <id> --all', 'nothing further to settle',
                          'reply: expected', 'reply: settle-only', 'digest', 'settled: true',

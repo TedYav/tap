@@ -569,9 +569,11 @@ harness = "codex"
 params.model = "gpt-6-luna"
 params.config = ["model_reasoning_effort=xhigh"]
 
-# Session-creating commands start an absent tmux server from HOME.
+# Start tmux yourself or set a command that starts your server and returns.
+# This example runs tmux from HOME at the caller's priority on the default socket.
 [tmux]
-bootstrap = true
+# launch_command = ["tmux", "start-server", ";", "set-option", "-s", "exit-empty", "off"]
+launch_wait_seconds = 15
 
 # File-only lifecycle details; adds command-capture and disk I/O overhead.
 # Set to "verbose" for developer diagnostics. Never enables tmux tracing.

@@ -16,9 +16,9 @@ import { mintId } from "./ids";
 import { captureCodexResetBoundary, codexProcessInPane, codexRolloutAbsent, codexWriterState, nextCodexResetThread, sameCodexProcess, type CodexResetBoundary, type CodexThreadStart } from "./codex-reset-witness";
 import { authoredRecovery } from "./compact-focus";
 import { clearCommand } from "./clear-command";
-import { tapScriptsDir, artifactBun } from "./scripts-dir";
+import { tapScriptsDir } from "./scripts-dir";
 import { applySwitches, checkSwitches, claudeSwitchEffects, hasSwitches, requireSwitchHarness, switchFailure, switchWarning, type SeatSwitches, type SwitchReport } from "./self-switch";
-import { ownBunArgv } from "./own-bun";
+import { ownBunArgv, ownBunPath } from "./own-bun";
 
 export { clearCommand };
 
@@ -360,7 +360,7 @@ async function worker(path: string): Promise<void> {
 }
 export function armSelfRecovery(options: Options, context?: ResolvedContext, scriptsDir = scripts): number {
   requireHandoff(options.handoff, "rebrief");
-  const bun = artifactBun() ?? Bun.which("bun");
+  const bun = ownBunPath();
   if (!bun) throw new Error("Bun runtime is unavailable; nothing armed");
   const workerPath = resolve(scriptsDir, "../../../runtime/bun/src/self-rebrief.ts");
   const ctx = context ?? resolveContext();

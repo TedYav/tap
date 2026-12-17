@@ -1,6 +1,6 @@
 ---
 name: harness-operator
-description: "When a teammate's abandoned harness menu blocks mail, run an opted-in navigation worker to return it to its composer."
+description: "Help a teammate return to the prompt when an abandoned menu blocks mail."
 argument-hint: '<seat|team/seat> --preset <name>'
 allowed-tools: 'Bash, Read, Write'
 ---

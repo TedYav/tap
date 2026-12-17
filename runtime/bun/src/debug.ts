@@ -777,6 +777,7 @@ const HELP = `usage: tap debug [-h] [--json] [--socket SOCKET] [--max-mb MAX_MB]
                  [--retain-mb RETAIN_MB] [--archive-mb ARCHIVE_MB] [--days N]
                  [--always-on | --no-always-on]
                  [{status,on,off,config,trace,stats,tmux-migrate}] [seconds]
+       tap debug frame <harness> [--json] < capture.ansi
 
 Opt-in, cross-team flight journal. Records until tap debug off.
 The collector lives outside tmux.
@@ -794,6 +795,10 @@ subcommands, and the options each one accepts:
   config           show or set capture settings [--capture tmux,tap-events] [--fidelity best-effort|precise] [--max-mb N] [--retain-mb N]
                    [--archive-mb N] [--always-on | --no-always-on] [--json]
   trace <seconds>  record one uncapped trace window; starts the recorder if it is not running   [--socket SOCKET] [--json]
+  frame <harness>  classify one saved screen from stdin, offline  [--json]
+                   claude, codex, cursor, opencode, agy or hermes
+                   Reports activity and input separately. Never prints draft text.
+                   No title, copy mode or pane height. No live delivery decision.
   stats            count nightly deliveries, same-id retries and extra rings across team buses; read-only   [--days N] [--json]
   tmux-migrate     adopt or install local.tmux-flight with backup and rollback   [--json]
 
@@ -846,6 +851,7 @@ examples:
   tap debug config --always-on
   tap debug status
   tap debug stats --days 3
+  tap debug frame codex --json < capture.ansi
   tap debug off
 
 Settings live in config.toml [debug]: always_on (default false), capture,
@@ -927,6 +933,7 @@ export function parse(argv: string[]) {
 }
 
 export async function main(argv: string[], env = process.env, tmuxIO?: TmuxControlIO): Promise<number> {
+  if (argv[0] === "frame") return (await import("./debug-frame")).debugFrame(argv.slice(1), env);
   if (argv.length === 2 && argv[0] === "_collect") { await collect(readJson(argv[1]!), effects, env); return 0; }
   let args;
   try { args = parse(argv); }

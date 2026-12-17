@@ -294,7 +294,10 @@ export function adoptionGrant(
   fork: string,
   rinst = "",
 ): string {
-  const ent = loadSeats(registryPath)[successor];
+  return adoptionGrantForSeat(loadSeats(registryPath)[successor], successor, fork, rinst);
+}
+
+export function adoptionGrantForSeat(ent: Seat | undefined, successor: string, fork: string, rinst: string): string {
   if (!ent || typeof ent !== "object") return "";
   const grant = ent.adopted_handles;
   if (!Array.isArray(grant) || !grant.includes(fork)) return "";

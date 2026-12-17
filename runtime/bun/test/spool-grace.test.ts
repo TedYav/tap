@@ -1,11 +1,34 @@
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { graceCanReprobe, heldSpoolClass } from "../src/spool-grace";
-test("only standard grace without possible effects gains reprobe eligibility", () => {
+test("only standard grace without possible effects gains unconditional reprobe eligibility", () => {
   const meta = { waiter_lifetime: "grace-window", policy: "standard" };
   expect(graceCanReprobe(meta, false)).toBe(true);
   expect(graceCanReprobe(meta, true)).toBe(false);
   for (const policy of ["autosettle", "polite", "urgent"]) expect(graceCanReprobe({ ...meta, policy }, false)).toBe(false);
   for (const waiter_lifetime of ["", "autosettle-hold", "readiness-gate", "typo"]) expect(graceCanReprobe({ ...meta, waiter_lifetime }, false)).toBe(false);
+});
+test("only an unspent urgent draft gets the wait exception, using the live policy", () => {
+  const root = mkdtempSync(join(tmpdir(), "urgent-draft-"));
+  const env = { ...process.env, XDG_CONFIG_HOME: root };
+  mkdirSync(join(root, "tap"));
+  const config = join(root, "tap/config.toml");
+  const meta = { waiter_lifetime: "grace-window", policy: "urgent", reason_class: "busy", reason: "pending-input" };
+  expect(graceCanReprobe(meta, false, env)).toBe(false);
+  for (const behavior of ["wait", "warn"]) {
+    writeFileSync(config, `[injection]\nbehavior="${behavior}"\n`);
+    expect(graceCanReprobe(meta, false, env)).toBe(true);
+    expect(heldSpoolClass(meta, false, false, env)).toBe(true);
+    expect(heldSpoolClass(meta, true, false, env)).toBe(false);
+    for (const change of [{reason:"queued-input"}, {reason_class:"safety_gate"}, {policy:"polite"}, {waiter_lifetime:""}])
+      expect(graceCanReprobe({...meta, ...change}, false, env)).toBe(false);
+  }
+  for (const behavior of ["clobber", "invalid"]) {
+    writeFileSync(config, `[injection]\nbehavior="${behavior}"\n`);
+    expect(heldSpoolClass(meta, false, false, env)).toBe(false);
+  }
 });
 test("owner class preserves absent-versus-empty and neighboring lifetimes", () => {
   expect(heldSpoolClass({ deadline_source: "readiness-gate" }, false)).toBe(true);

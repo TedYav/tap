@@ -9,7 +9,7 @@ import { gitToplevel, repoRoot, resolveBus } from "./bushome";
 import { noTeamMessage } from "./first-run";
 import { teamRegistryFileRefusal } from "./register-authority";
 import { initArgv } from "./courier-argv";
-import { parseRosterOptions } from "./verbs/team";
+import { parseRosterOptions } from "./team/roster-options";
 import { isSeatFilterFlag } from "./seat-filter";
 import { tapScriptsDir } from "./scripts-dir";
 

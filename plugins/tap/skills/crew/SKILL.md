@@ -1,6 +1,6 @@
 ---
 name: crew
-description: "For a consult, review, or discussion needing follow-up but no durable lane, manage a short-lived TAP crew seat in this tmux session."
+description: "Bring in a temporary teammate for a review or consultation, then dismiss them."
 argument-hint: 'add <preset|harness> [name] [--model <m>] [--assign <brief-file> [--reply-to <seat>]] [--env KEY=VALUE] [--unset-env KEY] [--cwd <path>] [-- harness-args] | list | shutdown [<crew>|--owner <handle>]'
 allowed-tools: 'Bash'
 role: maker

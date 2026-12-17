@@ -1,3 +1,4 @@
+import { linkedCrew, pausedCrew, crewReminder } from "./crew-ownership";
 import { captureCrewProcess, fenceCrewLifetime, stopCrewProcess } from "./crew-lifetime";
 import { writeSync } from "node:fs";
 import { join } from "node:path";
@@ -9,7 +10,7 @@ import { loadRegistry, saveRegistry, seatMap, type Seat } from "./registry";
 import { assertSelectionCurrent, parseTarget, selectCaller, SelectorError, type Selection } from "./selector";
 import { canonicalSessionName, lifecycleDisposition, lifecycleReceipt, tmuxFateStopsNamedSession } from "./lifecycle-target";
 import { physicalSocketPath } from "./tmux";
-import { liveSeat, liveOwnerSeat, ownedCrewRows, seatSnapshot, stopExactPane } from "./seat-stop";
+import { liveSeat, liveOwnerSeat, ownedCrewRows, seatSnapshot, sharesStopSession, stopExactPane } from "./seat-stop";
 export { liveSeat, ownedCrewRows, seatSnapshot, stopExactPane } from "./seat-stop";
 import { resumeSelectedSeat, validateSeatUp, withLaunchSignals, LaunchInterrupted, TransactionError } from "./launcher/transaction";
 import { withStartupTrace } from "./startup-trace";
@@ -64,11 +65,15 @@ function selectionFor(options: SeatOptions): { selection: Selection; handle: str
 }
 
 /** The environment a seat-up launch runs under; the dry run probes through the same one. */
-const upEnv = (selection: Selection): NodeJS.ProcessEnv => ({ ...childBusEnv(selection.busHome), TMUX: `${physicalSocketPath()},0,0`, TMUX_PANE: undefined });
+export const upEnv = (selection: Selection): NodeJS.ProcessEnv => ({ ...childBusEnv(selection.busHome), TMUX: `${physicalSocketPath()},0,0`, TMUX_PANE: undefined });
 
 export async function cmdSeatUpDown(verb: "up" | "down", argv: string[], scriptDir: string): Promise<number> {
   let options: SeatOptions | undefined;
   try {
+    if (argv.every(arg => arg === "--json" || arg === "--dry-run")) {
+      throw new TapError(1, "usage_error", `tap ${verb} <seat>, tap team ${verb}, or tap admin ${verb} for all teams`,
+        "name one durable seat");
+    }
     options = parseSeatOptions(argv);
     return verb === "up" ? await withStartupTrace(() => withLaunchSignals(signal => executeSeatUpDown(verb, options!, scriptDir, signal)), undefined, scriptDir)
       : await executeSeatUpDown(verb, options, scriptDir);
@@ -90,6 +95,7 @@ export async function cmdSeatUpDown(verb: "up" | "down", argv: string[], scriptD
 }
 
 async function executeSeatUpDown(verb: "up" | "down", options: SeatOptions, scriptDir: string, signal?: AbortSignal): Promise<number> {
+  let paused: string[] = [];
   const { selection, handle } = selectionFor(options);
   const resetLock = acquireResetMutationLock(selection.busHome, `tap ${verb}`, undefined, "shared");
   let row: Seat;
@@ -112,6 +118,7 @@ async function executeSeatUpDown(verb: "up" | "down", options: SeatOptions, scri
       const pane = verb === "down" ? liveOwnerSeat(seats, handle, snapshot) : liveSeat(row, String(row.session), snapshot);
       const fields = { team: selection.team, handle, session: row.session, instance: row.instance };
       if (disposition.row.registry === "resume-rows" && disposition.row.tmux === "relaunch") {
+        paused = pausedCrew(seats, handle);
         if (pane) {
           if (row.status !== "active" || row.status_reason) fail("seat_not_ready", "session exists but its row is not ready; inspect it before resuming");
           render(verb, options, { ...fields, outcome: "already_live" });
@@ -128,7 +135,11 @@ async function executeSeatUpDown(verb: "up" | "down", options: SeatOptions, scri
         // complete row before claiming. Never hold the registry lock over launch.
       } else {
         if (disposition.row.registry !== "suspend-rows" || !tmuxFateStopsNamedSession(disposition.row)) fail("lifecycle_fate_invalid", "no power-state owner for this fate");
-        const crews = disposition.row.crews === "consume-d-contract" ? ownedCrewRows(seats, handle) : [];
+        const family = disposition.row.crews === "consume-d-contract" ? ownedCrewRows(seats, handle) : [];
+        const crews = family.filter(h => {
+          const child = seats[h]!;
+          return child.status !== "suspended" || snapshot.panes.some(p => p.id === child.pane_id && child.server_epoch === snapshot.epoch);
+        });
         if (!pane && crews.length === 0) {
           const stopped = options.dryRun ? { quiesced: true } : quiesceSharedSession(row, selection.rootReal, handle, { skip: options.skipQuiesce });
           if (!options.dryRun && row.opencode_server_mode === "shared") {
@@ -140,8 +151,7 @@ async function executeSeatUpDown(verb: "up" | "down", options: SeatOptions, scri
         }
         for (const [name, other] of Object.entries(seats)) {
           if (name === handle || other.delivery === "poll") continue;
-          const sharesSession = other.session === row.session || snapshot.panes.some(p => p.id === other.pane_id && p.session === row.session);
-          if (sharesSession && !crews.includes(name)) {
+          if (!family.includes(name) && sharesStopSession(row, other, snapshot)) {
             fail("shared_durable_session", `seat '${name}' shares this session; use the team lifecycle command`);
           }
         }
@@ -156,8 +166,9 @@ async function executeSeatUpDown(verb: "up" | "down", options: SeatOptions, scri
         });
         const stopped = quiesceSharedSession(row, selection.rootReal, handle, { skip: options.skipQuiesce });
         for (const crew of crews) quiesceSharedSession(seats[crew]!, selection.rootReal, crew);
-        if (crews.length) {
-          writeSync(2, `tap down: removing owned crew ${crews.join(", ")}; any unsettled crew mail remains on the bus without a recipient. Hand off work before down; this command does not transfer or settle it.\n`);
+        const removed = crews.filter(h => !linkedCrew(seats[h]!));
+        if (removed.length) {
+          writeSync(2, `tap down: removing owned crew ${removed.join(", ")}; any unsettled crew mail remains on the bus without a recipient. Hand off work before down; this command does not transfer or settle it.\n`);
         }
         const original = structuredClone(row);
         const originals = new Map(crews.map(h => [h, seats[h]!]));
@@ -169,7 +180,10 @@ async function executeSeatUpDown(verb: "up" | "down", options: SeatOptions, scri
           snapshot.panes.some(p => p.id === callerPane && p.sessionId === pane.sessionId));
         row.status = "suspended";
         row.status_reason = stopped.quiesced ? "session_stopped" : "unquiesced";
-        for (const crew of crews) delete seats[crew];
+        for (const crew of crews) {
+          if (linkedCrew(seats[crew]!)) seats[crew] = { ...seats[crew], status: "suspended", status_reason: "session_stopped" };
+          else delete seats[crew];
+        }
         markResetGenerationReused(selection.busHome, "tap down");
         saveRegistry(selection.registryLocation, doc);
         if (self) {
@@ -207,6 +221,10 @@ async function executeSeatUpDown(verb: "up" | "down", options: SeatOptions, scri
   // entire claim/run/ready/unwind window on this explicitly selected server.
   await resumeSelectedSeat(selection, handle, row!, upEnv(selection), signal, scriptDir);
   render(verb, options, { team: selection.team, handle, session: row!.session, outcome: "resumed" });
+  if (!options.json) {
+    const hint = crewReminder(paused);
+    if (hint) writeSync(1, `tap up: ${hint}\n`);
+  }
   return 0;
 }
 

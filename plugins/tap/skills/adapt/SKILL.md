@@ -1,6 +1,6 @@
 ---
 name: adapt
-description: "When combining skills, adapting one to TAP seats, or using mode:agent, recompose it and emit the proposal as the audit record."
+description: "Combine skills or adapt one for use by a TAP team. Record what changed and why."
 argument-hint: '[mode:agent] [--creative] <goal>; skills: <skill menu>  |  modernize <skill-path>'
 ---
 

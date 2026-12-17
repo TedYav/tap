@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { CopyModeObservation } from "../src/pane-state";
+import { recordLockPark } from "../src/lock-attribution";
 import { copyModeCancelLicense, requeueCopyModeParks, type RequeueInput } from "../src/spool-requeue";
 
 let home = "";
@@ -97,6 +98,7 @@ test("any attempt, delivery, read, settlement or resend evidence holds: a possib
 
 test("no effect needs zero attempts behind a modern fence; a legacy zero counter holds", () => {
   park("a1", { meta: { attempts: 1 } });
+  recordLockPark(join(home, "spool", "a1.meta.json"), join(home, "released.lock"));
   park("a2", { meta: { attempt_fence: undefined } });
   park("a3", { meta: { attempts: "0" } });
   const held = run().held;

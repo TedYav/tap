@@ -231,6 +231,46 @@ def arm_codex_cyclic_symlink(scope, repo, env):
     assert not list(codex.glob('.AGENTS.md.*')), list(codex.glob('.AGENTS.md.*'))
 
 
+def arm_linked_settings(scope, repo, env):
+    # Retired roster entries exercise the independent cleanup after hook setup.
+    # A linked harness home must keep working when the leaf becomes a file.
+    codex = pathlib.Path(env['TAP_CODEX_HOME'])
+    (scope / 'dotfiles').mkdir()
+    codex.symlink_to('dotfiles')
+    legacy = seed_codex_legacy(codex)
+    files = {
+        pathlib.Path(env['TAP_CLAUDE_HOME']) / 'settings.json':
+            '{"theme":"dark","hooks":{"UserPromptSubmit":[{"hooks":[{"command":"TAP_HOOK_MODE=roster old"}]}]}}',
+        pathlib.Path(env['TAP_CURSOR_HOME']) / 'hooks.json':
+            '{"theme":"dark","hooks":{"beforeSubmitPrompt":[{"command":"TAP_HOOK_MODE=roster old"}]}}',
+        codex / 'config.toml': 'theme = "dark"\n',
+    }
+    for path, body in files.items():
+        path.parent.mkdir(exist_ok=True)
+        (path.parent / 'personal').write_text(body)
+        path.symlink_to('personal')
+    preview = run_install(env, repo, '--report')
+    assert preview.returncode == 0, preview.stderr
+    result = run_install(env, repo)
+    assert result.returncode == 0, result.stderr
+    assert legacy.read_text() == LEGACY_HOOKS
+    assert 'config.toml hooks were not reconciled' in result.stderr
+    for path, body in files.items():
+        assert os.readlink(path) == 'personal' and path.read_text() == body
+        assert any(str(path) in line and 'symlink' in line for line in preview.stdout.splitlines()), preview.stdout
+        assert any(str(path) in line and 'regular file' in line and 'rerun ./install.sh' in line
+                   for line in result.stderr.splitlines()), result.stderr
+        path.rename(path.with_suffix('.saved-link'))
+        shutil.copyfile(path.parent / 'personal', path)
+    repaired = run_install(env, repo)
+    assert repaired.returncode == 0, repaired.stderr
+    assert not legacy.exists() and codex.is_symlink()
+    for path, hook in zip(files, ['tap-advisory.sh', 'tap-cursor-session-start.sh', 'tap-codex-session-start.sh']):
+        assert 'dark' in path.read_text() and hook in path.read_text(), path
+        assert 'TAP_HOOK_MODE=roster' not in path.read_text()
+        assert path.with_suffix('.saved-link').read_text() == files[path]
+
+
 def arm_logic_bug_still_stops(scope, repo, env):
     claude = pathlib.Path(env['TAP_CLAUDE_HOME']); claude.mkdir(parents=True)
     (claude / 'settings.json').write_text('[]\n')
@@ -274,6 +314,7 @@ with tempfile.TemporaryDirectory() as tmp:
     arm_unreadable_cursor(*fresh(w, 'unreadable-cursor'))
     arm_codex_symlink_target(*fresh(w, 'codex-symlink-target'))
     arm_codex_cyclic_symlink(*fresh(w, 'codex-cyclic-symlink'))
+    arm_linked_settings(*fresh(w, 'linked-settings'))
     arm_skill_classification(*fresh(w, 'skill-classification'))
     arm_logic_bug_still_stops(*fresh(w, 'logic-bug-still-stops'))
 print('install-first-run-hardening: OSError skips warn and continue; read skips never rewrite; logic bugs still stop')

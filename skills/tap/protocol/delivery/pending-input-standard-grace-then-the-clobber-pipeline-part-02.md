@@ -11,8 +11,14 @@ The remaining injection-safety outcomes split cleanly. No visible input prompt o
 Backups live in the resolved bus's `input-backups/*.md`. They are local, gitignored, written with restrictive permissions, and sensitive by content. `tap doctor` reports paths and metadata only. `tap draft` prints and copies the newest retained draft across the current team without prompting. `tap draft list` shows the newest five with owner seat, time, unique backup ID and indented multiline text; `-n <count>` sets a positive number to show. Interactive selection prints and copies complete original text; Enter or `q` cancels. Noninteractive `list` and `--list` show the index without clipboard effects. An explicit backup ID selects that backup; a payload ID must be unambiguous. An incomplete snapshot warns before printing its visible text, leaves the clipboard unchanged, and returns2. Complete listing/copy succeeds with0. Operators can deliberately remove reviewed backups with `tap doctor --prune-input-backups`.
 
 
-Machine configuration selects draft handling with `[injection] behavior = "clobber"`
-(the default) or `"wait"`. `"warn"` is the earlier spelling of `"wait"` and reads the same.
+Fresh interactive `tap setup --machine` saves `[injection] behavior = "wait"`
+(cautious) on Enter. The prompt still accepts the old answer `polite`.
+A forgotten draft can block even urgent mail indefinitely. Aggressive
+selects `"clobber"` and can lose an image or paste. Existing configurations
+keep their policy on Enter, including `"warn"` (legacy wait) and an absent
+key (clobber). The JSON answers patch writes only an explicit `"wait"` or
+`"clobber"`, even on first use. The sender's `--polite` flag independently
+selects a delivery window for one message.
 `tap config set injection.behavior wait` changes the next delivery attempt. Unknown
 values refuse delivery without clearing input.
 
@@ -20,9 +26,9 @@ In `clobber` mode, notes and asks honor the 30-second draft grace (explicit inte
 `draft_deadline_epoch` separate from their sender-escalation deadline. Only due
 members enter a digest; fresh notes neither postpone older notes nor ride along
 early. A batch admitted against an empty composer still preserves a draft that
-appears before submission. In `wait` mode, warnings remain visible and input stays
-intact; queued traffic delivers when the composer clears, with existing sender
-escalation retained. Auto-permission seats retain their empty-composer boundary.
+appears before submission. In `wait` mode, the same best-effort warnings apply,
+but expiry never authorizes clearing a detected draft, even for urgent mail.
+Auto-permission seats retain their empty-composer boundary.
 
 ## Whole-draft capture and put-back (tap-ipex2)
 

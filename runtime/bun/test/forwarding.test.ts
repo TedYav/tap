@@ -339,6 +339,8 @@ test("equal handles use local authority until an exact handoff transfers canonic
     const side = otherTeam(f, "side");
     const inbound = f.seed("canonical-pending"), parked = f.seed("parked-pending", "worker", "a", true);
     const outbound = f.seed("predecessor-outbound", "a", "worker");
+    const cross = f.seed("addressed-to-successor-team", "a", "worker");
+    writeFileSync(cross.path, cross.raw.replace("to: worker", "to: worker\nto_team: side"));
     writeFileSync(inbound.path, inbound.raw.replace("reply: expected", "reply: settle-only"));
     const before = readFileSync(f.registry, "utf8");
     f.seed("before-handoff");
@@ -373,6 +375,11 @@ test("equal handles use local authority until an exact handoff transfers canonic
     expect(JSON.parse(readFileSync(join(f.home, "receipts/canonical-pending.done"), "utf8"))).toMatchObject({ adopted_from: "forward/a" });
     const outstanding = side.run("outstanding", "a", "--json");
     expect(JSON.parse(outstanding.out).outstanding).toContainEqual(expect.objectContaining({ id: "predecessor-outbound", adopted_from: "forward/a" }));
+    // The viewing seat is on the destination team. The original sender bus
+    // is still on the other team and still owns the receipt.
+    expect(JSON.parse(outstanding.out).outstanding).toContainEqual(expect.objectContaining({
+      id: "addressed-to-successor-team", adopted_from: "forward/a", addressed_team: "side", receipt_team: "forward",
+    }));
     expect(side.run("cancel", "predecessor-outbound", "--by", "a").code).not.toBe(0);
     expect(readFileSync(outbound.path, "utf8")).toBe(outbound.raw);
     const sideDoc = loadRegistry(side.registry);
@@ -518,3 +525,27 @@ test("a source revocation before parked promotion keeps the original queue entry
     expect(existsSync(join(f.home, "receipts/before-promotion.read"))).toBe(false);
   } finally { removeScratchTree(f.root); }
 });
+
+test("outstanding distinguishes who reads a note from where the receipt goes", () => {
+  const f = fixture();
+  try {
+    const side = otherTeam(f, "side");
+    const id = "cross-team-note";
+    const original = f.seed(id, "worker", "a");
+    writeFileSync(original.path, original.raw.replace("reply: expected",
+      "reply: settle-only\nfrom_team: forward\nto_team: side"));
+    const before = f.run("outstanding", "worker");
+    expect(before.out).toContain("side/a  note");
+    expect(before.out).toContain("[cross-team: receipt on sender bus]");
+    expect(before.out).toContain("[open until the recipient runs tap read]");
+    const machine = f.run("outstanding", "worker", "--json");
+    expect(JSON.parse(machine.out).outstanding).toMatchObject([{
+      id, addressed_team: "side", outbound_relay: true, settles_on: "peer_bus", receipt_team: "forward",
+    }]);
+    const read = side.run("read", "forward/" + id, "--by", "a");
+    expect(read.code, read.err).toBe(0);
+    expect(existsSync(join(f.home, "receipts", id + ".done"))).toBe(true);
+    expect(existsSync(join(side.home, "receipts", id + ".done"))).toBe(false);
+    expect(JSON.parse(f.run("outstanding", "worker", "--json").out).outstanding).toEqual([]);
+  } finally { removeScratchTree(f.root); }
+}, 15000);

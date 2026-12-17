@@ -73,6 +73,11 @@ Defaults under the shared `[advanced]` descriptor:
 | `debug_tmux_timeout_seconds` | 3 | Finite number 0.1–30 |
 | `debug_tmux_incident_gap_seconds` | 600 | Integer 0–86400; zero disables cooldown |
 
+`tap config set advanced.debug_tmux_timeout_seconds 0.25` stores a number.
+Before writing an `advanced` setting, `tap config set` checks the resulting
+table with the same validator the launcher uses, including the relationship
+between the sample and inventory intervals.
+
 Slow inventory is null on fast ticks and carries its own last-sample timestamp.
 Hang, alive-to-gone and loss of at least half of six or more panes trigger an
 incident before inventory or maintenance. Unknown probe failures remain unknown.
@@ -171,3 +176,17 @@ retention prints the reason and reports `archive_error`. The source is deleted
 before the failure is reported; a failed journal write falls back to stderr
 (`recorder.log`) and never stops rotation, retention or the cap. Status reports
 `archive_bytes` beside `config.archive_mb`.
+
+## Offline screen replay
+
+`tap debug frame <harness> [--json] < capture.ansi` reads one redirected
+screen for a canonical harness. It runs the activity and input classifiers
+on the supplied bytes without consulting a seat, starting a recorder or
+writing a journal. The report omits the screen, drafts and queued text.
+It has no title, copy-mode observation or pane height and cannot authorize
+delivery. A successful JSON report includes `ok: true`, `harness`,
+`agent_state`, `agent_state_reason`, `input` (the input kind) and
+`input_reason` (a string for `no-band`, otherwise null). Unknown activity
+or a missing input region is an observation and exits 0. Empty stdin or
+invalid arguments exit 2 (`usage_error`). Unreadable stdin exits 1
+(`frame_unreadable`). The stateless-child restriction on debug still applies.

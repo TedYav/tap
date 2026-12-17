@@ -386,12 +386,26 @@ test("changing the key unbinds the old live key first; a refused unbind rewrites
 test("tap uninstall removes the keybinding even when the manifest has nothing else left", async () => {
   const { cmdUninstall } = await import("../src/verbs/machine");
   process.env.TAP_INSTALL_MANIFEST = join(home, "install-manifest.json");
-  const quiet = async (argv: string[]) => { const log = console.log; const out: string[] = []; console.log = (...a: any[]) => { out.push(a.join(" ")); }; try { return { code: await cmdUninstall(argv), out: out.join("\n") }; } finally { console.log = log; } };
+  const quiet = async (argv: string[]) => {
+    const { log, error } = console;
+    const out: string[] = [], err: string[] = [];
+    console.log = (...args) => { out.push(args.join(" ")); };
+    console.error = (...args) => { err.push(args.join(" ")); };
+    try { return { code: await cmdUninstall(argv), out: out.join("\n"), err: err.join("\n") }; }
+    finally { console.log = log; console.error = error; }
+  };
   expect(withPath(fakeTmux("none"), () => run("install", "--tap", tap).code)).toBe(0);
   for (const manifest of [undefined, JSON.stringify({ version: 1, repo: home, entries: [] })]) {
     if (manifest === undefined) rmSync(process.env.TAP_INSTALL_MANIFEST, { force: true }); else writeFileSync(process.env.TAP_INSTALL_MANIFEST, manifest);
     const dry = await withPathAsync(fakeTmux("none"), () => quiet(["--dry-run"]));
     expect(dry.out, JSON.stringify(manifest)).toContain("would remove: source line");
+    expect(existsSync(tapConfPath())).toBe(true);
+    const held = await withPathAsync(unreadableTmux(), () => quiet(["--yes"]));
+    expect(held.code).toBe(2);
+    expect(held.out).toContain("/bin/tap' uninstall");
+    expect(held.err).toContain("/bin/tap' uninstall --dry-run");
+    if (manifest === undefined) expect(held.err).not.toContain("manifest");
+    else expect(held.err).toContain(process.env.TAP_INSTALL_MANIFEST!);
     expect(existsSync(tapConfPath())).toBe(true);
     const done = await withPathAsync(fakeTmux("none"), () => quiet(["--yes"]));
     expect(done.code).toBe(0);
@@ -470,6 +484,10 @@ test("global uninstall stops while the live binding is unobservable, keeping TAP
   const log = console.log; const out: string[] = []; console.log = (...a: any[]) => { out.push(a.join(" ")); };
   let code: number; try { code = await withPathAsync(bin, () => cmdUninstall(["--yes"])); } finally { console.log = log; }
   expect(code, out.join("\n")).toBe(2);
+  expect(out.join("\n")).toContain("tmux list-sessions");
+  expect(out.join("\n")).not.toContain("restart tmux");
+  expect(out.join("\n")).toContain("/bin/tap' uninstall");
+  expect(out.join("\n")).not.toContain(`'${home}/bin/tap' uninstall`);
   expect(existsSync(owned)).toBe(true);
   expect(existsSync(tapConfPath())).toBe(true);
   expect(readFileSync(userConf(), "utf8")).toContain(SRC());

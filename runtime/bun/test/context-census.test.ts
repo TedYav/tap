@@ -42,6 +42,18 @@ test("cross-bus asks, settlement, malformed custody and outbound age keep their 
 const askFile = (bus: string, folder: string, id: string, extra: string, to = "peer") =>
   writeFileSync(join(bus,folder,`${id}.md`),`---\nid: ${id}\nfrom: lead\nto: ${to}\n${extra}---\nWork`);
 
+test("inbound asks keep the last duplicate, universal newlines and optional closing fence", () => {
+  const bus = join(root, "headers");
+  mkdirSync(join(bus, "payloads"), { recursive: true });
+  const path = join(bus, "payloads/ask.md");
+  const owed = () => pendingInboundAsks(bus, join(bus, "index.json"), "local", ["peer", "other"]);
+  const header = "---\r\nid: ask\r\nfrom: lead\r\nto: other\r\nto: peer \r\nextra: ignored\r\nreply: expected";
+  writeFileSync(path, header);
+  expect(owed()).toEqual({ peer: true, other: false });
+  writeFileSync(path, header + "\r---\rto: other\rreply: settle-only");
+  expect(owed()).toEqual({ peer: true, other: false });
+});
+
 test("an addressee gate decides who owes each ask: true owes, false does not, null is unknown (tap-vl8cp)", () => {
   const local = join(root,"gate/.tap/bus"), index = join(root,"gate-index.json");
   for (const dir of ["payloads","spool","receipts"]) mkdirSync(join(local,dir),{recursive:true});

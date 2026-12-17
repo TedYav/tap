@@ -1,7 +1,7 @@
 import { launchPlacedInWorktree } from "../launch-evidence";
 import { paneEnrollmentRefusal } from "../pane-enrollment";
 import { duplicateIdentityOwner } from "../session-identity-owner";
-import { Bus, isCanonicalPayloadName } from "../bus";
+import { Bus, createRuntimeIgnore, isCanonicalPayloadName, PROJECT_RUNTIME_PATHS } from "../bus";
 import { busHomeForRoot, requireResolvedBus, resolveBus } from "../bushome";
 import { recapMessages } from "../recap-payloads";
 import { spoolAuthorized } from "../payload-view";
@@ -17,7 +17,7 @@ import { spoolAuthorized } from "../payload-view";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { versionBriefing } from "../version-briefing";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { historyDirForBus } from "../addressee-grant";
 import { TapError, observeCallerPaneChain, observeCallingPane, resolveContext, spoolTeamName } from "../context";
@@ -1214,6 +1214,21 @@ function cmdRegisterRun(argv: string[]): number {
       const boot = bootstrapPostflipEnroll(worktree, env);
       if (!boot.ok) fail(1, "registry_unreachable", "tap doctor", `post-flip enroll failed — cannot bootstrap team-registry for '${worktree}' (${boot.detail})`);
       if (rebind() === "") fail(1, "registry_unreachable", "tap doctor", "acting registry unreachable after post-flip enroll — refusing bus decoy");
+      // A first noninteractive join can enroll without init. Only init edits
+      // the Git root. Do not turn an existing ignore file into a failed join.
+      const directory = dirname(boot.path);
+      let reason = "";
+      try {
+        if (!lstatSync(directory).isDirectory()) reason = "linked .tap directory";
+        else if (!createRuntimeIgnore(directory)) {
+          // A retry can find our own file, or the project may already ignore
+          // all of .tap/. Check representative names without editing either file.
+          const names = PROJECT_RUNTIME_PATHS.map(name => ".tap/" + name.replace("*", "example"));
+          const check = spawnSync("git", ["check-ignore", "--", ...names], { cwd: worktree, encoding: "utf8", timeout: 2000 });
+          if (check.status !== 0 || check.stdout.trimEnd() !== names.join("\n")) reason = "kept existing .tap/.gitignore";
+        }
+      } catch { reason = "could not create .tap/.gitignore"; }
+      if (reason) process.stderr.write(`tap register: warning: ${reason}. Check git status before committing. Keep these paths under .tap/ out of Git: ${PROJECT_RUNTIME_PATHS.join(", ")}\n`);
     } else {
       fail(1, "registry_unreachable", "tap doctor", "acting registry unreachable — refusing to register against a bus decoy");
     }
@@ -1649,6 +1664,8 @@ function paneTransaction(ctx: TxnCtx): number {
     if (env.TAP_REGISTER_CREW_CAPTURE_ONLY === "1" && (!isMap(baseRow)
       || !(baseRow.get("crew") === true || baseRow.get("crew") === 1n)
       || !samePaneIdentity(baseRow, observed!.paneId, epochNow)
+      || (form.overrideWorktree && (!observed!.currentPath || !fieldStr(baseRow, "cwd")
+        || realOrSelf(observed!.currentPath) !== realOrSelf(fieldStr(baseRow, "cwd"))))
       || fieldStr(baseRow, "server_socket") !== observedSocket)) {
       fail(1, "crew_row_changed", "tap crew list", "crew changed before native identity observation; nothing was written");
     }
@@ -2489,7 +2506,7 @@ function emitBriefing(a: BriefingArgs): void {
     if (parkedCount > 0) process.stdout.write(`tap register: ${parkedCount} parked message(s) for you; next: tap poll ${a.name}\n`);
     const ambiguous = Boolean(seatHistory && !a.priorExisting && history.length > 0);
     if (a.priorExisting) {
-      process.stdout.write(`tap recap: you have re-joined as ${a.team}/${a.name} — a fresh instance of an existing seat.\n`);
+      process.stdout.write(`tap recap: you have re-joined as ${a.team}/${a.name}.\n`);
       process.stdout.write(`tap recap: ${inbox.length} unsettled inbound, ${outstanding.length} of your sends awaiting a reply, ${history.length} recent ${history.length === 1 ? "exchange" : "exchanges"} on record.\n`);
       if (inbox.length > 0) {
         const ids = inbox.slice(0, 5).map(m => m.id).join(", ");

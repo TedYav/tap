@@ -1,6 +1,6 @@
 ---
 name: tap
-description: "When coordinating TAP liveness, recipient discipline, shared-tree safety, or cross-tree handoffs, apply all-seat rules."
+description: "Use TAP to coordinate agents, keep messages moving, and hand off work safely."
 argument-hint: '[plan-path]'
 allowed-tools: 'Bash, Read, Grep, Glob, Edit, Write'
 ---

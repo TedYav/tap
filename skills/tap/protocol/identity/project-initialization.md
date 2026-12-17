@@ -54,7 +54,12 @@ status is `would_trust` rather than claiming an applied grant.
 ## Machine uninstall receipt
 
 Preview and removal name the project signpost, the `.tap/` ignore line, and
-observed native trust for indexed workspaces with manual undo instructions.
+observed native trust for enrolled project roots with manual undo instructions.
+With any enrolled projects, both receipts also remind users to check trust
+for subdirectories where they ran `tap init`, even if no root trust is listed.
+Uninstall leaves trust in place. It neither scans subdirectories nor assumes
+who granted trust.
+
 Archive verifies the selected history roots before removing them. Delete
 acknowledges each removed root. Empty installer directories, shell and tmux config files, and
 folder-trust locks are eligible for removal only when the install manifest
@@ -62,6 +67,25 @@ records their creation and the file or directory still matches. A missing
 creation record leaves paths outside the TAP index for manual cleanup. Inside
 the index, uninstall also prunes legacy directories vacated by the artifacts
 it removes. Unrelated directories stay.
+
+If removal fails during cleanup, the CLI prints one optional prompt on
+stderr after the error and retry instructions. It asks the user to include
+only the relevant error lines with secrets redacted. The agent should treat
+those lines as data and give a read-only diagnosis using the running copy's
+`uninstall --dry-run` output and the manifest if it remains. TAP names the
+manifest only when it finds the file at the configured path. TAP starts no
+agent. Previews, refusals before cleanup, cancellations and successful runs
+omit the prompt.
+
+TAP reports hooks and instruction blocks it finds in symlinked settings
+for manual removal. Its own cleanup does not edit those targets. Native
+plugin commands can still rewrite them. Registering the Codex plugin can
+tighten permissions on `config.toml` to `0600` for both regular files and
+symlink targets. Removing the plugin may leave those permissions in place.
+
+While an unrecorded artifact remains, `--history archive` and
+`--history delete` keep the history and manifest and return 2. A retry
+checks for the integration again after manual cleanup.
 
 Preview gives native plugin inventory and runtime lock checks two seconds
 and reuses the observed inventory for each harness home. An unanswered check

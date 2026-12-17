@@ -253,7 +253,12 @@ export function recordDebug(argv: string[], input = () => readFileSync(0), env =
   } finally { unlinkSync(temporary); }
 }
 
-let observation: { frame?: string } | undefined;
+type DebugObservation = { frame?: string; sentinel?: string };
+let observation: DebugObservation | undefined;
+
+export function rememberDebugSentinel(sentinel: string): void {
+  if (observation) observation.sentinel = sentinel;
+}
 
 export function rememberDebugFrame(frame: string): void {
   if (observation) observation.frame = frame;
@@ -267,7 +272,7 @@ export function captureCourierFailure<T extends Outcome>(context: Context, run: 
   try { recording = activeRun(process.env) !== null; } catch { /* diagnostics cannot block delivery */ }
   if (!recording) return run();
   const previous = observation;
-  const current: { frame?: string } = {};
+  const current: DebugObservation = {};
   observation = current;
   const started = new Date().toISOString();
   function capture(args: string[], input: string): void {
@@ -288,7 +293,7 @@ export function captureCourierFailure<T extends Outcome>(context: Context, run: 
         detail: result.detail || "", ts_start: started, ts_end: new Date().toISOString() }));
     }
     if (current.frame !== undefined && (result.status === "unverified" || result.action === "unconfirmed")) {
-      capture(["_frame", context.id, context.harness, context.pane, context.sentinel, "last-observed"], current.frame);
+      capture(["_frame", context.id, context.harness, context.pane, current.sentinel ?? context.sentinel, "last-observed"], current.frame);
     }
     return result;
   } finally {

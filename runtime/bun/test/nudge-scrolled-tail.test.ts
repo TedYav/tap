@@ -314,3 +314,15 @@ if (process.argv.some(arg => arg.endsWith("/verbs/escalate.ts"))) writeFileSync(
   expect(outcome.stderr).toMatch(/^tap escalate: notifier '.*' not found — no notification attempted/);
   expect(existsSync(mark)).toBe(false);
 }, 120000);
+
+for (const clipped of [false, true]) test(`a quoted doorbell in a hidden-head draft never authorizes nudge Enter (clipped=${clipped})`, () => {
+  const f = fixture("draft");
+  const frame = ["─── ↑ 4 more ".padEnd(38, "─"), "  ─────────────", "  ❯ [[TAP v0.23 nudge]]",
+    ...(clipped ? [] : ["", "─".repeat(38)])].join("\n");
+  writeFileSync(join(f.root, "state/frame"), frame);
+  const result = f.run();
+  expect(f.effects()).toBe("");
+  expect(result.status).toBe(1);
+  expect(result.stderr).not.toContain("tap nudge: recovery=");
+  expect(readFileSync(join(f.root, "state/frame"), "utf8")).toBe(frame);
+}, 20000);

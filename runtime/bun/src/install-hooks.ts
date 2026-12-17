@@ -13,12 +13,13 @@
  * Subcommands (argv): claude <settings.json> <hook_cmd> <guard_cmd> ·
  * agents <AGENTS.md> · codex-config <config.toml> <hook_cmd> <guard_cmd> ·
  * codex-legacy <hooks.json> · cursor <hooks.json> <hook_cmd> <guard_cmd> ·
- * gemini <hooks.json> <guard_cmd> · agy-identity <hooks.json> <hook_cmd>.
+ * gemini <hooks.json> <guard_cmd> · agy-identity <hooks.json> <hook_cmd> ·
+ * prior-link <manifest> <path> <repo-relative target>.
  */
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
-import { basename, dirname, isAbsolute } from "node:path";
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { pyDumpIndent } from "./lossless-json";
-import { CODEX_BEGIN, CODEX_END, hookBlock, agyIdentityHookSpec } from "./install-manifest";
+import { CODEX_BEGIN, CODEX_END, hookBlock, agyIdentityHookSpec, readManifestRecord } from "./install-manifest";
 import { asciiTrim, chompEol, CodexFenceError, relocateCodexEndMarker, splitKeepEnds } from "./codex-fence";
 import { isMap, loads, type JsonFloat, type JsonMap, type JsonValue } from "./watch-detect";
 
@@ -28,6 +29,39 @@ function errText(error: unknown): string {
 
 function warn(message: string): void {
   process.stderr.write(`${message}\n`);
+}
+
+// --init may already name the new checkout after an interrupted move.
+// The recorded path and literal target still identify the old link. Check
+// the role as well: a different TAP link at that path is not ours to replace.
+function priorLink(manifestPath: string, path: string, relative: string): number {
+  try {
+    const target = readlinkSync(path);
+    if (!isAbsolute(target) || !target.endsWith(`/${relative}`)) return 1;
+    const manifest = readManifestRecord(manifestPath);
+    const recordedPath = join(path); // Same normalization as scanEntries.
+    if (!manifest.entries.some(e => e.kind === "symlink" && e.path === recordedPath && e.target === target)) return 1;
+    process.stdout.write(target);
+    return 0;
+  } catch { return 1; } // No proof of ownership. The caller preserves the path.
+}
+
+// These writers replace or remove the leaf itself. Check before even reading
+// it: existsSync follows links and reports dangling links as missing files.
+function skipNonRegularConfig(path: string, operation: string, cleanup = false): boolean {
+  let reason: string;
+  try {
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (!entry || entry.isFile()) return false;
+    reason = entry.isSymbolicLink() ? "is a symlink" : "is not a regular file";
+  } catch (error) {
+    reason = `could not be inspected (${errText(error)})`;
+  }
+  const next = cleanup
+    ? "review the file and remove any legacy TAP SessionStart entry by hand"
+    : "this run did not install the shell guard. Pass message bodies with -f <file>. To enable the hooks, move the existing path aside, put your settings there in a regular file and rerun ./install.sh";
+  warn(`install: WARNING: skipped ${operation} — ${path} ${reason}; next: ${next}`);
+  return true;
 }
 
 /** mkstemp parity: exclusive-create 0600 temp in the target dir, write, rename. */
@@ -106,6 +140,7 @@ function deepEq(a: JsonValue, b: JsonValue): boolean {
 // ---------------------------------------------------------------------------
 
 export function claudeHooks(path: string, hookCmd: string, guardCmd: string): number {
+  if (skipNonRegularConfig(path, "Claude SessionStart and PreToolUse hooks")) return 0;
   const skip = (verb: string, error: unknown): 0 => {
     const where = verb === "read" ? path : dirname(path);
     const state = verb === "read" ? "readable" : "writable";
@@ -509,6 +544,7 @@ function refusalText(path: string, error: unknown): string {
 }
 
 export function codexConfig(path: string, hook: string, guard: string): number {
+  if (skipNonRegularConfig(path, "Codex config.toml hooks")) return 3;
   let raw = Buffer.alloc(0);
   if (existsSync(path)) {
     try {
@@ -569,6 +605,7 @@ export function codexConfig(path: string, hook: string, guard: string): number {
 // ---------------------------------------------------------------------------
 
 export function codexLegacy(path: string): number {
+  if (skipNonRegularConfig(path, "Codex legacy hooks.json cleanup", true)) return 0;
   if (!existsSync(path)) return 0;
   let data: JsonMap;
   try {
@@ -640,6 +677,7 @@ export function codexLegacy(path: string): number {
 // ---------------------------------------------------------------------------
 
 export function cursorHooks(path: string, hookCmd: string, guardCmd: string): number {
+  if (skipNonRegularConfig(path, "Cursor hooks")) return 0;
   // Invalid JSON or invalid UTF-8 (a ValueError family) started Python from
   // the fresh document, and so did a parsed non-object root (isinstance gate).
   // The only crash is the setdefault chain on a non-object hooks VALUE.
@@ -873,10 +911,12 @@ export function claudePermissionHook(path: string, hookCmd: string, mode: string
 
 export function cli(argv: string[]): number {
   const [sub, ...rest] = argv;
+  const usage = "usage: install-hooks.ts claude|claude-permission|agents|codex-config|codex-legacy|cursor|gemini|agy-identity|prior-link <paths…>\n";
   const need = (n: number): void => {
-    if (rest.length < n) { process.stderr.write("usage: install-hooks.ts claude|claude-permission|agents|codex-config|codex-legacy|cursor|gemini|agy-identity <paths…>\n"); process.exit(2); }
+    if (rest.length < n) { process.stderr.write(usage); process.exit(2); }
   };
   switch (sub) {
+    case "prior-link": need(3); return priorLink(rest[0]!, rest[1]!, rest[2]!);
     case "claude": need(3); return claudeHooks(rest[0]!, rest[1]!, rest[2]!);
     case "claude-permission": need(3); return claudePermissionHook(rest[0]!, rest[1]!, rest[2]!);
     case "agents": need(1); return agentsSection(rest[0]!);
@@ -886,7 +926,7 @@ export function cli(argv: string[]): number {
     case "gemini": need(2); return geminiGuard(rest[0]!, rest[1]!);
     case "agy-identity": need(2); return agyIdentityHook(rest[0]!, rest[1]!);
     default:
-      process.stderr.write(`usage: install-hooks.ts claude|claude-permission|agents|codex-config|codex-legacy|cursor|gemini|agy-identity <paths…>\n`);
+      process.stderr.write(usage);
       return 2;
   }
 }

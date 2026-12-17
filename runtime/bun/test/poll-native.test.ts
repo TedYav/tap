@@ -288,3 +288,30 @@ test("native unanchored diagnosis binds remedies to observed session and generat
     expect(existsSync(join(elsewhere, ".tap"))).toBe(false);
   }
 });
+
+test("a writerless payload cannot hide a valid sibling from mail reports or the overdue advisory", () => {
+  const f = fixture();
+  const pipe = join(f.bus, "payloads/aaa.md");
+  expect(Bun.spawnSync(["mkfifo", pipe]).exitCode).toBe(0);
+  const id = "sender-20260905T080000Z-aaaaaaaaaaaa";
+  // The chosen header crosses the first read chunk. A body that looks like
+  // another envelope must not change routing or first-field precedence.
+  const path = f.seed(id, { extra: "x".repeat(5000) });
+  const raw = readFileSync(path, "utf8").replace("body\n", "---\nto: somebody-else\n---\n");
+  writeFileSync(path, raw);
+  const seats = { ...f.doc.seats, me: { ...f.doc.seats.me, delivery: "poll" } };
+  writeFileSync(f.registry, JSON.stringify({ ...f.doc, seats }));
+  for (const verb of ["poll", "outstanding"]) {
+    const result = Bun.spawnSync([join(repo, "bin/tap"), verb, verb === "poll" ? "me" : "sender", "--json"], {
+      cwd: f.cwd, env: { ...f.env, TAP_SELF: "me" }, stdout: "pipe", stderr: "pipe",
+      timeout: 4000, killSignal: "SIGKILL",
+    });
+    expect(result.exitCode, verb + ": " + result.stderr).toBe(0);
+    const data = JSON.parse(result.stdout.toString());
+    expect(data.pending ?? data.outstanding).toMatchObject([{ id }]);
+    expect(result.stderr.toString()).toContain("1 unsettled inbound");
+    if (verb === "poll") expect(result.stderr.toString()).toContain("skipping unreadable payload");
+  }
+  expect(existsSync(pipe)).toBe(true);
+  expect(readFileSync(path, "utf8")).toBe(raw);
+}, 15000);

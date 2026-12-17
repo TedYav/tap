@@ -113,7 +113,7 @@ export function normField(norm: string, field: string): string {
 
 /** `_watch_probe_worthy`: seats with POSITIVE stopped-or-stuck evidence. */
 export function probeWorthy(state: string): boolean {
-  return state === "idle-at-prompt" || state === "blocked-on-approval" || state === "rate-limited-error" || state === "wedged";
+  return state === "idle-at-prompt" || state === "blocked-on-approval" || state === "blocked-on-menu" || state === "rate-limited-error" || state === "wedged";
 }
 
 /**

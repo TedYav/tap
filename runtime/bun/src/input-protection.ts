@@ -3,7 +3,7 @@ import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, mk
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { atomicWrite } from "./fsatomic";
-import { normalizeInputMatch, physicalSocketPath, observePaneResult, tmux, type PaneObservation } from "./tmux";
+import { normalizeInputMatch, physicalSocketPath, observePaneResult, observeDraftPane, type PaneObservation } from "./tmux";
 import { anchoredSentinelInput, typedWireTail } from "./sentinel-tail";
 import { typedWires } from "./typed-wire";
 import { afterQueuePrefix } from "./stuck-sentinel";
@@ -13,6 +13,8 @@ import { acquirePathLock, acquirePaneLock } from "./panelock";
 
 export interface InputProtection {
   pane: string; epoch: string; harness?: string; graceUntil: number; snoozeUntil: number;
+  /** A waiter saw a recent edit. Never move the original grace or WAIT deadline. */
+  quietUntil?: number;
   consumed: boolean; bareSince: number | null; senders: string[];
   pending?: { home: string; id: string; sender: string }[];
   /** Highest WAIT cue flashed for the live snooze; milestones never repeat within one snooze. */
@@ -34,13 +36,33 @@ export function dueWaitCue(state: InputProtection, now: number): WaitCue | null 
   const due: WaitCue = remaining <= 10_000 ? "red" : remaining <= 30_000 ? "green" : "blue";
   return CUE_RANK[due] > CUE_RANK[state.cueEmitted ?? ""] ? due : null;
 }
-export const protectionUntil = (s: InputProtection) => Math.max(s.stopUntil ?? 0, s.snoozeUntil || s.graceUntil);
+export const protectionUntil = (s: InputProtection) => Math.max(s.stopUntil ?? 0, s.snoozeUntil || s.graceUntil, s.quietUntil ?? 0);
 export const protectionDetail = (s: InputProtection) => `${(s.stopUntil ?? 0) > Date.now() ? "held by operator STOP" : s.snoozeUntil > Date.now() ? "held by operator WAIT" : "draft grace"} until ${new Date(protectionUntil(s)).toISOString()}`;
 
 export function composerControlWord(band: PaneBand): "STOP" | "START" | null {
   if (band.state !== "busy" || band.queued || band.scrolled || band.mayBeTruncated) return null;
   const text = band.text.trim();
   return text === "STOP" || text === "START" ? text : null;
+}
+
+const QUIET_MS = 3000;
+type DraftIdentity = Pick<PaneObservation, "paneId" | "serverEpoch" | "currentCommand">;
+
+/** One waiter compares adjacent composer samples. Never persist text or its fingerprint.
+ * A missed lock, a slow drain or a restart must not turn an old change into fresh typing. */
+export function draftEditSampler() {
+  let last: { pane: string; epoch: string; harness: string; columns?: number; at: number; hash: string } | undefined;
+  return (obs: DraftIdentity, harness: string, band: PaneBand | null, now: number): boolean => {
+    const prior = last;
+    last = undefined;
+    if (band?.state !== "busy" || band.queued || band.scrolled || composerControlWord(band)) return false;
+    const text = normalizeInputMatch(band.text);
+    if (!text) return false;
+    last = { pane: obs.paneId, epoch: obs.serverEpoch, harness, columns: band.columns, at: now,
+      hash: createHash("sha256").update(text).digest("hex") };
+    return !!prior && prior.pane === last.pane && prior.epoch === last.epoch && prior.harness === harness
+      && prior.columns === last.columns && now >= prior.at && now - prior.at <= 1000 && prior.hash !== last.hash;
+  };
 }
 
 /**
@@ -50,12 +72,13 @@ export function composerControlWord(band: PaneBand): "STOP" | "START" | null {
  * `harness` names the seat's harness when the pane's foreground command does
  * not: TAP's own text sits behind that harness's queue prefix, if it has one.
  */
-export function advanceProtection(previous: InputProtection | null, obs: Pick<PaneObservation, "paneId" | "serverEpoch" | "currentCommand">,
+export function advanceProtection(previous: InputProtection | null, obs: DraftIdentity,
   band: PaneBand, now: number, urgent = false, sender = "", newBatch = false, typed: readonly { id: string; wire: string }[] = [],
-  harness: string = obs.currentCommand): InputProtection | null {
+  harness: string = obs.currentCommand, sample?: ReturnType<typeof draftEditSampler>): InputProtection | null {
   let state = previous?.pane === obs.paneId && previous.epoch === obs.serverEpoch ? { ...previous, senders: [...previous.senders] } : null;
   // STOP belongs to the pane, not to the currently visible draft or TUI view.
   if (state && (state.stopUntil ?? 0) > now) {
+    sample?.(obs, harness, null, now);
     if (sender && !state.senders.includes(sender)) state.senders.push(sender);
     if (composerControlWord(band) === "START") {
       state.stopUntil = now;
@@ -66,6 +89,7 @@ export function advanceProtection(previous: InputProtection | null, obs: Pick<Pa
     return { ...state, bareSince: null };
   }
   if (band.state === "ready") {
+    sample?.(obs, harness, null, now);
     if (!state || newBatch && !state.consumed) return null;
     if (state.bareSince !== null && now - state.bareSince >= 250) return null;
     return { ...state, bareSince: state.bareSince ?? now };
@@ -75,9 +99,10 @@ export function advanceProtection(previous: InputProtection | null, obs: Pick<Pa
   const own = band.state === "busy" ? afterQueuePrefix(band.text, harness) : "";
   const draft = band.state === "busy" && !("queued" in band && band.queued)
     && !(anchoredSentinelInput(own) || typedWireTail(own, typed));
+  const edited = sample?.(obs, harness, draft ? band : null, now);
   if (!draft && !state) return null;
   const deadline = now + (urgent ? 10_000 : 30_000);
-  if (state && newBatch) { state.graceUntil = deadline; if (state.snoozeUntil <= now) state.snoozeUntil = 0; }
+  if (state && newBatch) { state.graceUntil = deadline; delete state.quietUntil; if (state.snoozeUntil <= now) state.snoozeUntil = 0; }
   state ??= { pane: obs.paneId, epoch: obs.serverEpoch, graceUntil: deadline, snoozeUntil: 0,
     consumed: false, bareSince: null, senders: [] };
   state.bareSince = null;
@@ -85,14 +110,17 @@ export function advanceProtection(previous: InputProtection | null, obs: Pick<Pa
   if (sender && !state.senders.includes(sender)) state.senders.push(sender);
   if (!draft) return state;
   if (!state.stopUntil && composerControlWord(band) === "STOP") {
+    delete state.quietUntil;
     state.stopUntil = now + 600_000;
     state.snoozeUntil = 0;
     state.consumed = true;
   }
   if (!state.consumed && normalizeInputMatch(band.text).includes("WAIT")) {
+    delete state.quietUntil;
     state.consumed = true;
     state.snoozeUntil = now + 120_000;
   }
+  if (edited && !state.startRequested && now + QUIET_MS > protectionUntil(state)) state.quietUntil = now + QUIET_MS;
   return state;
 }
 
@@ -114,6 +142,7 @@ export function readInputProtection(pane: string, epoch: string, env = process.e
     const s = readRecord(pane, env);
     if (s.pane !== pane || s.epoch !== epoch) return null;
     if (!Number.isFinite(s.graceUntil) || !Number.isFinite(s.snoozeUntil)
+      || !(s.quietUntil === undefined || Number.isFinite(s.quietUntil) && s.quietUntil > 0)
       || typeof s.consumed !== "boolean" || !(s.bareSince === null || Number.isFinite(s.bareSince))
       || !(s.stopUntil === undefined || Number.isFinite(s.stopUntil) && s.stopUntil > 0)
       || !(s.startRequested === undefined || typeof s.startRequested === "boolean")
@@ -137,6 +166,7 @@ export function inputProtectionHeld(pane: string, epoch: string, env = process.e
 /** Must run under the pane submit lock, including waiter observations. */
 export function updateInputProtection(obs: PaneObservation, band: PaneBand, options: {
   urgent?: boolean; sender?: string; harness?: string; message?: { home: string; id: string; sender: string }; env?: NodeJS.ProcessEnv; now?: number;
+  sample?: ReturnType<typeof draftEditSampler>;
 } = {}): InputProtection | null {
   const env = options.env ?? process.env, now = options.now ?? Date.now();
   const old = readInputProtection(obs.paneId, obs.serverEpoch, env);
@@ -156,11 +186,11 @@ export function updateInputProtection(obs: PaneObservation, band: PaneBand, opti
   const typed = advanceBand.state === "busy"
     ? [...new Set(pending.map(m => m.home))].flatMap(home => typedWires(obs.paneId, { epoch: obs.serverEpoch, bus: home }, env)) : [];
   const state = advanceProtection(old, obs, advanceBand, now, options.urgent, options.sender, newBatch, typed,
-    options.harness ?? old?.harness ?? obs.currentCommand);
+    options.harness ?? old?.harness ?? obs.currentCommand, pending.length ? options.sample : undefined);
   if (state) {
     state.pending = pending;
     state.senders = [...new Set(pending.map(m => m.sender).filter(Boolean))];
-    if (!pending.length) state.graceUntil = 0;
+    if (!pending.length) { state.graceUntil = 0; delete state.quietUntil; }
   }
   if (!state || !pending.length && !state.consumed) {
     if (old) rmSync(path(obs.paneId, env), { force: true });
@@ -272,10 +302,9 @@ export function refreshInputProtection(pane: string, env = process.env): InputPr
   const lock = acquirePaneLock(pane, 0, env);
   if (!lock) return activeInputForPane(pane, env);
   try {
-    const observed = observePaneResult(pane, env);
+    const observed = observeDraftPane(pane, env);
     if (observed.status === "pane_gone" || observed.status === "pane_dead") { rmSync(path(pane, env), { force: true }); return null; }
-    if (observed.status !== "ok") return activeInputForPane(pane, env);
-    if (tmux(["display-message", "-p", "-t", pane, "#{pane_in_mode}"], env).stdout.trim() !== "0") return activeInputForPane(pane, env);
+    if (observed.status !== "ok" || observed.mode !== "0") return activeInputForPane(pane, env);
     const obs = observed.observation;
     if (obs.serverEpoch !== stored.epoch) { rmSync(path(pane, env), { force: true }); return null; }
     const state = updateInputProtection(obs, paneState(pane, stored.harness ?? obs.currentCommand, obs.currentCommand), { env });

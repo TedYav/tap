@@ -787,3 +787,50 @@ exec '${process.execPath}' '${caller}'
     if (holder.exitCode === null) { holder.kill("SIGKILL"); await holder.exited; }
   }
 }, 25_000);
+
+test("a watcher scan during dwell leaves the cue to its owner, then repairs an abandoned cue", async () => {
+  const home = scratch(), ctx = cosmeticContext(home);
+  const input = { home, pane: "flash:0.0", paneId, ownerId: "draft", style: "bg=green", env: ctx.env };
+  const cue = flashPane(input, { detached: true })!;
+  const repair = () => realDrainEffects(ctx).repairOrphans([`${paneId}.json`]);
+  try {
+    await repair();
+    expect([style("window-style"), style("window-active-style"), existsSync(cue.path)]).toEqual(["bg=green", "bg=green", true]);
+    const old = (Date.now() - STALE_CUE_TOKEN_MS - 1000) / 1000;
+    utimesSync(cue.path, old, old);
+    await repair();
+    expect([style("window-style"), style("window-active-style"), existsSync(cue.path)]).toEqual(["", "", false]);
+  } finally { endPaneCue(cue); }
+});
+
+test("a delayed clear and orphan repair on one bus cannot erase another bus's clobber warning", async () => {
+  const home = scratch(), other = scratch(), ctx = cosmeticContext(home);
+  const input = { home, pane: "flash:0.0", paneId, ownerId: "a", style: "bg=blue", env: ctx.env };
+  const peer = { ...input, home: other, env: { ...ctx.env, TAP_HOME: other }, ownerId: "b", style: "bg=red" };
+  for (const cleanup of ["end", "repair"]) {
+    const first = flashPane(input, { detached: true })!;
+    const warning = beginPaneCue(peer, true)!;
+    try {
+      if (cleanup === "end") endPaneCue(first);
+      else {
+        const old = (Date.now() - STALE_CUE_TOKEN_MS - 1000) / 1000;
+        utimesSync(first.path, old, old);
+        await realDrainEffects(ctx).repairOrphans();
+      }
+      expect([style("window-style"), style("window-active-style"), existsSync(warning.path)]).toEqual(["bg=red", "bg=red", true]);
+      expect(existsSync(first.path)).toBe(false);
+    } finally { endPaneCue(warning); endPaneCue(first); }
+    expect(style("window-style")).toBe("");
+  }
+});
+
+test("two buses sharing a pane admit only one ordinary cue during dwell", () => {
+  const home = scratch(), other = scratch(), env = paneEnv(home);
+  const input = { home, pane: "flash:0.0", paneId, ownerId: "same", style: "bg=green", env };
+  const first = flashPane(input, { detached: true })!;
+  const second = flashPane({ ...input, home: other, env: { ...env, TAP_HOME: other }, style: "bg=blue" }, { detached: true });
+  try {
+    expect(second === null).toBe(true);
+    expect(style("window-style")).toBe("bg=green");
+  } finally { if (second) endPaneCue(second); endPaneCue(first); }
+});

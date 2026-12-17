@@ -1,0 +1,12 @@
+──────────────────────────────────────────────────
+> /demo-
+──────────────────────────────────────────────────
+> /demo-open          Open a sample file
+  /demo-save          Save the current sample
+  /demo-info          Show details
+  /demo-copy          Copy the current sample
+  /demo-quit          Close the sample
+   ↓ 19 more
+
+  ↑/↓ Navigate · enter Select · tab Complete
+esc to cancel          auto · Gemini 4 Neon · high

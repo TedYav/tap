@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Bus } from "../src/bus";
-import { rememberDebugFrame, captureCourierFailure } from "../src/debug-capture";
+import { rememberDebugFrame, rememberDebugSentinel, captureCourierFailure } from "../src/debug-capture";
 import { decodeAttemptRows, joinAttemptRows } from "../src/courier-contract";
 import { submitNotice } from "../src/notice-submit";
 
@@ -23,8 +23,9 @@ test("an unverified submit keeps its last observed frame; on/off changes in the 
       const id = `probe-${on ? "on" : existsSync(join(bus.home, "marker")) ? "off-again" : "off"}`;
       let runs = 0;
       const result = captureCourierFailure({ id, pane: "%7", harness: "claude",
-        sentinel: "[[TAP v0.23 ask team/message]]", busHome: bus.home }, () => {
+        sentinel: '[[TAP v0.23 ask team/message preview="long hint"]]', busHome: bus.home }, () => {
         runs++;
+        rememberDebugSentinel("[[TAP v0.23 ask team/message]]");
         rememberDebugFrame(frame);
         return { status: "unverified", detail: "sentinel did not leave the input band" };
       });
@@ -32,7 +33,11 @@ test("an unverified submit keeps its last observed frame; on/off changes in the 
       expect(runs).toBe(1);
       const artifact = join(bus.home, "receipts", `${id}.submit-unverified.frame`);
       expect(existsSync(artifact)).toBe(on);
-      if (on) expect(readFileSync(artifact, "utf8")).toBe(frame);
+      if (on) {
+        expect(readFileSync(artifact, "utf8")).toBe(frame);
+        expect(JSON.parse(readFileSync(join(bus.home, "receipts", `${id}.submit-unverified.json`), "utf8")).expected)
+          .toBe("[[TAP v0.23 ask team/message]]");
+      }
       writeFileSync(join(bus.home, "marker"), "");
     }
   } finally {

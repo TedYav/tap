@@ -108,10 +108,11 @@ export function pyRealpath(path: string): string {
   return resolved;
 }
 
-function regular(path: string): boolean {
+// Some harness writers update a symlink's target. Reconciliation can report
+// the integration, but recording it would grant ownership through a link.
+function regular(path: string, followLinks = false): boolean {
   try {
-    const stat = lstatSync(path);
-    return stat.isFile() && !stat.isSymbolicLink();
+    return (followLinks ? statSync(path) : lstatSync(path)).isFile();
   } catch (error) {
     if (errnoAwareAbsent(error)) return false;
     throw error;
@@ -296,13 +297,8 @@ function pyMembership(container: unknown, key: string): boolean {
   throw new TypeError(`argument of type '${typeof container}' is not iterable`);
 }
 
-/**
- * The uninstall reconciliation scan, ported from install_manifest.py's
- * `scan()`. `argvIncludesScan` reproduces the Python module's
- * `"--scan" in sys.argv` arm for the AGENTS.md block (the CLI passes true; the
- * in-process caller from machine.ts passes false, exactly as the spawned
- * Python never saw a --scan flag in the TAP_RECORD_AGENTS_DONE arm).
- */
+/** Uninstall and --scan inspect shared files for leftovers. Installation
+ * records only regular files and waits for the AGENTS.md writer to finish. */
 export function scanEntries(repo: string, targets: Record<string, string>, argvIncludesScan: boolean): ManifestEntry[] {
   const entries: ManifestEntry[] = [];
   try {
@@ -313,7 +309,7 @@ export function scanEntries(repo: string, targets: Record<string, string>, argvI
     try { body(); } catch (error) { surfaceWarning(path, error); }
   };
   const block = (path: string, begin: string, end: string, expected?: string) => surface(path, () => {
-    if (!regular(path)) return;
+    if (!regular(path, argvIncludesScan)) return;
     const text = pyReadUtf8(path);
     // A CRLF file holds the fence with \r\n line endings while `expected` is
     // LF: detection and comparison run on normalized text, but the recorded
@@ -329,7 +325,7 @@ export function scanEntries(repo: string, targets: Record<string, string>, argvI
     }
   });
   const hooks = (path: string, events: Record<string, string[]>, nested: boolean) => surface(path, () => {
-    if (!regular(path)) return;
+    if (!regular(path, argvIncludesScan)) return;
     const data: unknown = JSON.parse(pyReadUtf8(path));
     if (typeof data !== "object" || data === null || Array.isArray(data)) return;
     const hooksMap = (data as Record<string, unknown>)["hooks"];
@@ -407,7 +403,7 @@ export function scanEntries(repo: string, targets: Record<string, string>, argvI
     hookBlock(expected.codexConfig.sessionStart, expected.codexConfig.guard).replace(/\n$/, ""));
   const agy = join(target(targets, "GEMINI_HOME"), "config/hooks.json");
   surface(agy, () => {
-    if (!regular(agy)) return;
+    if (!regular(agy, argvIncludesScan)) return;
     const data = JSON.parse(pyReadUtf8(agy));
     for (const hook of [expected.geminiHooks, expected.geminiIdentity]) {
       if (deepEqual((data as Record<string, unknown>)[hook.key], hook.value)) {
@@ -524,20 +520,23 @@ export function recordManifest(argv: string[]): number {
   if (argv.includes("--init")) {
     const activePaths = new Set((manifest["entries"] as ManifestEntry[]).map(entry => entry.path));
     for (const path of Object.keys(baselines)) if (!activePaths.has(path)) delete baselines[path];
-    for (const [path, toml] of [
-      [join(target(targets, "CLAUDE_HOME"), "settings.json"), false],
-      [join(target(targets, "CODEX_HOME"), "config.toml"), true],
-    ] as Array<[string, boolean]>) {
+    const expected = MANIFEST_HOOK_EXPECTATIONS(join(repo, "hooks"));
+    const surfaces: [string, string[] | undefined][] = [
+      [join(target(targets, "CLAUDE_HOME"), "settings.json"), Object.keys(expected.claudeSettings)],
+      [join(target(targets, "CODEX_HOME"), "config.toml"), undefined],
+    ];
+    if (targets.CURSOR_HOME !== undefined) surfaces.push([join(targets.CURSOR_HOME, "hooks.json"), Object.keys(expected.cursorHooks)]);
+    for (const [path, events] of surfaces) {
       // A baseline describes the file before TAP's edit, so it holds only
       // while that edit is present. A config.toml without TAP's fence (an
       // uninstall that kept the entry, or a hand-removed block) is measured
       // again: a [features] hooks = true found now is the user's.
-      if (path in baselines && !(toml && codexFenceAbsent(path))) continue;
+      if (path in baselines && (events || !codexFenceAbsent(path))) continue;
       let isSymlink = false;
       try { isSymlink = lstatSync(path).isSymbolicLink(); } catch (error) { if (!errnoAwareAbsent(error)) throw error; }
       if (isSymlink) continue;
       try {
-        if (toml) {
+        if (!events) {
           if (!existsSync(path)) {
             baselines[path] = { hooks: true, features: true, features_hooks: true, created_file: true };
             continue;
@@ -548,7 +547,7 @@ export function recordManifest(argv: string[]): number {
           continue;
         }
         if (!existsSync(path)) {
-          baselines[path] = { hooks: true, events: ["SessionStart", "PreToolUse"], created_file: true };
+          baselines[path] = { hooks: true, events, created_file: true };
           continue;
         }
         const data: unknown = JSON.parse(pyReadUtf8(path));
@@ -557,13 +556,13 @@ export function recordManifest(argv: string[]): number {
         // hooks container already carries is theirs, not one TAP created.
         baselines[path] = {
           hooks: !("hooks" in data),
-          events: (["SessionStart", "PreToolUse"] as const).filter(e => !pyMembership((data as Record<string, unknown>)["hooks"] ?? {}, e)),
+          events: events.filter(e => !pyMembership((data as Record<string, unknown>)["hooks"] ?? {}, e)),
         };
       } catch { /* The Python arm swallows OSError/ValueError/TypeError here too. */ }
     }
     // Files TAP writes whole when absent: uninstall deletes them once only
     // TAP's empty skeleton remains, instead of leaving a husk.
-    for (const [key, file] of [["CODEX_HOME", "AGENTS.md"], ["CURSOR_HOME", "hooks.json"], ["GEMINI_HOME", "config/hooks.json"]] as const) {
+    for (const [key, file] of [["CODEX_HOME", "AGENTS.md"], ["GEMINI_HOME", "config/hooks.json"]] as const) {
       if (targets[key] === undefined) continue;
       const path = join(targets[key], file);
       if (path in baselines) continue;

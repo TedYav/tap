@@ -1,3 +1,4 @@
+import { tmuxLaunchConfig } from "./support/tmux-launch";
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
@@ -43,7 +44,7 @@ function fixture(harness: "codex" | "claude" | "cursor") {
   writeFileSync(join(index, "global-registry.json"), JSON.stringify({ schema: "0.20", migrated: {}, teams: {
     team: { root, registry_location: registry, state: "registered" },
   } }));
-  writeFileSync(join(root, ".config/tap/config.toml"), `version = 3\n[harness.${harness}.env]\nACCOUNT_MARKER = "machine-value"\n`);
+  writeFileSync(join(root, ".config/tap/config.toml"), `version = 3\n[harness.${harness}.env]\nACCOUNT_MARKER = "machine-value"\n` + tmuxLaunchConfig(socket, "-L"));
   writeFileSync(join(root, ".bash_profile"), `export PATH=${quote(env.PATH!)}\n`);
   const tmuxLog = join(root, "tmux.argv");
   // The only permitted attach is the exact non-TTY default-directory set,
@@ -165,6 +166,7 @@ for (const pin of ["name", "path"] as const) test(`up must preserve a foreign se
   // Match nudge-recovery-policy's leading socket-pair peel, keeping forwarded argv intact.
   const race = `tmux_verb() {
   while [ "$1" = -L ] || [ "$1" = -S ]; do shift 2; done
+  if [ "$1" = -N ]; then shift; fi
   printf '%s' "$1"
 }
 if [ "$(tmux_verb "$@")" = new-session ] && [ ! -e ${quote(marker)} ]; then

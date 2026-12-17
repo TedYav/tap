@@ -32,7 +32,7 @@ export interface RecoveryEvent {
   outcome: EffectOutcome; summary: string; at: string; incident: boolean;
 }
 export interface EffectIO {
-  capture(target: RecoveryTarget, wholeHistory?: boolean): string;
+  capture(target: RecoveryTarget, wholeHistory?: boolean, joined?: boolean): string;
   snapshot(target: RecoveryTarget): PaneSnapshot;
   authorize(target: RecoveryTarget, record?: (e: IdentityGuardEvidence) => void): string | null;
   repaint?(target: RecoveryTarget): RepaintResult;
@@ -44,8 +44,8 @@ function field(target: RecoveryTarget, format: string): string {
   return r.code === 0 ? r.stdout.trim() : "";
 }
 export const REAL_RECOVERY_IO: EffectIO = {
-  capture(target, wholeHistory = true) {
-    const r = tmuxReadOnly(["capture-pane", "-p", "-e", "-J", ...(wholeHistory ? ["-S", "-"] : []), "-t", target.paneId]);
+  capture(target, wholeHistory = true, joined = true) {
+    const r = tmuxReadOnly(["capture-pane", "-p", "-e", ...(joined ? ["-J"] : []), ...(wholeHistory ? ["-S", "-"] : []), "-t", target.paneId]);
     if (r.code !== 0 || r.rateLimited) throw new Error("full before/after frame unavailable");
     return r.stdout;
   },
@@ -178,7 +178,9 @@ const UNCLASSIFIED_KEYS = new Set(["Escape", "0", "C-u", "BSpace"]);
 export function keysAnswerPrompt(harness: string, frame: string, keys: string[], nudge: boolean): string | null {
   if (keys.length === 2 && keys[0] === "-X" && keys[1] === "cancel") return null;
   // Escaped frames go in whole: Codex proves an empty composer by its dim placeholder.
-  const state = detectAgentState(harness, frame).agentState;
+  const { agentState: state, reason } = detectAgentState(harness, frame);
+  // The refusal can appear between ladder selection and the recorded key.
+  if (nudge && reason === "context_limit") return "Claude context is full; no keys sent";
   // Typed text can answer or filter any prompt, so it needs a pane positively read as a composer.
   if (keys[0] === "-l" && (state === "blocked" || state === "unknown")) {
     return `the pane state is ${state}, so typed text could answer a prompt TAP cannot see; no keys sent`;
@@ -198,6 +200,9 @@ export function recoveryEffect(
 ): { code: number; event: RecoveryEvent } {
   if (!reason.trim() || !action.trim()) throw new Error("every recovery effect needs an action and policy decision reason");
   const initial = readRun(id, env);
+  // OpenCode's repaint and composer reader use physical rows. Joining them
+  // can flatten the box, making the confirmation of an unchanged wire fail.
+  const joined = !(isOpenCodeCommand(initial.target.harness) && action.startsWith("nudge ") && args.slice(3).includes("Enter"));
   const event: RecoveryEvent = { v: 1, recoveryId: id, seat: `${initial.target.team}/${initial.target.handle}`,
     mode: initial.mode, action, reason, before: null, after: null, state: null,
     effect: "none", identityChecks: [], outcome: "refused", summary: "recovery effect refused", at: new Date().toISOString(), incident: false };
@@ -247,7 +252,7 @@ export function recoveryEffect(
     const dir = runDirectory(id, env);
     event.before = join(dir, `${stem}.before.ansi`);
     event.after = join(dir, `${stem}.after.ansi`);
-    const beforeFrame = io.capture(run.target, !operator);
+    const beforeFrame = io.capture(run.target, !operator, joined);
     writeFileSync(event.before, beforeFrame, { mode: 0o600, flag: "wx" });
     if (exited(run, event.state)) {
       event.outcome = "harness-exited"; event.incident = true;
@@ -283,7 +288,7 @@ export function recoveryEffect(
         writeFileSync(join(dir, `${stem}.repaint-after.ansi`), beforeFrame, { mode: 0o600, flag: "wx" });
       }
       io.settle();
-      const confirmation = io.capture(run.target);
+      const confirmation = io.capture(run.target, true, joined);
       writeFileSync(join(dir, `${stem}.repaint-confirm.ansi`), confirmation, { mode: 0o600, flag: "wx" });
       if (!postRepaintSentinelMatches(run, firstPostRepaint) || !postRepaintSentinelMatches(run, confirmation)) {
         throw new Error("expected staged sentinel id was not stable across two post-repaint samples; no keys sent");
@@ -314,7 +319,7 @@ export function recoveryEffect(
     const result = io.effect(args);
     code = result.code;
     io.settle();
-    writeFileSync(event.after, io.capture(run.target, !operator), { mode: 0o600, flag: "wx" });
+    writeFileSync(event.after, io.capture(run.target, !operator, joined), { mode: 0o600, flag: "wx" });
     event.state = io.snapshot(run.target);
     event.incident = exited(run, event.state);
     event.outcome = event.incident ? "harness-exited" : "unverified";
@@ -336,7 +341,7 @@ export function recoveryEffect(
     if (attempted && event.after && !existsSync(event.after)) {
       try {
         io.settle();
-        writeFileSync(event.after, io.capture(initial.target, initial.purpose !== "operator"), { mode: 0o600, flag: "wx" });
+        writeFileSync(event.after, io.capture(initial.target, initial.purpose !== "operator", joined), { mode: 0o600, flag: "wx" });
         event.state = io.snapshot(initial.target);
         event.incident = exited(initial, event.state);
         if (event.incident) event.outcome = "harness-exited";

@@ -1,6 +1,6 @@
 ---
 name: help
-description: "Get started with TAP, or diagnose something that seems off."
+description: "Get two agents talking or figure out why a message did not arrive."
 argument-hint: '[get started | what looks weird]'
 allowed-tools: 'Bash, Read'
 disable-model-invocation: true

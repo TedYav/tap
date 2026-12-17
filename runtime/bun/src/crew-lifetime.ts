@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 // Ownership lives in registry links; no new parent-death helper is started.
 import { observeProcessHarness, agentFamilies, readProcessTable, parsePsTable } from "./observe";
 import { procStartEpoch } from "./reset";
-import { bootId, bootIdsMatch, observePaneResult, physicalSocketPath, tmuxSessionNamespace, tmux, tmuxReadOnly } from "./tmux";
+import { bootId, bootIdsMatch, NO_SERVER_ON, observePaneResult, physicalSocketPath, ServerUnresponsive, tmuxSessionNamespace, tmux, tmuxReadOnly } from "./tmux";
 import { TapError, type ResolvedContext } from "./context";
 import { pyReadUtf8 } from "./spool-publication";
 import { isMap, loads } from "./watch-detect";
@@ -225,8 +225,14 @@ export function assertCrewOwnerLink(ctx: FamilyContext, crew: string): { owner: 
 
 /** Capture this row's live process only. A stale epoch is stopped, not a recycled pane. */
 export function captureCrewProcess(team: string, crew: string, row: Row): CrewProcess | null {
-  if (!isCrew(row) || !str(row.instance) || !/^%\d+$/.test(str(row.pane_id))) {
-    if (isCrew(row) && !str(row.pane_id)) return null;
+  if (!isCrew(row)) refuse(`crew '${crew}' lacks a registered instance or pane`);
+  return captureRegisteredProcess(team, crew, row);
+}
+
+/** Machine down uses the same process-generation checks and pane-only stop for durable seats. */
+export function captureRegisteredProcess(team: string, crew: string, row: Row): CrewProcess | null {
+  if (!str(row.pane_id)) return null;
+  if (!str(row.instance) || !/^%\d+$/.test(str(row.pane_id))) {
     refuse(`crew '${crew}' lacks a registered instance or pane`);
   }
   if (str(row.boot_id) && bootIdsMatch(str(row.boot_id), bootId()) === "mismatch") return null;
@@ -324,11 +330,26 @@ export function stopCrewProcess(proof: CrewProcess): CrewStop {
   const effect = tmux(["if-shell", "-F", "-t", proof.crewPane, condition,
     `kill-pane -t '${proof.crewPane}'`, "display-message -p 'crew process changed'"]);
   if (effect.code !== 0) return { outcome: "failed", detail: effect.stderr.trim() || "tmux kill-pane failed" };
-  const after = tmuxReadOnly(["list-panes", "-a", "-F", "#{pane_id}"]);
-  if (after.code !== 0 && !/^no server running on /.test(after.stderr.trim())
-    && !(after.code === 1 && ["no current target", "no sessions"].includes(after.stderr.trim()))) return { outcome: "unknown", detail: "crew stop could not be observed" };
-  if (after.code === 0 && after.stdout.split("\n").includes(proof.crewPane)) return { outcome: "changed", detail: "crew pane remained after guarded stop" };
+  const unobservable: CrewStop = { outcome: "unknown", detail: "crew stop could not be observed" };
+  let after: ReturnType<typeof tmuxReadOnly>;
+  try {
+    after = tmuxReadOnly(["list-panes", "-a", "-F", "#{pane_id}\t#{pane_dead}"]);
+  } catch (error) {
+    if (error instanceof ServerUnresponsive) return unobservable;
+    throw error;
+  }
+  if (after.code !== 0 && !(after.code === 1
+    && (NO_SERVER_ON.test(after.stderr.trim()) || ["no current target", "no sessions"].includes(after.stderr.trim())))) return unobservable;
+  const panes = after.code === 0 && after.stdout !== "" ? after.stdout.replace(/\n$/, "").split("\n") : [];
+  if (panes.some(pane => !/^%\d+\t[01]$/.test(pane))) return unobservable;
   let state = processGeneration(proof.child);
+  if (panes.includes(`${proof.crewPane}\t0`)) {
+    return state === "unknown"
+      ? { outcome: "unknown", detail: "crew process generation is unobservable" }
+      : { outcome: "changed", detail: "crew pane remained after guarded stop" };
+  }
+  // A PID can disappear between the liveness and start-time reads. An absent
+  // or dead pane confirms the stop even if that process probe is unreadable.
   for (const signal of ["SIGTERM", "SIGKILL"] as const) {
     if (state !== "same") break;
     try { process.kill(Number(proof.child.pid), signal); }
@@ -336,7 +357,6 @@ export function stopCrewProcess(proof: CrewProcess): CrewStop {
     if (signal === "SIGTERM") Bun.sleepSync(150);
     state = processGeneration(proof.child);
   }
-  if (state === "unknown") return { outcome: "unknown", detail: "crew process generation is unobservable" };
   return { outcome: "stopped", detail: `stopped crew pane ${proof.crewPane}` };
 }
 

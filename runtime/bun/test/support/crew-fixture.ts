@@ -18,7 +18,10 @@ export function crewFixture() {
     TAP_LAUNCH_SHELL: join(bin, "sh"), TAP_TMUX_SOCKET_PATH: socket, TAP_TMUX_SOCKET: undefined,
     TMUX: undefined, TMUX_PANE: undefined, PATH: `${bin}:${process.env.PATH}`, TAP_SKIP_VERSION_BRIEFING: "1",
     TAP_JSON: undefined, TAP_VERBOSE: undefined, ADOPT_FIXTURE: root };
-  const tmux = (...args: string[]) => spawnSync("tmux", ["-S", socket, ...args], { env, cwd, encoding: "utf8", timeout: 10000 });
+  // Only the simulated caller owns this tty. A restarted server would
+  // otherwise pass the caller's mock to every new pane.
+  const tmux = (...args: string[]) => spawnSync("tmux", ["-S", socket, ...args],
+    { env: { ...env, ADOPT_TTY: undefined }, cwd, encoding: "utf8", timeout: 10000 });
   const read = (...args: string[]) => { const r = tmux(...args); expect(r.status, r.stderr).toBe(0); return r.stdout.trim(); };
   symlinkSync("/bin/sleep", join(bin, "codex-parent"));
   symlinkSync(process.execPath, join(bin, "bun"));

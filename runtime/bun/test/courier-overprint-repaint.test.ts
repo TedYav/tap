@@ -5,7 +5,8 @@
 // THE EFFECT by the pane's stuck-paint record — {cause, count, firstSeen,
 // lastAt}, never the frame bytes — on a cooldown, at most N attempts, then the
 // episode is exhausted and the alarm layer takes over.
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import * as tmux from "../src/tmux";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +16,7 @@ import { OVERPRINT_RETRY_MAX, overprintRepaintGate, overprintRetryDue, readOverp
   writeOverprintRecord, type OverprintRecord } from "../src/overprint-marker";
 import type { RepaintGate } from "../src/pane/repaint";
 import type { PaneBand } from "../src/pane-state";
+import { OPENCODE_SEARCH_REASON } from "../src/opencode-composer";
 
 const wire = "[[TAP v0.23 note overprint-control]]";
 const SENTINEL_ID = "oc-test-20260924T000000Z-ovprint01";
@@ -215,12 +217,39 @@ test("shell-mode and pane_dead causes never repaint; a non-opencode seat never r
   expect(recordCount()).toBe(0);
 });
 
+test("an OpenCode command search is a hold, never a missing composer to repaint or type into", () => {
+  for (const authority of [autoAuthority(), authorityFor(),
+    authorityFor({ deliveryFacts: { noSpool: false, urgent: true, recipientBound: true } })]) {
+    const h = fxWithBands([{ state: "unobservable", reason: OPENCODE_SEARCH_REASON }]);
+    expect(submitVerifyLocked("%9", SENTINEL_ID, wire, opencodeBound, h.fx, authority))
+      .toMatchObject({ status: "band_busy", detail: OPENCODE_SEARCH_REASON });
+    expect(h.effects).toEqual([]);
+    expect(recordCount()).toBe(0);
+  }
+});
+
 test("a clean re-read retires a stale episode record", () => {
   seed({ cause: "overprint", count: 1, firstSeen: nowSec() - 300, lastAt: nowSec() - 61 });
   const h = fxWithBands([overprintBand, { state: "ready" }, { state: "ready" }]);
   const { result } = captureStderr(() => submitVerifyLocked("%9", SENTINEL_ID, wire, opencodeBound, h.fx, authorityFor({ noPromptOk: false })));
   expect(result).toMatchObject({ status: "injected" });
   expect(recordCount()).toBe(0);
+});
+
+test("an urgent send holds if Commands opens after the interrupt but before paste", () => {
+  const ready = { state: "ready" } as const;
+  const h = fxWithBands([ready, ready, { state: "unobservable", reason: OPENCODE_SEARCH_REASON }]);
+  const capture = spyOn(tmux, "capturePane").mockReturnValue({
+    code: 0, stdout: "  ┃\n  ┃  Build · model\n  ╹▀▀▀▀▀▀\n  esc interrupt\n", stderr: "",
+  });
+  try {
+    const result = submitVerifyLocked("%9", SENTINEL_ID, wire, opencodeBound, h.fx, authorityFor({
+      forceNoPrompt: false, noPromptOk: false,
+      deliveryFacts: { noSpool: false, urgent: true, recipientBound: true },
+    }));
+    expect(h.effects).toEqual(["keys"]);
+    expect(result).toMatchObject({ status: "unverified", detail: OPENCODE_SEARCH_REASON });
+  } finally { capture.mockRestore(); }
 });
 
 test("a failed repaint announces the failure and still spends the budget", () => {

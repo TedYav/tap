@@ -1,6 +1,6 @@
 ---
 name: discuss
-description: "When co-reviewing finished plans, reviews, or decisions, bound adversarial convergence in a driver-owned issue ledger."
+description: "Ask teammates to challenge a plan or decision and settle on a recommendation."
 argument-hint: '[plan|review|decide] [--thread ID] [--round-cap N] [CONTEXT...]'
 allowed-tools: Bash, Read, Grep, Glob, Edit, Write, Skill
 ---

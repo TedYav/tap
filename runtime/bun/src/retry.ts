@@ -1,5 +1,5 @@
-// Same-id retry (delivery decision-v1, L1-L11): a sender's explicit re-ring of an
-// existing canonical. One request mints one UUID; that UUID names the spool row,
+// A same-id retry can follow an explicit resend or a draft clear that blocked
+// the first paste. Each request mints one UUID that names the spool row,
 // the retry attempt license, the submit-phase attempt and the outcome record, so
 // a crash at any point leaves attributable pending or unknown work, never a
 // recomputed identity. The original `<id>.attempted` is never cleared or reused.
@@ -19,7 +19,7 @@ export type RetryEvent = "request" | "suppressed" | "admitted" | "outcome";
 export type RetryOutcome = "suppressed" | "parked" | "refused" | "submission-confirmed" | "harness-queued" | "unverified" | "unknown";
 export interface RetryRecord {
   v: 1; id: string; retry: string; ordinal: number; event: RetryEvent; at: string;
-  actor?: string; trigger?: "explicit";
+  actor?: string; trigger?: "explicit" | "draft-clear";
   /** Observation state seen when the record was written: the known-redundant evidence. */
   prior?: { state: RecipientState; via?: string; at?: string; attempts: number };
   outcome?: RetryOutcome; detail?: string;
@@ -89,13 +89,14 @@ export function retryRecords(home: string, id: string): RetryRecord[] {
   return retryHistory(home, id).rows;
 }
 
-/** A requested retry with no terminal record yet: the one a new request coalesces into. */
+/** Resume the sender's interrupted request. A live courier retry already
+ * coalesces via its spool row. An orphaned one cannot speak for the sender. */
 export function pendingRetry(home: string, id: string): { retry: string; ordinal: number } | null {
   const rows = retryRecords(home, id), closed = new Set<string>();
   for (const row of rows) if (row.event === "suppressed" || row.event === "outcome") closed.add(row.retry);
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i]!;
-    if (row.event === "request" && !closed.has(row.retry)) return { retry: row.retry, ordinal: row.ordinal };
+    if (row.event === "request" && row.trigger !== "draft-clear" && !closed.has(row.retry)) return { retry: row.retry, ordinal: row.ordinal };
   }
   return null;
 }
@@ -143,6 +144,12 @@ export function beginRetryAttempt(home: string, id: string, uuid: string, before
       try { unlinkSync(temporary); } catch { /* already absent */ }
     }
   } finally { lock.release(); }
+}
+
+/** Only a blocked first paste gives a pending-input row a retry UUID.
+ * A sender's explicit resend parks as "retry". */
+export function isDraftRetry(meta: Record<string, unknown> | null): boolean {
+  return meta?.reason === "pending-input" && typeof meta.retry === "string" && RETRY_UUID.test(meta.retry);
 }
 
 /** The retry identity a spool row carries in its meta, or null for an ordinary row. */

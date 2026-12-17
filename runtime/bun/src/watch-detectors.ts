@@ -252,6 +252,7 @@ export function codexLivelock(armedAt: string, now: bigint, threshold: string, a
     if (!isDigits(outboundAt)) continue;
     const progressKey = `${key}:progress`;
     if (BigInt(outboundAt) > now - BigInt(age) && alertAbsent(alerts, progressKey, true)) {
+      if (!s.leaseCurrent(armedAt)) return 0;
       // Ordinary NOTE: courier digest only, with no human-notify fallback.
       if (s.sendNotice(armedBy, `codex-progress: '${handle}' has sent progress while inbound '${ident}' remains open`, `latest_outbound=${outbound}`, "progress", false) === 0) {
         // the mark's `json.loads(argv)` had no try/except and its `s[key] = ...` raised on a
@@ -271,13 +272,14 @@ export function codexLivelock(armedAt: string, now: bigint, threshold: string, a
     if (!ctrl.fire) continue;
     const reason = `codex-livelock: '${handle}' has been Working for ${timer}s while inbound '${ident}' is unsettled for ${age}s, with no observed pane or outbound progress for ${ctrl.frozen}s`;
     const evidence = `timer_seconds=${timer}; pending_id=${ident}; pending_age_seconds=${age}; threshold_seconds=${threshold}; no_progress_seconds=${ctrl.frozen}`;
+    if (!s.leaseCurrent(armedAt)) return 0;
     if (s.noticeOrNotify(armedBy, reason, evidence) !== 0) throw new TickAbort();
     alerts = alertMark(alerts, key, now);
   }
   if (!s.leaseCurrent(armedAt)) return 0;
   // Common path: nothing fired -> map unchanged -> skip the arm-record rewrite fork.
-  if (alerts !== alertsIn) s.leaseSet("livelock_alerts", alerts);
-  if (samples !== samplesIn) s.leaseSet("livelock_samples", samples);
+  if (alerts !== alertsIn) s.leaseSet("livelock_alerts", alerts, armedAt);
+  if (samples !== samplesIn) s.leaseSet("livelock_samples", samples, armedAt);
   return 0;
 }
 
@@ -312,10 +314,11 @@ export function contextFreeze(armedAt: string, now: bigint, armedBy: string, sam
     if (!ctrl.fire) continue;
     const reason = `context-freeze: codex seat '${handle}' Working timer advanced to ${timer}s while context+scrollback stayed frozen for ${ctrl.frozen}s (>= ${window}s; empty-inbox wait-stall)`;
     const evidence = `timer_seconds=${timer}; frozen_seconds=${ctrl.frozen}; window_seconds=${window}; body_sha=${body}`;
+    if (!s.leaseCurrent(armedAt)) return 0;
     if (s.noticeOrNotify(armedBy, reason, evidence) !== 0) throw new TickAbort();
   }
   if (!s.leaseCurrent(armedAt)) return 0;
-  if (samples !== samplesIn) s.leaseSet("context_freeze", samples);
+  if (samples !== samplesIn) s.leaseSet("context_freeze", samples, armedAt);
   return 0;
 }
 
@@ -365,6 +368,7 @@ export function opencodeWedge(armedAt: string, now: bigint, armedBy: string, sam
         if (ctrl.fire) {
           const reason = `opencode-wedge: seat '${handle}' turn active (db: in-turn) but transcript frozen for ${ctrl.frozen}s (>= ${thresh}s) — suspected provider silent-timeout; MANUAL recovery (interrupt+resubmit) by goalie/operator`;
           const evidence = `frozen_seconds=${ctrl.frozen}; threshold_seconds=${thresh}; body_sha=${body}; turn_source=db; session_id=${sesId}; recovery=manual`;
+          if (!s.leaseCurrent(armedAt)) return 0;
           if (s.noticeOrNotify(armedBy, reason, evidence) !== 0) throw new TickAbort();
         }
         continue;
@@ -381,10 +385,11 @@ export function opencodeWedge(armedAt: string, now: bigint, armedBy: string, sam
     if (!ctrl.fire) continue;
     const reason = `opencode-wedge: seat '${handle}' turn active but transcript frozen for ${ctrl.frozen}s (>= ${thresh}s) — suspected provider silent-timeout; MANUAL recovery (interrupt+resubmit) by goalie/operator`;
     const evidence = `frozen_seconds=${ctrl.frozen}; threshold_seconds=${thresh}; body_sha=${body}; turn_source=tui-fallback; recovery=manual`;
+    if (!s.leaseCurrent(armedAt)) return 0;
     if (s.noticeOrNotify(armedBy, reason, evidence) !== 0) throw new TickAbort();
   }
   if (!s.leaseCurrent(armedAt)) return 0;
-  if (samples !== samplesIn) s.leaseSet("opencode_wedge", samples);
+  if (samples !== samplesIn) s.leaseSet("opencode_wedge", samples, armedAt);
   return 0;
 }
 

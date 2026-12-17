@@ -21,6 +21,19 @@ test("flat hosts expose only prefixed skills and retain the mandatory tap entry"
  const path=join(f.directory,"tap"),inode=lstatSync(path).ino;f.run(false);expect(lstatSync(path).ino).toBe(inode);
  expect(readlinkSync(path)).toBe(join(f.repo,"skills/tap"));
 });
+test("Antigravity hides agent helpers and unsupported controls without disabling discovery",()=>{
+ const f=fixture();
+ expect(f.run(true)).toEqual({ok:true});
+ const read=(name:string)=>readFileSync(join(f.directory,flatSkillName(name),"SKILL.md"),"utf8");
+ const hidden=PUBLIC_SKILLS.filter(name=>/^disable-slash-command: true$/m.test(read(name)));
+ expect(hidden.sort()).toEqual(["assign","harness-operator","outstanding","reply","self","send","team"]);
+ for (const name of hidden) {
+  expect(read(name)).not.toContain("disable-model-invocation: true");
+  expect(read(name)).toContain(`tap help skill ${name}`);
+ }
+ expect(read("help")).toContain("disable-model-invocation: true");
+ expect(read("walkthrough")).toContain("disable-model-invocation: true");
+});
 test("full flat kit delegates with canonical descriptions and visibility metadata",()=>{
  const f=fixture();f.run(true);
  expect(readdirSync(f.directory).sort()).toEqual(PUBLIC_SKILLS.map(flatSkillName).sort());
@@ -32,6 +45,15 @@ test("full flat kit delegates with canonical descriptions and visibility metadat
  }
  expect(readFileSync(join(f.directory,"tap-send/SKILL.md"),"utf8")).toContain("user-invocable: false");
  f.run(true);expect(new Set(f.entries().map((e:any)=>`${e.kind}:${e.path}`)).size).toBe(f.entries().length);
+});
+test("the setup rename retires only owned wizard links and preserves user commands",()=>{
+ const f=fixture();
+ f.seed(["config-wizard","tap-config-wizard"]);
+ symlinkSync("/user/shortcut",join(f.directory,"tap-config"));
+ expect(f.run(false)).toEqual({ok:true});
+ expect(readFileSync(join(f.directory,"tap-setup/SKILL.md"),"utf8")).toContain("tap help skill setup");
+ expect(readlinkSync(join(f.directory,"tap-config"))).toBe("/user/shortcut");
+ expect(readdirSync(f.directory).filter(n=>n.includes("wizard"))).toEqual([]);
 });
 test("upgrade retires owned aliases and preserves the corresponding optional skill",()=>{
  const f=fixture();f.seed(["lead","using-tap","tap-ask","tap-config"]);

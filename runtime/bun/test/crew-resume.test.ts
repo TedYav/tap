@@ -1,5 +1,6 @@
+import { tmuxLaunchConfig } from "./support/tmux-launch";
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { crewFixture } from "./support/crew-fixture";
@@ -62,6 +63,7 @@ test("bulk resume after private server loss preserves each conversation in one o
   const f = crewFixture();
   try {
     const a = saved(f, "a"), b = saved(f, "b");
+    appendFileSync(join(f.root, "config/tap/config.toml"), tmuxLaunchConfig(f.env.TAP_TMUX_SOCKET_PATH!));
     expect(f.tmux("kill-server").status).toBe(0);
     delete f.env.TMUX; delete f.env.TMUX_PANE; delete f.env.ADOPT_TTY;
     const result = f.run(["crew", "resume", "--owner", "Adopt/parent", "--json"]);
@@ -228,6 +230,7 @@ test("a retained sibling-worktree cwd resumes after server loss without inventin
     const lane = join(f.root, "lane");
     expect(Bun.spawnSync(["git", "-C", f.cwd, "worktree", "add", "-qb", "lane", lane], { env: f.env }).exitCode).toBe(0);
     const row = saved(f, "one", "parent", lane);
+    appendFileSync(join(f.root, "config/tap/config.toml"), tmuxLaunchConfig(f.env.TAP_TMUX_SOCKET_PATH!));
     expect(f.tmux("kill-server").status).toBe(0);
     delete f.env.TMUX; delete f.env.TMUX_PANE; delete f.env.ADOPT_TTY;
     const result = f.run(["crew", "resume", "one", "--json"]);
@@ -248,3 +251,79 @@ test("positive machine boot loss permits recovery on a new socket without adopti
     expect(f.read("display-message", "-p", "-t", originalParent, "#{pane_id}")).toBe(originalParent);
   } finally { await f.close(); }
 }, 30000);
+
+test("bare resume selects only the verified calling parent, handles live repeats and never adopts a reused handle", async () => {
+  const f = crewFixture();
+  try {
+    const one = saved(f, "one");
+    edit(f, doc => { doc.seats.second = { ...doc.seats.parent, instance: "second-one", pane_id: "", pane: "", status: "suspended", session: "Adopt/second" }; });
+    const sibling = saved(f, "sibling", "second");
+    const before = readFileSync(f.registry, "utf8");
+    const preview = f.run(["crew", "resume", "--dry-run", "--json"]);
+    expect(preview.status, preview.stdout + preview.stderr).toBe(0);
+    expect(JSON.parse(preview.stdout).results).toMatchObject([{ handle: "one", outcome: "would_resume" }]);
+    expect(readFileSync(f.registry, "utf8")).toBe(before);
+    const badReplace = f.run(["crew", "relaunch", "--resume", "--json"]);
+    expect(badReplace.status).toBe(1);
+    expect(JSON.parse(badReplace.stdout).error_class).toBe("usage_error");
+    const actual = f.run(["crew", "resume", "--json"]);
+    expect(actual.status, actual.stdout + actual.stderr).toBe(0);
+    expect(f.seats().one).toMatchObject({ status: "active", instance: one.instance, harness_session_id: one.harness_session_id });
+    expect(f.seats().sibling).toEqual(sibling);
+    const count = panes(f).length;
+    expect(JSON.parse(f.run(["crew", "resume", "--json"]).stdout).results[0].outcome).toBe("already_live");
+    edit(f, doc => { doc.seats.parent.instance = "replacement"; });
+    expect(f.run(["crew", "resume", "--json"]).status).toBe(1);
+    expect(panes(f)).toHaveLength(count);
+    delete f.env.ADOPT_TTY; delete f.env.TMUX; delete f.env.TMUX_PANE;
+    const outside = f.run(["crew", "resume", "--json"]);
+    expect(outside.status).toBe(1);
+    expect(outside.stdout).toContain("tap crew resume --owner");
+    expect(f.run(["crew", "relaunch", "--resume"]).status).toBe(1);
+  } finally { await f.close(); }
+}, 30000);
+
+test("bare resume refuses quarantined conversation IDs without disturbing healthy siblings", async () => {
+  const f = crewFixture();
+  try {
+    saved(f, "blocked"); saved(f, "ok");
+    edit(f, doc => { doc.seats.blocked.identity_quarantine_reason = "unexpected identity"; });
+    const before = f.seats().blocked;
+    const result = f.run(["crew", "resume", "--json"]);
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout).results).toMatchObject([
+      { handle: "blocked", outcome: "refused", error_class: "no_exact_resume_identity" }, { handle: "ok", outcome: "resumed" },
+    ]);
+    expect(f.seats().blocked).toEqual(before);
+    expect(panes(f)).toHaveLength(2);
+  } finally { await f.close(); }
+}, 30000);
+
+test.each(["team", "named"])("%s down preserves linked crew membership for explicit pickup", async scope => {
+  const f = crewFixture();
+  try {
+    const old = saved(f, "one");
+    const first = f.run(["crew", "resume", "--json"]);
+    expect(first.status, first.stdout + first.stderr).toBe(0);
+    const row = f.seats().one;
+    const real = Bun.which("tmux")!;
+    writeFileSync(join(f.root, "bin/tmux"), `#!/bin/sh
+if [ "$1" = "-S" ]; then exec '${real}' "$@"; fi
+exec '${real}' -S '${f.env.TAP_TMUX_SOCKET_PATH}' "$@"
+`, { mode: 0o755 });
+    delete f.env.ADOPT_TTY; delete f.env.TMUX; delete f.env.TMUX_PANE;
+    const stop = f.run(scope === "team" ? ["team", "down", "--only", "parent"] : ["down", "parent", "--json"]);
+    expect(stop.status, stop.stdout + stop.stderr).toBe(0);
+    expect(f.seats().one).toMatchObject({ status: "suspended", status_reason: "session_stopped",
+      instance: old.instance, harness_session_id: old.harness_session_id, crew_owner_instance: old.crew_owner_instance });
+    expect(panes(f)).not.toContain(row.pane_id);
+    if (scope === "team") {
+      const preview = f.run(["team", "up", "--dry-run"]);
+      expect(preview.stdout + preview.stderr).toContain("tap crew resume");
+    }
+    expect(f.tmux("new-session", "-d", "-s", "observer", "sleep 600").status).toBe(0);
+    const again = f.run(["crew", "resume", "--owner", "parent", "--json"]);
+    expect(again.status, again.stdout + again.stderr).toBe(0);
+    expect(f.seats().one).toMatchObject({ status: "active", harness_session_id: old.harness_session_id, instance: old.instance });
+  } finally { await f.close(); }
+}, 45000);

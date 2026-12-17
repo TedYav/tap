@@ -95,6 +95,39 @@ for (const prior of [false, true]) test(`harness-queued direct send fixture: sta
  expect(readFileSync(join(f.bus,'receipts',`${id}.submit-phases.jsonl`),'utf8')).toContain('"result":"queued"');
 },30000);
 
+for (const json of [false, true]) test(`Codex mixed input tells the sender why Enter stopped, json=${json}`, () => {
+  const f = teamFixture({ command: "codex", codexChevron: true,
+    seats: { ub: { status: "active", pane: "ub:0.0", pane_id: "%7", server_epoch: "srv:123:456", instance: "ub|A", harness: "codex" } } });
+  const tmux = join(f.root, "bin", "tmux");
+  // After one paste, show the marker with additional private text inside the box.
+  const paint = `case "$*" in *capture-pane*)
+    if [ -s "$FAKE_BAND" ]; then
+      printf '\\033[38;5;243m─────────────────────────────────────────\\n› '
+      cat "$FAKE_BAND"
+      printf 'private-extra\\n\\033[38;5;243m─────────────────────────────────────────\\n  \\033[38;5;123mmodel high\\033[39m · Context 80%% left\\n'
+      exit 0
+    fi ;;
+  esac`;
+  writeFileSync(tmux, readFileSync(tmux, "utf8").replace("#!/bin/sh\n", "#!/bin/sh\n" + paint + "\n"));
+  const id = "ua-20261028T000000Z-aabbccddeeff";
+  const body = join(f.root, "message.md");
+  writeFileSync(body, "Test message");
+  const sent = Bun.spawnSync([process.execPath, MAIN, "send", "ub", "--ask", "--from", "ua", "-f", body, "--id", id,
+    ...(json ? ["--json"] : [])], { cwd: f.wt, env: f.env, timeout: 8000 });
+  expect(sent.exitCode, sent.stderr.toString()).toBe(5);
+  const output = json ? sent.stdout.toString() : sent.stderr.toString();
+  expect(output).toContain("Enter withheld");
+  expect(output).not.toContain("private-extra");
+  expect(output).not.toContain("tap resend");
+  if (json) expect(JSON.parse(output)).toMatchObject({ error_class: "submit_unverified", id, cause: "mixed_input" });
+  const keys = readFileSync(f.env.FAKE_ALL_KEYS!, "utf8");
+  expect(keys).not.toContain(" Enter");
+  expect(keys.split("\n").filter(line => line.includes(id))).toHaveLength(1);
+  expect(existsSync(join(f.bus, "payloads", id + ".md"))).toBe(true);
+  expect(existsSync(join(f.bus, "spool", id + ".md"))).toBe(false);
+  expect(existsSync(join(f.bus, "receipts", id + ".sent"))).toBe(false);
+}, 15_000);
+
 describe("Codex double-chevron public delivery", () => {
   const id = "chevron-own-20260908T000000Z-aaaaaaaaaaaa";
   const wire = `[[TAP v0.23 ask ${id}]]`;

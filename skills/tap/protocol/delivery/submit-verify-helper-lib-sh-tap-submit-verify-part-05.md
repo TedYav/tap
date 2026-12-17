@@ -5,8 +5,10 @@
 <!-- tap-source id=source-0121 start=794280 end=802954 sha256=a571a82bcffb7b7c45bf83c5dc9d3953b5c46c6d7e735f8d243df07838ed1fdd fragment=5/8 transform=wrapper_prefix -->
 <!-- TAP_SOURCE_BYTES_BEGIN -->
 **Lock-park attribution (tap-ivyyb).** When spool redelivery returns rc 4 with
-`defer=lock-park`, it records `reason=lock-park` and an observation of the pane
-submit lock's open holders from `lsof`, with PID, process age and executable basename from
+`defer=lock-park`, keep `pending-input`, `staged-idle` and `copy-mode` as the
+park reason. They control draft protection, an Enter-only retry and copy-mode
+recovery. Other entries record `reason=lock-park`. In both cases `lock_park`
+records the pane submit lock's open holders from `lsof`, with PID, process age and executable basename from
 `ps` (never command-line arguments or executable directories). Missing or incomplete observations say unavailable; an open descriptor is
 an observation after refusal, not proof that its process still holds the lock.
 The existing waiter class, clocks and retry behavior remain unchanged. One

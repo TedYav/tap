@@ -76,6 +76,9 @@ export function keptProjectFiles(projects: EnrolledProject[], gone: Set<string>)
       }
     }
   }
+  if (projects.length) {
+    lines.add("Folder trust is listed only for enrolled project roots. If you ran tap init in a subdirectory, check that folder in each agent's trust settings. Keep any trust you still want.");
+  }
   if (trustLines.size) {
     lines.add("Folder-trust settings below may have been added by you or by TAP. Check each before revoking it.");
     for (const line of trustLines) lines.add(line);

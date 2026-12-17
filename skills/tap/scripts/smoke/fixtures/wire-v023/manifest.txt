@@ -39,6 +39,7 @@ runtime/bun/test/blank-band-restore.test.ts	B	v0.23 note sentinel is opaque inpu
 runtime/bun/test/claude-agent-tray.test.ts	A	Current v0.23 wire controls: the two-vs-one Enter assertion depends on isOrdinarySentinel's current grammar for a staged sentinel above the Claude agent tray.
 runtime/bun/test/claude-draft-clear.test.ts	B	v0.23 wire is opaque input after a human draft is backed up and cleared; assertions cover clearing/submit counts, incomplete captures, and the no-progress bound, not wire bytes.
 runtime/bun/test/claude-feedback.test.ts	A	Pins current wire Enter refusal when Claude feedback chrome owns input.
+runtime/bun/test/claude-scrolled-draft.test.ts	B	The marker is part of a scrolled draft that the reader must keep private.
 runtime/bun/test/codex-composer.test.ts	A	Fresh Codex specimen pins current v0.23 composer and staged-sentinel recovery.
 runtime/bun/test/codex-sidebar.test.ts	A	The wire at :8 plus adjacent human text must produce fused: true at :57; that flag requires the expected bytes to match the v0.23 ordinary-sentinel grammar, so a wire change reds it.
 runtime/bun/test/codex-starfield.test.ts	A	Asserts staged v0.23 sentinel recognition alongside animated placeholder and draft controls.
@@ -51,6 +52,7 @@ runtime/bun/test/courier-completion.test.ts	B	ordinary v0.23 wire is fixture inp
 runtime/bun/test/courier-overprint-repaint.test.ts	B	a v0.23 note sentinel is the staged input handed to submitVerifyLocked; assertions are on repaint/busy-hold outcomes, not the wire bytes — tap-vctb8
 runtime/bun/test/dead-pane-delivery.test.ts	B	Current wire is input to dead-pane delivery controls; assertions check refusal and retained custody, not sentinel grammar.
 runtime/bun/test/debug-capture.test.ts	A	retains synthetic v0.23 failure-frame bytes exactly while checking the failure-frame capture
+runtime/bun/test/debug-frame.test.ts	B	The wire prefix is a privacy check on Antigravity replay output. The test asserts the input classification and absence of raw draft text.
 runtime/bun/test/deliver-effect.test.ts	B	Current wire is the band content the clobber door strips before backing up foreign bytes; assertions check the backup and the keys, not sentinel grammar.
 runtime/bun/test/delivery-disposition.test.ts	A	Current v0.23 urgent and digest residue stays distinct from human drafts.
 runtime/bun/test/differential.test.ts	A	bash<->Bun render parity over a case table (:288/:290); v0.23 rows added here
@@ -100,6 +102,8 @@ runtime/bun/test/nudge-ladder.test.ts	A	asserts the exact nudge doorbell bytes t
 runtime/bun/test/nudge-recovery-policy.test.ts	B	complete v0.23 sentinel fixture verifies recovery policy effects and canonical recipient checks
 runtime/bun/test/nudge-scrolled-tail.test.ts	B	captured wire is opaque input to the real `tap nudge` verb; the only literal-grammar check is the `[[TAP` anchor at :64/:65, not the wire's version or shape (tap-1ncs6)
 runtime/bun/test/nudge-wire.test.ts	A	render/parse round-trip and refusals of the id-less nudge doorbell grammar (tap-xe42x)
+runtime/bun/test/opencode-commands.test.ts	B	The current marker is queued input while an OpenCode search has focus.
+runtime/bun/test/opencode-composer.test.ts	B	The marker is input for distinguishing OpenCode border glyphs from draft text.
 runtime/bun/test/opencode-paste.test.ts	B	v0.23 wire is opaque INPUT to classifySubmitFrame/submitVerifyLocked (:14/:30); assertions check paste-chunking, echo-equality and injected/status outcomes, not wire bytes
 runtime/bun/test/opencode-shell-mode.test.ts	B	v0.23 wire is opaque INPUT to submitVerifyLocked at :30/:42/:54; assertions check shell-mode band_busy/park/injected outcomes, not wire bytes
 runtime/bun/test/pane-reader.test.ts	B	one complete v0.23 sentinel used as a draft the reader must PRESERVE; asserts band geometry and chrome removal, never the wire's shape
@@ -114,6 +118,8 @@ runtime/bun/test/reply-foreign-route.test.ts	A	the foreign-return-route differen
 runtime/bun/test/reply-obligations-fences.test.ts	C	reply contract labels and diagnostics mention at-rest reply=expected/settle-only; no sentinel-byte assertion
 runtime/bun/test/retry-drain.test.ts	A	same-ID retry and idle-submit drains assert v0.23 retry wires and one injection
 runtime/bun/test/roster-cache-effects.test.ts	B	complete v0.23 note wire at :59 is delivery INPUT through the effect boundary; asserts that a warm roster cache never replaces the live pane identity check or the two-fresh-sample Enter guard, not wire shape
+runtime/bun/test/roster-held-mail.test.ts	B	A staged v0.23 nudge in the composer must not count as a human draft after grace expires.
+runtime/bun/test/self-compact.test.ts	B	The current marker is specimen input for exact composer equality across wrapped Codex status rows.
 runtime/bun/test/self-rebrief.test.ts	A	firstInputMatches (self-rebrief.ts) anchors `^\[\[TAP v0\.23 note <id>\]\]$` as the recovery-accepted/delivery-miss discriminator; "recovery-first proof accepts quoted preview but refuses mixed first input" (:207-213) asserts pass/fail directly on that exact wire shape, so a grammar bump flips accepted to delivery-miss
 runtime/bun/test/send-census-fences-routing.test.ts	C	asserts the reply=settle-only contract diagnostic on stderr, not wire bytes
 runtime/bun/test/send-delivery-interrupt.test.ts	B	current v0.23 staged markers exercise occupied-input preservation; assertions cover delivery effects and status

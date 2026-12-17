@@ -220,6 +220,21 @@ for (const [name, wire] of idleCases) {
   });
 }
 
+test("a queued question above a staged wire keeps the idle arm from steering a running turn", () => {
+  const question = readFileSync(new URL("./fixtures/agent-state/codex/queued-question.ansi", import.meta.url), "utf8");
+  const before = question.slice(0, question.indexOf("›"));
+  const idle = load("idle-staged");
+  const frame = before + idle.slice(idle.indexOf("›"));
+  expect(composerHoldsExactly(frame, "codex", staged)).toBe(true);
+  const home = busHome();
+  stageHold(home, stagedId);
+  const run = idleArm(home, frame, staged, stagedId);
+  expect(run.enters).toBe(0);
+  expect(run.injections).toBe(0);
+  expect(run.result.status).toBe("unverified");
+  expect(existsSync(join(home, "receipts", `${stagedId}.idle-submit`))).toBe(false);
+});
+
 test("the idle arm refuses the specimen with a human tail under the warning row", () => {
   const home = busHome();
   stageHold(home, stagedId);

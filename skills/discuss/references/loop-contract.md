@@ -4,58 +4,35 @@ Loaded just-in-time by the `/tap:discuss` orchestrator. The loop is **determinis
 
 Transport is TAP (`tap send`/`reply`/`read`/`poll`/`outstanding`/`nudge`); the driver-only ledger/convergence helpers live under `skills/discuss/scripts/` and each requires the driver's `--by <handle>` (a live pane's `tap whoami` handle). The handle is the only identity the ledger keys on; TAP separately stamps a per-row `instance` on payloads and filters settlement by `(handle, instance)`, so a restarted driver keeps its thread role but not its predecessor's unsettled mail (see SKILL.md Prerequisites).
 
-## Round 0 — blind seed, then candidates
+## Round 0 — choose the opening
 
-The first driver payload is an ask with the thread, mode, round cap, question,
-sources and relevant on-disk state. It requests each peer's own gap list or
-position; with several peers, the same body goes to each. It contains no driver
-candidates or review findings, including in a linked briefing file. The review
-target itself remains available as evidence. Each peer sends one
-`tap reply <seed-id> -f <position.md>` with its independent view.
+Use the [opening rules](../SKILL.md#choose-how-to-start) for every task. Record
+the choice in the first ask and the result. The choice changes the first
+exchange only. It adds no transport option or ledger field.
 
-Only after every reply lands (or the driver records a coverage decision for a peer
-that has not answered, SKILL.md § n peers) does the driver send the second ask,
-containing its candidates, triage questions and, with several peers, every
-position. Each peer answers that ask with one proposal turn. If candidates were
-already exposed to a peer, record that limit instead of claiming a blind pass. These two seed payloads span different turns because the second depends on
-the peer's reply; they comply with `/tap`'s batching floor. No round-counter
-change is needed: seed at round 0 and increment after each proposal/response cycle.
+| Opening | First ask | First reply | Next action |
+| --- | --- | --- | --- |
+| Blind (default) | Question and sources, withholding the driver's position | Independent assessment | Account for all peers, then send the proposal and all positions for comparison |
+| Open | Question, sources and proposal together | Critique or counterproposal | Account for all peers and fold the proposals directly |
 
-## Critical path — read this first
+Only a proposal/response cycle advances the counter. In an open discussion
+that includes the first critique. In a blind discussion the independent
+answers alone do not advance it. Never use an exposed answer to claim
+independent support.
 
-**The one rule: poll the inbox before you speak or rest; never rest while you owe a reply or a terminal.** TAP replaces active-wait watchers with a courier: after you send, you END THE TURN and the courier re-invokes your pane when the reply arrives. So there is no listener to arm and no sleep to schedule — the discipline is entirely "poll before you speak, drain before you rest." The checklist makes you not _want_ the bad transition; the ledger sink _refuses_ a non-driver write outright. Both exist because soft guidance alone has failed in practice.
+## Between turns
 
-### MUST — invariants (skipping one IS a known failure mode)
-
-- **Poll first, every entry.** On any pane wake or fresh turn, run `tap poll <me>` BEFORE saying anything about your inbox or going idle. Never narrate inbox state you have not just polled this turn.
-- **Settle what you handle.** After acting on an inbound payload, `tap reply <id> -f <file>` answers an ask and settles it in one; `tap read <id>` settles a note. An unsettled inbound is unfinished work, not a read receipt.
-- **Re-poll at the rest boundary.** Immediately BEFORE ending a turn to rest, re-run `tap poll <me>` for unhandled mail; if you are the driver, also fold any unprocessed proposal file (`fold.sh`). Work can arrive mid-turn, so poll-first-at-entry is not enough. If anything appears, handle it and do not rest (fail closed).
-- **After a reply-expecting send, END THE TURN.** `tap send`/`tap reply`, then stop — the courier wakes your pane on the peer's reply. NEVER poll-sleep, busy-wait, or loop on `tap poll` inside one turn. Ending the turn IS how you wait; the golden rule ("after you send, END YOUR TURN") is the whole wait contract.
-- **Drain before you rest.** Before any rest, run `tap outstanding <me>`. An entry you owe (an unanswered inbound, an unsent terminal, an unfolded proposal) is work. An entry a peer owes you (your ask awaiting its reply) is what the courier wakes you for: note it and end the turn. Do not go dormant with work you owe.
-- **Driver: fold before a ledger-dependent reply or terminal.** Fold the round's pending proposals, in one invocation, through the ledger guard before any reply/`converged`/`decision_packet` whose content depends on ledger state — otherwise the anti-sycophancy check never runs on a peer's reversal and the terminal reports a stale ledger. A `CONFLICT` you have not adjudicated and disposed keeps the thread open.
-- **Driver sends the terminal.** If you opened the thread, you send the `converged`/`decision_packet` to every peer — never leave a peer to time out (L8). Convergence is `is-converged.sh` exit 0, not a peer saying "looks good."
-- **Silence is not death.** On a quiet pane, do NOT declare the peer dead. `tap nudge <peer>` once to re-submit a stuck sentinel, then re-poll on the next wake. Escalate to the human only after repeated quiet cycles — and keep polling.
-
-### SHOULD — strong defaults (skip only with a stated reason)
-
-- Surface to the human after ~2 quiet cycles (a `tap nudge` that draws no reply, twice) — but keep polling on each wake; escalation _adds_ a human alert, it never means "stop listening."
-- Prefer `tap reply <id>` over a bare `tap send` when you are answering an inbound — it settles the payload for you, so you cannot leave a dangling unsettled inbound.
-
-### BONUS — nice, not load-bearing
-
-- A short status line to the human when you rest ("converged thread `t`, peer has the terminal"); adaptive cadence tuning of how eagerly you nudge.
-
-### Tempting thought → what to actually do
-
-| Tempting thought | What to actually do |
-| --- | --- |
-| "I sent my message, my turn is over." | Sending ≠ done. For a reply-expecting send, ending the turn IS the wait — but run `tap outstanding <me>` first, and rest only when every remaining entry is one a peer owes you, not one you owe. |
-| "Nothing's probably arrived yet." | Run `tap poll <me>`. Never narrate an inbox you have not just polled this turn. |
-| "I'll poll in a loop until it replies." | Never poll-sleep. `tap send`/`reply`, then END THE TURN — the courier re-invokes your pane on the reply. |
-| "I'll rest and re-check next turn." | Re-poll at the rest boundary; driver also folds any unprocessed proposal. If anything is pending, handle it and do not rest. |
-| "The peer said 'done,' so we're done." | Only `is-converged.sh` exit 0 plus a sent terminal is done. A peer's "done" is a propose-close, not convergence. |
-| "It's quiet, so the peer is dead." | `tap nudge <peer>` once, then keep polling; surface to the human after repeated quiet cycles. Silence is not death. |
-| DRIVER-DORMANCY: "I folded the proposals and sent my turn — I can rest." | Driver: run `tap outstanding <me>` and re-poll first. An entry you owe means you still owe the terminal or supervision. A driver that sends then rests without this check is surfaced, not silently dormant — that dormancy is the exact hole this row closes. |
+1. Run `tap poll <me>` on entry. Read each payload before acting. Answer asks
+   with `tap reply <id> -f <file>`. Reading a note settles it.
+2. The driver accounts for each peer and folds the round's pending proposals
+   together before reporting any result that relies on the ledger. Resolve
+   conflicts before closing. An informal “looks good” cannot close the thread.
+3. After sending, continue useful independent work. The courier wakes the
+   pane when a reply arrives. Never sleep or poll in a loop for TAP traffic.
+4. Just before resting, check `tap poll <me>` again and run
+   `tap outstanding <me>`. A peer owing you an answer can wait for a wake.
+   A reply, pending fold, supervision duty or terminal message you owe
+   still needs your attention.
 
 ## Handles, thread, role (role is derived, not symmetric)
 
@@ -71,12 +48,6 @@ Shared thread-state — the **ledger**, the **round counter**, and the **converg
 - **Peer** does **not** call `ledger.sh`, `is-converged.sh`, or `round-count.sh --increment` — each rejects a non-driver at the sink (`is-converged.sh` exits **3 = ERROR**, not a silent OPEN). The peer's ONLY influence on shared state is to **propose**: write all of the turn's ledger ops and reasoning to one file, then use `tap reply <driver-ask-id> --expect-reply --kind proposal -f <turn.md>`. With no inbound ask, use `tap send <driver> --ask --kind proposal -f <turn.md>`. Continue independent useful work, then yield for the response. Use `-f`, never `-m` — a `rationale` field is free prose that routinely quotes command names, and the composing shell evaluates backticks and `$(…)` inside `-m` before `tap` sees the argument. The driver folds the proposal through the same ledger guard.
 
 A peer that needs to know convergence reads the driver's terminal `converged`/`decision_packet` message, never the gated check. (If a peer-visible read-only convergence view is ever genuinely needed, that is a new seam to design — do not build a speculative one.)
-
-## Pending detection (state-based, not a blind timer)
-
-1. `tap poll <me>` — anything unsettled is **immediate work**. Handle it, then settle (`tap reply` for an ask, `tap read` for a note).
-2. After a reply that expects an answer → END THE TURN. The courier wakes you on the peer's reply; that is the entire wait.
-3. Otherwise (nothing pending, nothing expected, no unsettled send per `tap outstanding <me>`) → rest: the pane goes idle and is re-invoked on the next inbound.
 
 ## The disposition step (driver-gated propose → fold)
 
@@ -151,13 +122,14 @@ body remains a failure to repair or escalate; do not delete or mark it complete.
 `is-converged.sh` checks these same per-op markers: a closed ledger with an
 unapplied tail is still open, and an unreadable proposal is an error.
 
-## Escalation (quiet ≠ dead)
+## If a peer goes quiet
 
-On a quiet pane, do NOT declare the peer dead:
-
-- `tap nudge <peer>` re-submits a sentinel already stuck in the peer's input box — the first recovery move, not a general wake. Then re-poll on your next wake.
-- After ~2 quiet nudge cycles, surface to the human ("peer `codex` unresponsive on thread `t` for N cycles") — but keep polling. Surfacing _adds_ a human alert; it never means stop listening.
-- The only thing that ends the loop is a **sealed convergence** — the driver's terminal sent and the ledger drained (`is-converged.sh` exit 0), or a `decision_packet` at the round cap. A quiet window is never a shutdown.
+Check the pending message and the peer's actual progress. A draft or an
+active turn can explain a delay. For a confirmed stuck delivery, follow
+[transport recovery](../../tap/references/transport-and-migration.md).
+Nudge once. After an uncertain effect or no progress, inspect and escalate
+instead of sending more keys. Keep the request open until the peer answers
+or the driver records a coverage decision. Silence never counts as agreement.
 
 ## Termination (deterministic; driver-only)
 
@@ -165,7 +137,7 @@ Each cycle the **driver** bumps the round (`round-count.sh <tid> --increment --b
 
 - exit 0 (converged: ledger drained AND no unprocessed proposal) → account for participation (SKILL.md § n peers), then send the terminal `converged` naming the artifact version to every peer (a reply to each open ask, a note otherwise), then stop.
 - exit 2 (cap reached, items still open) → assemble a `decision_packet` (see `decision-packet.md`) and send it to every peer; stop. Never silently give up.
-- exit 1 (open) → continue: fold any pending proposals, reply with your turn, END THE TURN, loop on the next wake.
+- exit 1 (open) → continue: fold any pending proposals, reply once and follow [Between turns](#between-turns).
 - exit 3 (ERROR) → a non-driver tried to enumerate convergence, or thread state is unreadable — an unreadable ledger, or an unapplied proposal that cannot be parsed. Fail loud, never treat as OPEN: an unreadable proposal is a teammate's disposition that has not been recorded, and converging over it discards their dissent. Repair it and re-fold at the same path and id; if it cannot be repaired, ask the sender to re-send, and if neither is possible escalate it as a `human_decision`. **Deleting the file is not a disposition** — it is the same content loss the bookmark-on-failure defect caused, spelled differently, and it leaves no record that a proposal existed.
 
 `is-converged.sh` defaults `round-cap` to 8 when the argument is omitted; pass an explicit cap (`--round-cap N` at the skill boundary) to tune it. Resolve a concrete cap before heavy use.

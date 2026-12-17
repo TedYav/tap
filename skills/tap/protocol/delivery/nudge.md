@@ -28,24 +28,30 @@ re-read at the key boundary, the target re-proof and the outcome. The run opens 
 first key (`createRun` with no payloads and no hold) and records the actor (below); a nudge that
 only submits a staged sentinel keeps rung 2's own run, as before.
 
-**Rung 1, a known blocker.** Capture the frame before any key. Exactly one row is allowlisted:
-Claude's weekly usage-limit dialog (`claude-weekly-usage-limit`), matched on its bounded bottom
-region (the `You've hit your weekly limit` line above `What do you want to do?`, exactly the
-three captured options in order, `1. Stop and wait for limit to reset`, `2. Wait here, then
-continue automatically at …` and `3. Switch to usage credits`, and the closing
-`Enter to confirm · Esc to cancel` row). The
-license is the match itself, re-proved inside the effect's gate on two fresh, byte-identical
-samples taken at the key boundary; it licenses exactly one Escape, never Enter, a digit or an
-option (option 3 spends money; 1 and 2 park the seat). Only a positively observed dismissal
-continues: the pane is read again, and a still-showing, unreadable or newly blocked frame stops
-at exit 5.
+**Rung 1, a known blocker.** A match must still hold on two fresh,
+byte-identical frames before the key. Only a single Escape may dismiss a
+blocker. Never send Enter, a digit or an option. Re-read the pane. If it
+remains blocked or unreadable, stop with exit 5.
 
-Any other dialog, an approval prompt, and Codex's hook-trust question get no key: nudge reports
-`blocker_held` and the run ends, rungs 2 and 3 included.
+- Claude's weekly limit (`claude-weekly-usage-limit`) needs the limit header,
+  “What do you want to do?”, the three choices in order (stop and wait,
+  wait here, switch to usage credits), and the final confirm/cancel hint.
+  The 2.1.282 fixture under `runtime/bun/test/fixtures/usage-limit-modal/`
+  records that screen. A manual Escape restored the composer. It did not
+  establish whether a hidden draft would survive.
+- On a registered OpenCode seat, only an explicit
+  `[recovery] aggressiveness = "aggressive"` allows closing the Ctrl+P
+  Commands palette (`opencode-commands`). Require its empty Search hint and
+  Suggested group. Other search menus (models, sessions, agents and themes),
+  multiple menu matches, typed filters, missing paint and pane overrides hold.
+  The next rung checks the uncovered composer, including any draft.
 
-The dialog could not be staged on demand. Its recognizer is pinned to a real 2.1.282 capture
-(`runtime/bun/test/fixtures/usage-limit-modal/`); a manual Esc restoring the composer
-is provenance for the key, not evidence that a hidden draft survives it.
+Other dialogs, approval prompts and Codex hook trust get no key. Nudge reports
+`blocker_held` and stops.
+
+Claude's [context refusal](../identity/agent-state.md) also holds here, including
+in fan-out. Nudge leaves staged input alone and checks again at the key boundary.
+Use `tap compact <seat>` from the seat's team to request compaction.
 
 **Rung 2, a staged sentinel.** A complete sentinel alone in the composer gets exactly one Enter.
 The wire (ask, note or id-less doorbell) must be the composer's only text, read before the key,
@@ -117,9 +123,10 @@ it). Operator notes already on a bus from before this change keep their delivery
 
 ## Dry run and machine policy
 
-`--dry-run` reads the pane and prints each rung's would-be action; it presses nothing and opens
-no hold. `[recovery] aggressiveness = "report-only"` in the launcher's `config.toml` makes every
-nudge a dry run; `cautious` and `aggressive` both act. The run reports
+For one seat, `--dry-run` prints the pane and planned actions without pressing keys or opening a hold.
+The pane can include unsent text and search filters. Keep the output private.
+`[recovery] aggressiveness = "report-only"` in the launcher's `config.toml` limits nudges
+to inspection. Both `cautious` and `aggressive` can act. The run reports
 `aggressiveness=<mode> source=<config|default>` on stderr. Broader UI repair belongs to
 `tap detective`. A detective worker's own nudge (inside its `TAP_RECOVERY_RUN`) is rung 2 only,
 under that run's mode.

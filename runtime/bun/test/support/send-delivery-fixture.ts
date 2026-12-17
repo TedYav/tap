@@ -74,10 +74,13 @@ case " $* " in
       *) printf 'ua\\tua:0.0\\t%%6\\tclaude\\t4242\\t123:456\\t0\\n' ;;
     esac ;;
   *"#{pane_id}"*"#{session_name}"*)
+    mode=0
     case " $* " in
-      *" ua:"*|*"=ua"*|*" ua "*|*" %6 "*) printf '%%6\\tua\\t4242\\tclaude\\t0\\n' ;;
-      *) late_fence; printf '%%7\\trb\\t4242\\t%s\\t0\\n' "$FAKE_HARNESS" ;;
-    esac ;;
+      *" ua:"*|*"=ua"*|*" ua "*|*" %6 "*) printf '%%6\\tua\\t4242\\tclaude\\t0' ;;
+      *) late_fence; printf '%%7\\trb\\t4242\\t%s\\t0' "$FAKE_HARNESS"; [ ! -e "$FAKE_INMODE" ] || mode=1 ;;
+    esac
+    case "$*" in *pane_in_mode*start_time*) printf '\\t%s\\t123:456' "$mode" ;; esac
+    printf '\\n' ;;
   *"#{session_name}"*"#{pid}:#{start_time}"*)
     case " $* " in
       *" rb:"*|*"=rb"*|*" %7 "*) printf 'rb\\t123:456\\n' ;;
@@ -102,6 +105,7 @@ case " $* " in
     band="$FAKE_BAND"
     case " $* " in *" ua:"*|*"=ua"*|*" %6 "*) band="$FAKE_BAND.ua" ;; esac
     if [ "$band" = "$FAKE_BAND" ]; then hold capture; fi
+    if [ "$band" = "$FAKE_BAND" ] && [ "$FAKE_WORKING" = 1 ]; then printf '⏵ Working on command · esc to interrupt\\n'; fi
     if [ "$band" = "$FAKE_BAND" ] && [ "$FAKE_HARNESS" = cursor ] && [ "$FAKE_CURSOR_BUSY" = 1 ] && ! grep -q 'C-c' "$FAKE_KEYS" 2>/dev/null; then
       # A mid-turn Cursor (fixtures/agent-state/cursor/working.txt) until its C-c lands.
       # The placeholder is dim in a real capture; the band reader tells it from typed text by that style.

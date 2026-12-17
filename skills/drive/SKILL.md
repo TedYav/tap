@@ -1,6 +1,6 @@
 ---
 name: drive
-description: "When driving a lane under a leader, own tree custody, writer tokens, commits, gates, and closeout."
+description: "Own one part of a team project from the first edit through checks, review, and handoff."
 argument-hint: '[plan-path]'
 allowed-tools: 'Bash, Read, Grep, Glob, Edit, Write'
 ---

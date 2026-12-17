@@ -1,7 +1,8 @@
 // Unit 1 — bus primitives: id discipline, envelope stamp/validate, atomic write,
 // receipt shapes. Every expectation here is a fact read off the incumbent bash tap
 // or CONTRACT.md, not a preference: these bytes are what the interop arms compare.
-import { describe, expect, test, beforeEach, afterEach } from "bun:test";
+import { describe, expect, test, beforeEach, afterEach, spyOn } from "bun:test";
+import * as fs from "node:fs";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -10,6 +11,7 @@ import { mintId, validId, validToken, validPathToken, idAgeSeconds } from "../sr
 import { parseEnvelope, stampEnvelope, validateEnvelope } from "../src/envelope";
 import { atomicWrite, jsonObj, stagingPath } from "../src/fsatomic";
 import { Bus } from "../src/bus";
+import { withInvocationMemo, withReportingMemo } from "../src/invocation-memo";
 import { removeScratchTree } from "./support/scratch";
 
 let root: string;
@@ -363,5 +365,73 @@ describe("Bus layout + settlement authority (CONTRACT §Bus layout)", () => {
     writeFileSync(bus.payloadPath("real"), "---\n---\n");
     writeFileSync(join(bus.payloadsDir, "_draft.md"), "---\n---\n");
     expect(bus.canonicalIds()).toEqual(["real"]);
+  });
+
+  test("reporting shares only stable names within one dispatch, even across Bus objects", () => {
+    const bus = busOf(root); bus.ensureDirs(false);
+    const other = new Bus(join(root, "other")); other.ensureDirs(false);
+    writeFileSync(other.payloadPath("foreign"), "body");
+    writeFileSync(bus.payloadPath("first"), "body");
+    const dir = bus.payloadsDir;
+    // Give this directory a deterministic old stamp even on a coarse filesystem.
+    const stamp = fs.lstatSync(dir, { bigint: true });
+    stamp.mtimeNs = stamp.ctimeNs = 1_500_000_000_123_456_789n;
+    const stat = spyOn(fs, "lstatSync").mockReturnValue(stamp);
+    const listings = spyOn(fs, "readdirSync");
+    const scans = () => listings.mock.calls.filter(call => call[0] === dir).length;
+    try {
+      withReportingMemo(() => {
+        bus.canonicalIds().pop();
+        expect(other.canonicalIds()).toEqual(["foreign"]); // Even with identical stamps.
+        writeFileSync(bus.donePath("first"), "{}");
+        expect(new Bus(bus.home).canonicalIds()).toEqual(["first"]);
+        expect(bus.isDone("first")).toBe(true);
+        expect(scans()).toBe(1);
+        writeFileSync(bus.payloadPath("new"), "body");
+        stamp.ctimeNs++;
+        expect(bus.canonicalIds()).toEqual(["first", "new"]);
+        expect(scans()).toBe(2);
+      });
+      withReportingMemo(() => bus.canonicalIds());
+      expect(scans()).toBe(3);
+      withInvocationMemo(() => { bus.canonicalIds(); bus.canonicalIds(); });
+      expect(scans()).toBe(5);
+
+      // A coarse, future or unreadable stamp never licenses reuse.
+      for (const time of [1_500_000_000_000_000_000n, BigInt(Date.now()) * 1_000_000n + 60_000_000_001n]) {
+        stamp.mtimeNs = stamp.ctimeNs = time;
+        const before = scans();
+        withReportingMemo(() => { bus.canonicalIds(); bus.canonicalIds(); });
+        expect(scans() - before).toBe(2);
+      }
+      stat.mockImplementation(() => { throw new Error("stat failed"); });
+      withReportingMemo(() => {
+        listings.mockImplementationOnce(() => { throw new Error("list failed"); });
+        expect(() => bus.canonicalIds()).toThrow("list failed");
+        expect(bus.canonicalIds()).toEqual(["first", "new"]);
+      });
+    } finally { stat.mockRestore(); listings.mockRestore(); }
+  });
+
+  test("a changing inbox retains the directory listing's unusual names and read errors", () => {
+    const bus = busOf(root);
+    withReportingMemo(() => {
+      expect(bus.canonicalIds()).toEqual([]);
+      bus.ensureDirs(false);
+      writeFileSync(bus.payloadPath(".hidden"), "");
+      writeFileSync(bus.payloadPath("invalid id"), "");
+      writeFileSync(join(bus.payloadsDir, "first.debug.attempts"), "diagnostics");
+      writeFileSync(join(bus.payloadsDir, "first.attempts"), "evidence");
+      symlinkSync("missing", bus.payloadPath("dangling"));
+      mkdirSync(bus.payloadPath("directory"));
+      expect(Bun.spawnSync(["mkfifo", bus.payloadPath("pipe")]).exitCode).toBe(0);
+      const ids = [".hidden", "dangling", "directory", "invalid id", "pipe"];
+      expect(bus.canonicalIds()).toEqual(ids);
+      writeFileSync(bus.payloadPath("recent"), "body");
+      expect(bus.canonicalIds()).toEqual([...ids, "recent"]);
+      chmodSync(bus.payloadsDir, 0);
+      try { expect(() => bus.canonicalIds()).toThrow(); }
+      finally { chmodSync(bus.payloadsDir, 0o700); }
+    });
   });
 });

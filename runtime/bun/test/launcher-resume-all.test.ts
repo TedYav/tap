@@ -14,6 +14,7 @@ import { bootstrapTmux, onlyToExcepted, popHandles, rebootResumeRecords, resumeA
 import { LaunchInterrupted, TransactionError, type LaunchRecord } from "../src/launcher/transaction";
 import { LauncherError } from "../src/launcher/types";
 import { render } from "../src/launcher/resume-prelude";
+import { tmuxLaunchConfig } from "./support/tmux-launch";
 import { writeLiveFence } from "./support/live-fence";
 
 type Row = Record<string, unknown>;
@@ -465,7 +466,7 @@ test("the registry owner scan walks global-registry enrollments and names the fi
   expect(duplicateRegistrySessionOwner(probe)).toBe("20/10");
 });
 
-// ---- a malformed registry root fails closed; tmux bootstrap warnings survive ----
+// ---- a malformed registry root fails closed ----
 
 test.each(["1.0", "9007199254740993", "NaN", "[]", "\"text\""])("a registry root of %s refuses before the snapshot or any launch", async literal => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "resume-all-")));
@@ -494,12 +495,6 @@ test.each(["{}", "{\"agents\":{}}", "{\"seats\":{}}"])("an old-format registry o
   writeFileSync(join(root, ".tap/bus/registry.json"), `${text}\n`);
   enrollFixture(root);
   await expect(captured(() => resumeAll(options(), root, deps().value))).rejects.toMatchObject({ errorClass: "old_store" });
-});
-
-test("a successful bootstrap's warning reaches stderr once", async () => {
-  const warning = "tap config: could not read /x/config.toml; defaulting tmux bootstrap to enabled";
-  const result = await captured(() => bootstrapTmux(async (_env, options) => { options?.warn?.(warning); return true; }));
-  expect([result.out, result.err]).toEqual(["", `${warning}\n`]);
 });
 
 test("a failed bootstrap is said once, as the typed refusal line", async () => {
@@ -711,7 +706,11 @@ function onPty(command: string[], keys: string[]) {
   // One seat whose recipe the transaction refuses before any effect, so the
   // cohort reaches its terminal summary without launching anything.
   const f = fixture(root => ({ seat: seat(root, "seat", { harness_env: { "BAD-KEY": "x" } }) }));
-  const result = spawnSync(process.env.TAP_PYTHON ?? "python3", ["-B", PTY, JSON.stringify(keys), ...command], { cwd: f.root, encoding: "utf8", timeout: 90_000 });
+  const socket = join(process.env.TMUX_TMPDIR!, "resume-prompt");
+  mkdirSync(join(f.root, "tap"));
+  writeFileSync(join(f.root, "tap/config.toml"), "version = 3\n" + tmuxLaunchConfig(socket));
+  const env = { ...process.env, XDG_CONFIG_HOME: f.root, TAP_TMUX_SOCKET_PATH: socket };
+  const result = spawnSync(process.env.TAP_PYTHON ?? "python3", ["-B", PTY, JSON.stringify(keys), ...command], { cwd: f.root, env, encoding: "utf8", timeout: 90_000 });
   expect(result.status, result.stderr).toBe(0);
   const parsed = JSON.parse(result.stdout) as { before: string | null; after: string | null; exit: number | null; signal: number | null; output: string };
   expect(parsed.before, parsed.output).toBeTruthy();

@@ -3,15 +3,27 @@
 // record, can keep a later drain owner.
 import { lstatSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { injectionBehavior, type InjectionBehavior } from "./injection-behavior";
 import { pendingReprobe } from "./submit-phase";
 type Meta = Record<string, unknown>;
-export function graceCanReprobe(meta: Meta, possible: boolean): boolean {
-  return meta.waiter_lifetime === "grace-window" && (meta.policy || "standard") === "standard" && !possible;
+export function graceCanReprobe(meta: Meta, possible: boolean, env = process.env): boolean {
+  if (possible || meta.waiter_lifetime !== "grace-window") return false;
+  if ((meta.policy || "standard") === "standard") return true;
+  // Wait withholds even the interrupt key. Keep that unspent delivery alive
+  // past the draft warning without extending other urgent holds.
+  return urgentDraftPolicy(meta, env) === "wait";
 }
-export function heldSpoolClass(meta: Meta, possible: boolean, pending = false): boolean {
+
+export function urgentDraftPolicy(meta: Meta, env = process.env): InjectionBehavior | "unreadable" | undefined {
+  if (meta.waiter_lifetime !== "grace-window" || meta.policy !== "urgent"
+    || meta.reason_class !== "busy" || meta.reason !== "pending-input") return undefined;
+  try { return injectionBehavior(env); }
+  catch { return "unreadable"; }
+}
+export function heldSpoolClass(meta: Meta, possible: boolean, pending = false, env = process.env): boolean {
   if (meta.reason_class === "window") return true;
   const lifetime = Object.hasOwn(meta, "waiter_lifetime") ? meta.waiter_lifetime : meta.deadline_source;
-  return lifetime === "readiness-gate" || graceCanReprobe(meta, possible) || pending;
+  return lifetime === "readiness-gate" || graceCanReprobe(meta, possible, env) || pending;
 }
 // The native waiter imports heldSpoolClass; the `held` CLI remains a test control. The `reprobe`
 // decision runs in-process inside the drain's deadline transaction

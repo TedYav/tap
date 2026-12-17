@@ -1,6 +1,6 @@
 ---
-name: config-wizard
-description: "When a person wants TAP set up or reconfigured (presets, permissions, shell aliases, notifier), walk them through every knob; name one setting for a targeted change."
+name: setup
+description: "Set up TAP or change a preset, permissions, shell shortcuts, or notifications."
 argument-hint: '[setting or preset]'
 allowed-tools: 'Bash, Read, Grep, Edit, Write'
 ---
@@ -8,7 +8,7 @@ allowed-tools: 'Bash, Read, Grep, Edit, Write'
 # Configure TAP with a person
 
 Your objective: the person ends with a TAP configuration they chose and
-understand, and knows they can run `/tap:config-wizard` again whenever they want
+understand, and knows they can run `/tap:setup` again whenever they want
 to change it instead of editing TOML by hand.
 
 With no argument, run the walkthrough below. With a named setting or preset,
@@ -138,12 +138,25 @@ bypass parameters are advanced edits (below).
 
 - **First use in a new project** (`onboarding.init`): `ask` before creating a
   team, or `auto`.
-- **Messages that arrive while typing** (`injection.behavior`): `clobber`
-  may clear a draft to deliver and keeps the text TAP can capture; pasting it
-  back is conditional, and when it does not happen `tap draft` recovers it
-  (OpenCode drafts always need that, and pasted content or images may not be
-  captured). Typing `WAIT` in capitals snoozes up to two minutes or until the draft clears. While incoming mail is watched, exact `STOP` holds across empty input and view changes for up to ten minutes; exact `START` releases it. `wait`
-  parks arrivals until the input is empty.
+- **Messages that arrive while typing** (`injection.behavior`). Ask “Should TAP
+  wait for you to finish typing or clear a draft to keep the team moving?”
+  Recommend cautious (`wait`) on a new setup. A forgotten draft can block
+  even urgent mail indefinitely. Save the accepted choice explicitly. Omitting it from
+  `--answers` leaves a new machine on `clobber`. Preserve existing settings,
+  including `warn` (wait) and an unset key (clobber), unless they choose a change.
+  Aggressive (`clobber`) may clear a draft to keep unattended teams moving.
+  Warn before they choose. They can lose an image or a paste even if the
+  label comes back. A short reply like "ok" typed just after a clear can
+  disappear without a backup. Text can be cut off or sent early, especially
+  on multiple lines.
+  `tap draft` recovers captured text if it doesn't return automatically.
+  OpenCode drafts always need manual recovery.
+  Both modes try to flash red in the final 10 seconds of a shared 30-second
+  grace period. Urgent mail starts red and shortens the time left to at most
+  10 seconds. Flashes can be late or missed. Auto seats require empty input.
+  Type `WAIT` to snooze once per draft for up to two minutes or until the draft
+  clears. While incoming mail is watched, exact `STOP` holds across empty input
+  and view changes for up to ten minutes. Exact `START` releases it.
 
 ### 6. Optional extras
 
@@ -190,6 +203,7 @@ cat > "$answers_file" <<'JSON'
     "codex": {"presets": "simple", "permissions": "auto"}
   },
   "starterEffort": "default",
+  "injection": {"behavior": "wait"},
   "shellIntegration": true,
   "write": "apply"
 }
@@ -198,7 +212,7 @@ tap setup --machine --answers "$answers_file" --dry-run
 ```
 
 This example assumes a person who chose common models for Claude and Codex,
-default effort, auto permissions and aliases. Substitute their answers.
+default effort, auto permissions, cautious delivery and aliases. Substitute their answers.
 
 The dry run changes nothing. Send the preview as a message of its own: a
 summary in the person's words (harnesses, presets, effort, permission per
@@ -218,7 +232,7 @@ the exact launch command for one thing they set up, such as
 `tap launch opus` or `tap launch claude`. If aliases were written, say they
 work in a new terminal. Run `tap presets` when presets changed.
 
-End by telling them: run `/tap:config-wizard` again any time to change any of
+End by telling them: run `/tap:setup` again any time to change any of
 this; there is no need to edit the config file by hand.
 
 ## Answers reference
@@ -245,7 +259,7 @@ refuse before effects.
 
 Claude and Codex load all public TAP skills from the native plugin, as `tap:lead`,
 `tap:drive`, and `tap:tap`. Flat hosts start with `tap`, `tap-in`, `tap-send`,
-`tap-escalate`, `tap-config-wizard`, `tap-help`, `tap-extend` and `tap-walkthrough`; the full-kit choice adds their
+`tap-escalate`, `tap-setup`, `tap-help`, `tap-extend` and `tap-walkthrough`; the full-kit choice adds their
 remaining prefixed skills. `tap help skill tap-config` still locates this skill.
 The full-kit question defaults to No and gates optional third-party plugin questions.
 Direct `plugins` answers remain independent. Candidate and dry-run choices never

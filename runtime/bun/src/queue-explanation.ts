@@ -32,7 +32,7 @@ export function queueExplanation(home: string, id: string, now = Date.now() / 10
     "lock-park": "last recorded submit was refused by the pane lock",
     "rate-limit": "recipient cooldown", window: "recipient cooldown",
   };
-  const holder = reason === "lock-park" && meta.lock_park && typeof meta.lock_park === "object"
+  const holder = meta.lock_park && typeof meta.lock_park === "object"
     ? `Lock refusal observed at ${String((meta.lock_park as Record<string, unknown>).observed_at || "unknown time")}: ${String((meta.lock_park as Record<string, unknown>).detail || "holder attribution unavailable")}; current lock ownership has not been rechecked` : "";
   const prefix = `Queue: ${cls}/${reason} — ${words[reason] ?? (cls === "busy" ? "waiting for recipient readiness" : "waiting for the delivery window")}.${holder ? ` ${holder}.` : ""}`;
   if (existsSync(join(home, "receipts", `${id}.unconfirmed`))) return `${prefix} No further recipient attempt; delivery unconfirmed. Sender notice: ${id}-delivery-unconfirmed; inspect with tap show ${id}.`;
@@ -54,13 +54,17 @@ export function queueExplanation(home: string, id: string, now = Date.now() / 10
   }
   return `${prefix} next probe: ${probe}; ${end}. Probe time is not a delivery guarantee.`;
 }
-export function unverifiedSend(home: string, id: string, from: string, to: string, path: string, json: boolean, refusal?: { cause: "pane_dead"; detail: string }): { stdout: string; stderr: string } {
+export function unverifiedSend(home: string, id: string, from: string, to: string, path: string, json: boolean, refusal?: { cause: "pane_dead" | "mixed_input"; detail: string }): { stdout: string; stderr: string } {
   if(harnessQueued(home,id)) return {stdout:harnessQueueMessage(home,id,json),stderr:""};
-  const injection = unresolvedInjection(home, id);
+  // An earlier Enter may be unconfirmed, but a mixed composer must not be nudged.
+  const injection = refusal?.cause === "mixed_input" ? null : unresolvedInjection(home, id);
   if (json) return { stdout: JSON.stringify({ status: "pending",
     error_class: "submit_unverified", action: `tap outstanding ${from}`, id, path, to,
     ...(refusal ?? {}),
     ...(injection ? { phase: "injected-enter-unconfirmed", queue_explanation: injection } : {}) }) + "\n", stderr: "" };
+  if (refusal?.cause === "mixed_input") {
+    return { stdout: "", stderr: `tap send: ${id} is on the bus for ${to}. Delivery not confirmed. ${refusal.detail}. Inspect with tap show ${id}.\n` };
+  }
   return { stdout: "", stderr: `tap send: ${id} is on the bus for ${to}. Delivery not confirmed.${refusal ? ` ${refusal.cause}: ${refusal.detail}.` : ""} Inspect with tap show ${id}; if it is still unread, tap resend ${id} rings it again under the same id.${injection ? " " + injection : ""}\n` };
 }
 if (import.meta.main) {

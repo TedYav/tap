@@ -28,7 +28,7 @@ import { envelopeField } from "./envelope";
 import { atomicWrite, receiptBytes } from "./fsatomic";
 import { reparkLicensed } from "./delivery-custody";
 import { recipientState, recordHarnessQueued } from "./harness-queue";
-import { appendRetryRecord, attemptCount, beginRetryAttempt, retryClosed, retryMarkerPath, returnBodyHome, rowRetry, spentRetryRow, type RetryAdmission } from "./retry";
+import { appendRetryRecord, attemptCount, beginRetryAttempt, isDraftRetry, retryClosed, retryMarkerPath, returnBodyHome, rowRetry, spentRetryRow, type RetryAdmission } from "./retry";
 import { recordLockPark } from "./lock-attribution";
 import { DEFAULT_AGENT_FAMILIES } from "./observe";
 import { loadRegistry, seatMap } from "./registry";
@@ -36,16 +36,40 @@ import { RESET_HELD_LOCK_WAIT_MS, withResetCustody } from "./reset";
 import { assertSentinelRouting, renderSentinel } from "./sentinel";
 import { senderIndexEvidence, spoolRecipientBusHome } from "./remote-target";
 import { reownAfterRepark } from "./spool-reown";
-import { clearReparkPending, markReparkPendingOutcome, stagedIdleHoldOutcome } from "./spool-repark";
+import { urgentDraftPolicy } from "./spool-grace";
+import { clearReparkPending, markReparkPendingOutcome, retryAfterDraftClear, stagedIdleHoldOutcome } from "./spool-repark";
 import { pendingReprobe, stagedIdleEvidence } from "./submit-phase";
 import { stagedIdleWindowSeconds } from "./spool-publication";
 import { cancelCopyMode } from "./tmux";
-import { endPaneCueAfter, flashPane, paneEffectClearVerified, serverEpochNow, spawnDeliverer } from "./spool-park-report";
+import { endPaneCueAfter, flashPane, repairPaneCue, spawnDeliverer } from "./spool-park-report";
 import { emitWaitCue } from "./wait-cues";
+
+type SpoolSubmission = SubmitResult & { firstPastePending?: true };
+
+/** Record the effects of this locked call, including failed paste attempts.
+ * The clear admission spends the marker before the blink. Only a live hold before the first
+ * byte or Enter can turn that marker into a request for ordinary delivery. */
+function submitParkedLocked(pane: string, id: string, wire: string, bound: BoundRecipient,
+  fx: PaneEffects, authority: SubmitAuthority): SpoolSubmission {
+  let clearAdmitted = false, submitAttempted = false;
+  const effects = draftEffects({
+    ...fx,
+    injectText: (...args) => { submitAttempted = true; return fx.injectText(...args); },
+    pressEnter: target => { submitAttempted = true; return fx.pressEnter(target); },
+  }, () => { clearAdmitted = true; });
+  const result = submitVerifyLocked(pane, id, wire, bound, effects, authority);
+  if (!clearAdmitted || submitAttempted || authority.attemptUuid || ("cause" in result && result.cause === "pane_dead")) return result;
+  switch (result.status) {
+    case "band_busy": case "copy_mode": case "rate_limited": case "clearing": case "unverified":
+      return { ...result, firstPastePending: true };
+    default: return result;
+  }
+}
 
 /** A rate refusal without attempt evidence is retryable, for singles and digests.
  *  `markers` overrides the per-id `<id>.attempted` paths (a retry row's own license). */
-function spoolSubmitCode(result: SubmitResult, receiptsDir: string, ids: readonly string[], markers?: readonly string[]): number {
+function spoolSubmitCode(result: SpoolSubmission, receiptsDir: string, ids: readonly string[], markers?: readonly string[]): number {
+  if (result.firstPastePending) return 1;
   if (result.status === "injected") return 0;
   if (result.status === "harness_queued") return 7;
   if (result.status === "unverified") return 5;
@@ -170,14 +194,17 @@ function singleEffectCustody(ctx: DrainContext, id: string, b: SpoolBinding, for
     process.stderr.write(`tap: spool effect for '${id}' left in place at ${stage} — reset custody ${why}\n`);
     return false;
   };
-  const repark = (legacy = false) => {
+  const repark = (reason?: "legacy" | "draft-cleared") => {
     // The write-ahead mark from the pre-submit move already marks this entry, so a
     // busy or fenced refusal leaves the licensed state for the waiter or the watch
     // drain's recoverStrandedReparks; a fence leaves it to reset (tap-c9vlf).
     if (!custody("repark", () => {
+      if (reason === "draft-cleared" && !retryAfterDraftClear(ctx.home, ctx.spoolDir, id, ctx.env)) {
+        event("spool_draft_retry_unavailable", `id=${id}`);
+      }
       try { renameSync(canon, spoolPayload); clearReparkPending(ctx.spoolDir, id, ctx.env, RESET_HELD_LOCK_WAIT_MS); }
       catch { /* An absent or unmoved body is not a replay license. */ }
-      if (legacy) markLegacyNoBinding(ctx.spoolDir, id, ctx.eventLog, ctx.team, ctx.verbLabel, undefined, ctx.env, RESET_HELD_LOCK_WAIT_MS);
+      if (reason === "legacy") markLegacyNoBinding(ctx.spoolDir, id, ctx.eventLog, ctx.team, ctx.verbLabel, undefined, ctx.env, RESET_HELD_LOCK_WAIT_MS);
     })) return;
     const token = reownAfterRepark(ctx.spoolDir, id, ctx.env?.TAP_SPOOL_REOWN_LEASE_SECONDS || "20", Date.now() / 1000, ctx.env);
     if (token) spawnDeliverer({ scriptsDir: ctx.scriptsDir, home: ctx.home, spoolDir: ctx.spoolDir, id, reownToken: token, env: ctx.env });
@@ -188,7 +215,7 @@ function singleEffectCustody(ctx: DrainContext, id: string, b: SpoolBinding, for
     process.stderr.write(`tap: retry row '${id}' kept at ${stage}: its body could not be moved back to payloads/; nothing was deleted\n`);
     return 1;
   };
-  // A same-id retry row (`tap resend`). Observation is rechecked HERE, under the
+  // A same-id retry row (sender or courier). Observation is rechecked here, under the
   // obligation lock the caller holds: a read can land after the park and before
   // this drain, and such a row retires without any pane effect.
   const retry = rowRetry(ctx.spoolDir, id);
@@ -225,9 +252,15 @@ function singleEffectCustody(ctx: DrainContext, id: string, b: SpoolBinding, for
   // a row down the normal path would only re-refuse on .attempted and could
   // never type bytes anyway.
   let idleStagedReason = false;
+  let afterClear = false;
+  let expiredWait = false;
   try {
-    const meta = JSON.parse(readFileSync(join(ctx.spoolDir, `${id}.meta.json`), "utf8")) as { reason?: unknown };
+    const meta = JSON.parse(readFileSync(join(ctx.spoolDir, `${id}.meta.json`), "utf8")) as Record<string, unknown>;
     idleStagedReason = meta?.reason === "staged-idle";
+    afterClear = isDraftRetry(meta);
+    const policy = urgentDraftPolicy(meta, ctx.env);
+    if (policy === "unreadable") return 1;
+    expiredWait = policy === "wait" && Date.now() / 1000 >= Number(meta.draft_deadline_epoch ?? meta.deadline_epoch);
   } catch { /* unreadable metadata: the ordinary authority refuses safely */ }
   // A retry row whose own license is spent (a kill or a refusal after admission) can
   // never ring again. It retires with an `unknown` outcome — the attempt may have rung —
@@ -277,7 +310,7 @@ function singleEffectCustody(ctx: DrainContext, id: string, b: SpoolBinding, for
   };
   const authority: SubmitAuthority = { scriptsDir: ctx.scriptsDir, agentFamilies: new Set(DEFAULT_AGENT_FAMILIES),
     busHome: ctx.home, recipientBusHome: recipientBus, recipient: b.target, registryPath: b.targetRegistry,
-    attemptIds: [id], preserveDraft: false, draftGraceSatisfied: true, forceNoPrompt: force, reprobeOnly: pendingReprobe(ctx.home, id),
+    attemptIds: [id], preserveDraft: afterClear, draftGraceSatisfied: true, forceNoPrompt: force && !afterClear, reprobeOnly: pendingReprobe(ctx.home, id),
     env: ctx.env,
     ...(idleStagedReason ? { idleStaged: true, singleEnter: true } : {}),
     // A retry row admits its first effect through its own license, never the original `.attempted`.
@@ -294,7 +327,7 @@ function singleEffectCustody(ctx: DrainContext, id: string, b: SpoolBinding, for
     if (existsSync(join(ctx.home, "reset.fence.json"))) { custody("pre-submit", () => {}, 1000); return refused; }
     const mode = fx.copyMode?.(b.paneId);
     if (mode?.status !== "normal") {
-      if (mode?.status !== "copy-mode" || authority.reprobeOnly || recordedPermissions(b.targetRegistry, b.target) !== "bypass") return refused;
+      if (mode?.status !== "copy-mode" || afterClear || authority.reprobeOnly || recordedPermissions(b.targetRegistry, b.target) !== "bypass") return refused;
       const paneLock = acquirePaneLock(b.paneId, Number(ctx.env?.TAP_PANE_SUBMIT_LOCK_TIMEOUT ?? 5) * 1000, ctx.env);
       if (!paneLock) return refused;
       try {
@@ -331,8 +364,11 @@ function singleEffectCustody(ctx: DrainContext, id: string, b: SpoolBinding, for
       const fromTeam = from.includes("/") ? from.split("/", 1)[0]! : "";
       const toTeam = to.includes("/") ? to.split("/", 1)[0]! : "";
       authority.sender = from;
-      // A retry rings as ordinary delivery: it inherits no urgency and never interrupts.
-      authority.deliveryFacts = { urgent: !retry && field("urgency") === "urgent", noSpool: false, recipientBound: true, harness: bound.harness };
+      // A forgotten draft can outlive the work the sender wanted to interrupt.
+      // Preserve the original envelope and wire urgency, but let a new turn run.
+      // A staged wire can only finish its idle Enter, even after its reason changes.
+      const urgent = !retry && !idleStagedReason && !expiredWait && field("urgency") === "urgent";
+      authority.deliveryFacts = { urgent, noSpool: false, recipientBound: true, harness: bound.harness };
       wire = renderSentinel({ id, from, to, kind: field("kind"),
         senderIndex: fromTeam && toTeam && fromTeam !== toTeam ? senderIndexEvidence(fromTeam, ctx.env?.TAP_INDEX_HOME) : undefined,
         reply: field("reply") || "expected", urgency: retry ? "" : field("urgency"), path: canon, ...(retry ? { retry: true } : {}) });
@@ -340,18 +376,18 @@ function singleEffectCustody(ctx: DrainContext, id: string, b: SpoolBinding, for
       process.stderr.write(`tap: spool delivery refused: ${error}\n`);
       repark(); return refused;
     }
-    if (!registryMatchesTeam(b.targetRegistry, b.toTeam)) { repark(true); return refused; }
+    if (!registryMatchesTeam(b.targetRegistry, b.toTeam)) { repark("legacy"); return refused; }
     if (boundPaneIdentityState(b.targetRegistry, b.target, b.pane, b.paneId, ctx.env) !== "match") { repark(); return refused; }
     const harness = paneHarnessAt(b.pane, ctx.env);
     if (harness.startsWith("hermes")) { wire = "/queue " + wire; authority.noPromptOk = true; }
     diagnostic.sentinel = wire;
     diagnostic.harness = harness;
-    let submitted: SubmitResult;
+    let submitted: SpoolSubmission;
     const paneLock = acquirePaneLock(b.paneId, Number(ctx.env?.TAP_PANE_SUBMIT_LOCK_TIMEOUT ?? 5) * 1000, ctx.env);
     if (!paneLock) submitted = { status: "lock_busy", detail: "pane submit lock busy" };
     else try {
       if (activeInputForPane(b.paneId, ctx.env) || recoveryHold(b.paneId, ctx.env)) submitted = { status: "recovery_held", detail: "recovery owns pane" };
-      else submitted = submitVerifyLocked(b.pane, id, wire, bound, draftEffects(fx), authority);
+      else submitted = submitParkedLocked(b.pane, id, wire, bound, fx, authority);
     } finally { paneLock.release(); }
     const rc = spoolSubmitCode(submitted, ctx.receiptsDir, [id], retry ? [retryMarkerPath(ctx.home, id, retry.retry)] : undefined);
     // A retry's unverified pass logs its own action, so readers never count it as the original's.
@@ -365,7 +401,7 @@ function singleEffectCustody(ctx: DrainContext, id: string, b: SpoolBinding, for
     // quietly, the manual path owns any follow-up).
     const unverifiedCause = "cause" in submitted ? submitted.cause : undefined;
     const stagedIdle = rc === 5 && !authority.deliveryFacts?.urgent
-      && unverifiedCause !== "pane_dead" && unverifiedCause !== "staged_absent"
+      && unverifiedCause !== "pane_dead" && unverifiedCause !== "staged_absent" && unverifiedCause !== "mixed_input"
       && stagedIdleEvidence(ctx.home, id, retry?.retry);
     const stagedIdleOutcome = { value: "expired" as "held" | "expired" | "busy" };
     // An established staged-idle hold that is held, busy, or undecided is
@@ -439,7 +475,10 @@ function singleEffectCustody(ctx: DrainContext, id: string, b: SpoolBinding, for
           && (!custodyRan || stagedIdleOutcome.value !== "expired");
         if (!recoverableHold && (disposed || !reparkLicensed(ctx.home, id, ctx.env))) terminal = { rc: rc as 5 | 124, detail: "detail" in submitted ? submitted.detail : "", disposed };
       }
-    } else { repark(); lockBusy = submitted.status === "lock_busy"; }
+    } else {
+      repark(submitted.firstPastePending ? "draft-cleared" : undefined);
+      lockBusy = submitted.status === "lock_busy";
+    }
     // A retry's admission is its license marker; its outcome is recorded once the
     // attempt resolves. A refused pass or an established recoverable hold is still pending.
     if (retry && rc !== 1 && !recoverableHold) {
@@ -495,13 +534,22 @@ export async function notifyDigestSenders(ctx: DrainContext, digestId: string, b
 }
 
 /** Keep each real draft-clear key behind the shared submit admission guard. */
-export function draftEffects(fx: PaneEffects): PaneEffects {
-  return { ...fx, clobber: (target, command, binding, backup, beforeEffect) => clobberBand(target, command, binding, {
-    ...DARK_EFFECTS, ...fx,
-    protectInput: fx.protectInput, inputHeld: fx.inputHeld,
-    clearInput: target => beforeEffect?.() === false ? false : (fx.clearInput ?? DARK_EFFECTS.clearInput)!(target),
-    backspace: target => beforeEffect?.() === false ? false : (fx.backspace ?? DARK_EFFECTS.backspace)!(target),
-  }, backup, "") };
+export function draftEffects(fx: PaneEffects, onLiveClear?: () => void): PaneEffects {
+  let admitted = false;
+  return { ...fx, draftClearAdmitted: () => { admitted = true; }, clobber: (target, command, binding, backup, beforeEffect) => {
+    admitted = false;
+    const result = clobberBand(target, command, binding, {
+      ...DARK_EFFECTS, ...fx,
+      protectInput: fx.protectInput, inputHeld: fx.inputHeld,
+    }, backup, "", () => {
+      if (beforeEffect) return beforeEffect();
+      // The urgent path admits before entering the clear loop.
+      admitted = true;
+      return true;
+    });
+    if (admitted && result.kind !== "gone" && result.kind !== "identity") onLiveClear?.();
+    return result;
+  } };
 }
 
 function digestEffectCustody(ctx: DrainContext, b: SpoolBinding, state: InjectState,
@@ -520,14 +568,23 @@ function digestEffectCustody(ctx: DrainContext, b: SpoolBinding, state: InjectSt
       busHome: ctx.home, recipientBusHome: recipientBus, recipient: b.target, registryPath: b.targetRegistry,
       attemptIds: request.attemptIds, preserveDraft: request.preserveDraft, noPromptOk: harness.startsWith("hermes"),
       eventContext: { actor: "courier", log: ctx.eventLog, team: ctx.team, verb: ctx.verbLabel } };
-    let submitted: SubmitResult;
+    let submitted: SpoolSubmission;
     const lock = acquirePaneLock(b.paneId, Number(ctx.env?.TAP_PANE_SUBMIT_LOCK_TIMEOUT ?? 5) * 1000, ctx.env);
     if (!lock) submitted = { status: "lock_busy", detail: "pane submit lock busy" };
     else try {
       if (activeInputForPane(b.paneId, ctx.env) || recoveryHold(b.paneId, ctx.env)) submitted = { status: "recovery_held", detail: "recovery owns pane" };
-      else submitted = submitVerifyLocked(b.pane, request.digestId, (authority.noPromptOk ? "/queue " : "") + request.sentinel, bound, draftEffects(fx), authority);
+      else submitted = submitParkedLocked(b.pane, request.digestId, (authority.noPromptOk ? "/queue " : "") + request.sentinel, bound, fx, authority);
     } finally { lock.release(); }
     const rc = spoolSubmitCode(submitted, ctx.receiptsDir, request.attemptIds);
+    if (submitted.firstPastePending) {
+      // The digest index will be discarded. Each member still has its own
+      // spool body, claim and obligation lock, so it can resume independently.
+      for (const id of request.attemptIds) {
+        const held = withResetCustody(ctx.home, "courier digest draft retry", () =>
+          retryAfterDraftClear(ctx.home, ctx.spoolDir, id, ctx.env));
+        if (!held.ok || !held.value) process.stderr.write(`tap: could not queue draft retry for '${id}'\n`);
+      }
+    }
     if (digestOutcome({ rc, members: state.survivors.length }).canonicalize) {
       const held = withResetCustody(ctx.home, "courier digest", () => {
         for (const id of state.survivors) {
@@ -612,25 +669,6 @@ async function repairOrphans(ctx: DrainContext, candidates?: readonly string[]):
   for (const name of names) {
     ctx.signal?.throwIfAborted();
     if (!name.endsWith(".json") || name.startsWith(".")) continue;
-    const path = join(dir, name);
-    let record: Record<string, unknown>;
-    try {
-      record = JSON.parse(readFileSync(path, "utf8"));
-      if (!record || typeof record !== "object" || Array.isArray(record)) continue;
-    } catch { continue; }
-    const paneId = String(record.pane_id ?? ""), epoch = String(record.server_epoch ?? "");
-    const lock = acquirePaneLock(paneId, 0, ctx.env);
-    if (!lock) continue;
-    try {
-      if (recoveryHold(paneId, ctx.env)) continue;
-      let cleared = false;
-      try { cleared = paneEffectClearVerified(paneId, epoch, ctx.env); } catch { /* Keep the token unless generation changed. */ }
-      if (cleared) rmSync(path, { force: true });
-      else {
-        let current = "";
-        try { current = serverEpochNow(ctx.env); } catch { /* Unknown generation preserves the token. */ }
-        if (epoch && current && current !== epoch) rmSync(path, { force: true });
-      }
-    } finally { lock.release(); }
+    try { repairPaneCue(ctx.home, join(dir, name), ctx.env); } catch { /* Retry on a later scan. */ }
   }
 }

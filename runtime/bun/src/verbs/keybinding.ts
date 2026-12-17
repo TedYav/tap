@@ -323,7 +323,7 @@ export function removeKeybinding(dry: boolean, env = process.env, requireLive = 
   if (requireLive && unlocated.length) throw new TapError(1, "install_unlocated", "restore the XDG_CONFIG_HOME it was installed under and rerun, or tap keybinding remove",
     `a live TAP lookup key (prefix ${unlocated.join(", ")}) came from a config this run cannot locate, perhaps because XDG_CONFIG_HOME changed; nothing was removed`);
   // An unobservable tmux cannot rule out a live key, even when no conf names one (its marker may be out of reach).
-  if (requireLive && live.server === "unobservable") throw new TapError(1, "tmux_unobservable", "start or fix tmux, then rerun",
+  if (requireLive && live.server === "unobservable") throw new TapError(1, "tmux_unobservable", "check 'tmux list-sessions' in this shell. If tmux is missing, restore it on PATH",
     "tmux could not be observed, so a live lookup key cannot be ruled out; nothing was removed");
   // The live bindings go first: if tmux refuses, the files stay so that a retry still finds them.
   const unbound = new Set<string>();

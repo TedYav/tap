@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readlinkSync, rmSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -234,6 +234,57 @@ describe("install-hooks oracle parity (fixture captured once from python3)", () 
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
+    });
+  }
+});
+
+describe("install-hooks preserves user-managed links", () => {
+  test("Claude PermissionRequest still wires and unwires through a settings link", () => {
+    const dir = mkdtempSync(join(tmpdir(), "permission-link-"));
+    try {
+      const path = join(dir, "settings.json"), target = join(dir, "dotfile");
+      const hook = "/repo/hooks/tap-claude-permission.sh";
+      writeFileSync(target, '{"theme":"dark"}');
+      symlinkSync("dotfile", path);
+      for (const mode of ["wire", "unwire"]) {
+        const result = spawnSync(process.execPath, [CLI, "claude-permission", path, hook, mode], { encoding: "utf8" });
+        expect(result.status, result.stderr).toBe(0);
+        expect(readlinkSync(path)).toBe("dotfile");
+        const settings = JSON.parse(readFileSync(target, "utf8"));
+        expect(settings.theme).toBe("dark");
+        expect(settings.hooks.PermissionRequest?.[0]?.hooks[0].command).toBe(mode === "wire" ? hook : undefined);
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  for (const mode of ["claude", "codex-config", "codex-legacy", "cursor"] as const) {
+    test(`${mode} skips linked and dangling files before reading or replacing them`, () => {
+      const dir = mkdtempSync(join(tmpdir(), "hook-link-"));
+      try {
+        const args = TARGET[mode](dir);
+        const target = join(dir, "dotfile");
+        symlinkSync("dotfile", args[1]!);
+        const legacy = { hooks: { SessionStart: [{ hooks: [{ command: CODEX_HOOK }] }] } };
+        const bytes = mode === "codex-config" ? "personal = true\n" : JSON.stringify(legacy);
+        for (const present of [false, true]) {
+          if (present) writeFileSync(target, bytes);
+          const result = spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
+          expect(result.status).toBe(mode === "codex-config" ? 3 : 0);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain(args[1]!);
+          expect(result.stderr).toContain("symlink");
+          expect(result.stderr).toContain("next:");
+          if (mode === "codex-legacy") {
+            expect(result.stderr).not.toContain("did not install the shell guard");
+          } else {
+            expect(result.stderr).toContain("did not install the shell guard");
+            expect(result.stderr).toContain("-f <file>");
+          }
+          expect(readlinkSync(args[1]!)).toBe("dotfile");
+          if (present) expect(readFileSync(target, "utf8")).toBe(bytes);
+          else expect(existsSync(target)).toBe(false);
+        }
+      } finally { rmSync(dir, { recursive: true, force: true }); }
     });
   }
 });

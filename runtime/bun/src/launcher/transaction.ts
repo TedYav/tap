@@ -42,10 +42,10 @@ import { sanitizeComponent } from "./naming";
 import { idlessFreshWarning, pyRepr, recordHasResumeArtifact, resolvedResumeIdentity, seatHarnessEnv } from "./resume-identity";
 import { opencodeStorePath, opencodeStoredSession } from "../opencode-store";
 import { launchPhase, launchTracked } from "./progress";
-import { tapScriptsDir, artifactBun } from "../scripts-dir";
+import { tapScriptsDir } from "../scripts-dir";
 import { inWorkdir, stableSpawnCwd } from "../tmux-spawn-cwd";
 import { restoreSessionPath } from "./session-path";
-import { ownBunArgv } from "../own-bun";
+import { ownBunArgv, ownBunPath } from "../own-bun";
 
 type Row = Record<string, unknown>;
 export type LaunchRecord = SessionRecord & {
@@ -66,6 +66,8 @@ export type TransactionRequest = {
   lifecycle_receipt?: import("../lifecycle-target").LifecycleReceipt;
   native_query?: string | null; live_sessions?: string[] | null; incumbent_live?: boolean;
   expected_row?: Row; expected_team?: string; expected_registry?: string; root?: string;
+  /** An owned rollback must leave a listed seat eligible for the next machine up. */
+  machine_resume?: boolean;
   /** Interactive team-up approval for this exact retained seat instance. */
   approved_instance?: string;
   approved_restart_row?: Row;
@@ -476,14 +478,16 @@ function refuseRevival(record: LaunchRecord): never {
 
 function assertUniqueResume(record: LaunchRecord, selection: Selection, local: Row): void {
   if (!record.harness_session_id) return;
-  const check = (doc: Row, root: string, team: string) => {
+  const check = (doc: Row, team: string, foreignRoot?: string) => {
     for (const [handle, row] of Object.entries(seatRows(doc))) {
       if (!isDict(row) || row.harness !== record.harness || row.harness_session_id !== record.harness_session_id) continue;
-      if (root === selection.rootReal && handle === launchHandle(record)) continue;
+      // Resolving a Git root forks git. Only an otherwise matching claim
+      // with the same handle can be an alias of the selected seat.
+      if (handle === launchHandle(record) && (!foreignRoot || rootForCwd(foreignRoot) === selection.rootReal)) continue;
       throw new TransactionError(`tap up: refusing resume for expected seat ${launchHandle(record)}: native ${record.harness} session id ${record.harness_session_id} already belongs to expected seat ${team}/${handle}`);
     }
   };
-  check(local, selection.rootReal, selection.team);
+  check(local, selection.team);
   // Every enrolled team's acting registry, from the global registry (never ~/.tap/teams.json).
   const seen = new Set([selection.registryLocationReal]);
   for (const { team: name, root, registryLocation } of enrolledTeams()) {
@@ -494,7 +498,7 @@ function assertUniqueResume(record: LaunchRecord, selection: Selection, local: R
     // An old-format registry cannot prove the id is unowned: refuse, never "no owner".
     const refusal = teamRegistryRefusal(registryLocation, doc);
     if (refusal) throw new TransactionError(`${refusal.detail}; next: ${refusal.action}`, undefined, refusal.errorClass);
-    check(doc, rootForCwd(root), string(plain(doc.team).name) || name);
+    check(doc, string(plain(doc.team).name) || name, root);
   }
 }
 
@@ -521,9 +525,9 @@ function seatUpRecord(selection: Selection, handle: string, expected: Row): Laun
 }
 
 export async function resumeSelectedSeat(selection: Selection, handle: string, expected: Row,
-  env: NodeJS.ProcessEnv = process.env, signal?: AbortSignal, scriptDir?: string): Promise<TransactionResult> {
+  env: NodeJS.ProcessEnv = process.env, signal?: AbortSignal, scriptDir?: string, scope: "seat" | "machine" = "seat"): Promise<TransactionResult> {
   const record = seatUpRecord(selection, handle, expected);
-  return launchTransaction({ kind: "seat-up", record, root: selection.rootReal, expected_row: expected,
+  return launchTransaction({ kind: "seat-up", machine_resume: scope === "machine", record, root: selection.rootReal, expected_row: expected,
     expected_team: selection.team, expected_registry: selection.registryLocationReal, script_dir: scriptDir }, env, signal);
 }
 
@@ -534,7 +538,7 @@ export async function resumeSelectedSeat(selection: Selection, handle: string, e
 export async function validateSeatUp(selection: Selection, handle: string, expected: Row, registry: Row,
   env: NodeJS.ProcessEnv = process.env, scriptDir?: string): Promise<void> {
   const record = seatUpRecord(selection, handle, expected);
-  await launchTransaction({ kind: "seat-up", record, root: selection.rootReal, expected_row: expected, dry_run: true, validate_only: true,
+  await launchTransaction({ kind: "seat-up", record, root: selection.rootReal, expected_row: expected, dry_run: true, validate_only: true, json: env.TAP_JSON === "1",
     expected_team: selection.team, expected_registry: selection.registryLocationReal, script_dir: scriptDir }, env);
   assertUniqueResume(record, selection, registry);
 }
@@ -1335,7 +1339,7 @@ export async function launchTransaction(request: TransactionRequest, env: NodeJS
     await request.exact_restart.verify();
   }
   request.script_dir ??= tapScriptsDir();
-  request.worker_bun = artifactBun() ?? (env.TAP_SMOKE_BUN || Bun.which("bun", { PATH: env.PATH }) || undefined);
+  request.worker_bun = ownBunPath(env, env.TAP_SMOKE_BUN) ?? undefined;
   if (!request.dry_run && (!request.worker_bun || !existsSync(resolve(request.script_dir, "../../../runtime/bun/src/launcher/worker.ts")))) {
     throw new TransactionError("native launch helper is unavailable; verify the Bun runtime and TAP installation; next: tap doctor");
   }
@@ -1438,7 +1442,8 @@ export async function launchTransaction(request: TransactionRequest, env: NodeJS
     assertReset(selection, operation, env, true);
     await fenceBarrier("holding-mutation-lock", env, signal);
     evidence = { selection, handle: launchHandle(record), token: "", instance: null, record, vessel: null, backup: { status: "not-needed" },
-      reason: request.kind === "restart" ? "restart_failed" : request.kind === "new" ? "session_replaced" : "repair_failed",
+      reason: request.kind === "seat-up" && request.machine_resume ? "session_stopped"
+        : request.kind === "restart" ? "restart_failed" : request.kind === "new" ? "session_replaced" : "repair_failed",
       output_path: request.output_path ?? "" };
     idlessResumeWarning();
     await reserveTransaction(selection, request, evidence, env, signal);

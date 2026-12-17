@@ -1,7 +1,7 @@
 ---
 user-invocable: false
 name: reply
-description: "When a payload says reply: expected, answer it and settle the inbound."
+description: "Answer a TAP request or report progress while keeping it open."
 argument-hint: "<id> -f <path>"
 allowed-tools: 'Bash, Write'
 role: maker

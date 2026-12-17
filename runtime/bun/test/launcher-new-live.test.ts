@@ -1,3 +1,4 @@
+import { tmuxLaunchConfig } from "./support/tmux-launch";
 // Live check for `tap session launch` (launcher/new.ts): new.ts launches one
 // fake-harness seat on a private tmux socket, with the real SessionStart hook
 // binding it. The receipts, exit status and resulting registry row must equal
@@ -33,7 +34,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function fixture(config = "") {
+function fixture(config = "", existingServer = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "tap-new-live-")));
   roots.push(root);
   const index = join(root, "index"), bus = join(root, ".tap/bus"), registry = join(root, ".tap/team-registry.json");
@@ -46,7 +47,12 @@ function fixture(config = "") {
     TAP_HOME: bus, TAP_TMUX_SOCKET: socket, TAP_LAUNCH_SHELL: "/bin/bash", SHELL: "/bin/bash", PATH: `${root}/bin:${original.PATH}` };
   for (const key of ["TMUX", "TMUX_PANE", "TAP_SELF", "TAP_TMUX_SOCKET_PATH", "TAP_SERVER_EPOCH", "TAP_BOOT_ID", "TAP_LOCK_DIR", "TAP_LAUNCHER", "TAP_JSON"]) delete env[key];
   writeFileSync(join(root, ".bash_profile"), `export PATH='${env.PATH}'\n`);
-  writeFileSync(join(root, ".config/tap/config.toml"), `version = 3\n[presets.testseat]\nharness = "claude"\n${config}`);
+  writeFileSync(join(root, ".config/tap/config.toml"), `version = 3\n[presets.testseat]\nharness = "claude"\n${config}` + (existingServer ? "" : tmuxLaunchConfig(socket, "-L")));
+  if (existingServer) {
+    // The oracle pins the original config digest. Never put a random socket in those bytes.
+    const server = spawnSync(realTmux, ["-L", socket, "start-server", ";", "set-option", "-s", "exit-empty", "off"], { env, encoding: "utf8" });
+    expect(server.status, server.stderr).toBe(0);
+  }
   // Fake Claude: exec's a process the launcher accepts as the harness, and fires
   // the real SessionStart hook once the launcher has published the active row.
   if (process.platform === "linux") copyFileSync("/bin/sleep", join(root, "real/claude"));
@@ -88,7 +94,7 @@ function mask(value: unknown, root: string): unknown {
 }
 
 async function launch(engine: string[], config = "") {
-  const f = fixture(config);
+  const f = fixture(config, true);
   const argv = [...engine, "testseat", "reviewer"];
   const run = spawnSync(argv[0]!, argv.slice(1), { cwd: f.root, env: f.env, encoding: "utf8", timeout: 40_000, killSignal: "SIGKILL" });
   const deadline = Date.now() + 30_000;

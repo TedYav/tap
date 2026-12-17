@@ -28,9 +28,9 @@ import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { mailForwardingGrant } from "./forwarding-teams";
-import { recipientInstance, unresolvedRecipient } from "./recipient-instance";
-import { adoptedInstance, adoptionGrant, currentInstance, loadRegistry, seatMap } from "./registry";
-import { teamRegistryFileRefusal } from "./register-authority";
+import { recipientInstance, recipientInstanceForSeat, unresolvedRecipient } from "./recipient-instance";
+import { adoptedInstance, adoptionGrant, adoptionGrantForSeat, currentInstance, loadRegistry, seatMap, type RegistryDoc } from "./registry";
+import { teamRegistryFileRefusal, teamRegistryRefusal } from "./register-authority";
 import { carrierArgs, writeResult, type ResultPairs } from "./slices/result-pairs";
 
 export const NO_CLEARING_PATH = "no remaining clearing path (CONTRACT.md Cancellation)";
@@ -200,12 +200,11 @@ export function instanceClearingRemedy(
  * registry and reclaims a handle for nothing. Every other load failure keeps
  * the incumbent's silence (adoption ungranted; the binding unresolved).
  */
-function valueDomainRefusal(registryPath: string): string {
-  if (!registryPath) return "";
-  try { loadRegistry(registryPath); return ""; }
+function grantRegistry(registryPath: string): RegistryDoc | string | undefined {
+  try { return loadRegistry(registryPath); }
   catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return /^registry: (number|integer) /.test(message) ? message : "";
+    return /^registry: (number|integer) /.test(message) ? message : undefined;
   }
 }
 
@@ -220,12 +219,16 @@ export function addresseeGrant(input: GrantInput): GrantResult {
     next: `tap cancel ${id}${from ? ` --by ${from}` : ""}`,
     instanceMismatch: false, remedy: { kind: "unknown", next: "", detail: "" },
   };
+  let local: RegistryDoc | undefined;
   for (const reg of new Set([input.registryPath, adoptReg])) {
-    const refused = valueDomainRefusal(reg);
-    if (refused) return { ...r, errorClass: "registry_unreachable", next: "tap doctor", detail: `cannot read the acting registry for '${id}': ${refused}` };
-    // An old-format registry grants nothing, and its refusal is never an overridable not_addressee.
-    const oldStore = reg ? teamRegistryFileRefusal(reg) : null;
+    if (!reg) continue;
+    const doc = grantRegistry(reg);
+    if (typeof doc === "string") return { ...r, errorClass: "registry_unreachable", next: "tap doctor", detail: `cannot read the acting registry for '${id}': ${doc}` };
+    // loadRegistry returns {} for a missing file. Only an actual {} on disk is old_store.
+    const parsed = doc && Object.keys(doc).length ? doc : undefined;
+    const oldStore = parsed ? teamRegistryRefusal(reg, parsed) : teamRegistryFileRefusal(reg);
     if (oldStore) return { ...r, errorClass: "old_store", next: oldStore.action, detail: oldStore.detail };
+    if (adoptReg === input.registryPath) local = parsed;
   }
   let rinst = input.recipientInstance;
   let reg = "";
@@ -239,7 +242,7 @@ export function addresseeGrant(input: GrantInput): GrantResult {
         return { ...r, errorClass: "registry_unreachable", next: "tap doctor",
           detail: `acting registry unreachable — cannot verify recipient instance for '${id}'` };
       }
-      const bound = recipientInstance(reg, actor, rinst);
+      const bound = local ? recipientInstanceForSeat(seatMap(local)[actor], rinst) : recipientInstance(reg, actor, rinst);
       binding = bound.state;
       current = bound.current;
       missing = unresolvedRecipient(actor, input.team || "unknown");
@@ -249,6 +252,8 @@ export function addresseeGrant(input: GrantInput): GrantResult {
   }
   const addressedTeam = input.addressedTeam ?? input.team;
   if (addressedTeam !== input.team || (to !== actor && reg && rinst)) {
+    // The forwarding walk observes stores independently. Recheck adoption afterward.
+    local = undefined;
     const grant = mailForwardingGrant(input.team, reg, actor, addressedTeam, to, rinst);
     if (grant) return { ...r, ok: true, grant: grant.adoptedFrom, actorInstance: grant.actorInstance };
     if (addressedTeam !== input.team) return { ...r, detail: `'${id}' is addressed to '${addressedTeam}/${to}', not '${input.team}/${actor}'` };
@@ -260,7 +265,7 @@ export function addresseeGrant(input: GrantInput): GrantResult {
   } else {
     fork = to;
   }
-  if (fork && adoptionGrant(adoptReg, actor, fork, rinst) === actor) {
+  if (fork && (local ? adoptionGrantForSeat(seatMap(local)[actor], actor, fork, rinst) : adoptionGrant(adoptReg, actor, fork, rinst)) === actor) {
     return { ...r, ok: true, grant: fork };
   }
   if (rinst) {

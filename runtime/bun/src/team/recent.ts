@@ -6,7 +6,6 @@
 // else exited_at, else registered_at; the transcript file's mtime never counts), raised to the
 // roster's dated turn end when that is later. A seat the roster sees working is active now.
 // A team is as recent as its most recent seat, crews included. Undated rows sort last, never fail.
-import { TapError } from "../context";
 import { offlineActivity, type ActivityReader } from "./stale";
 
 type Row = Record<string, unknown>;
@@ -58,42 +57,4 @@ export function recentOrder<T>(rows: readonly T[], activityOf: (row: T) => LastA
   const dated = rows.map(row => ({ row, active: activityOf(row) }));
   dated.sort((a, b) => byRecency(a.active, b.active) || tieBreak(a.row, b.row));
   return count === undefined ? dated : dated.slice(0, count);
-}
-
-// --- -n <n> ------------------------------------------------------------------------
-
-const usage = (action: string, detail: string): never => { throw new TapError(1, "usage_error", action, detail); };
-
-/**
- * Lift `-n <n>` out of argv, refusing a glued spelling (-n5, -n=5), a missing value and anything but a
- * positive integer; the last -n wins. -n takes the word typed after it, and an option word there is a
- * missing value. Run it on takeSeatFilters' rest with `-n` among its pass-through flags, so -n keeps its
- * typed neighbour; `passValues` are the verb's own value flags, kept here with their words. Stops at `--`.
- */
-export function takeCount(argv: readonly string[], action: string, passValues: readonly string[] = []): { count: number | undefined; rest: string[] } {
-  let count: number | undefined;
-  const rest: string[] = [];
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
-    if (arg === "--") { rest.push(...argv.slice(i)); break; }
-    if (arg === "-n") {
-      const value = argv[++i];
-      // A negative number is a bad value rather than an option.
-      if (value === undefined || (value.startsWith("-") && !/^-[0-9]/.test(value))) usage(action, "-n needs a positive integer: the number of rows to keep, e.g. -n 15");
-      const n = /^[0-9]+$/.test(value!) ? Number(value) : NaN;
-      if (!Number.isSafeInteger(n) || n < 1) usage(action, `-n must be a positive integer, got '${value}'`);
-      count = n;
-    } else if (/^-n./.test(arg)) usage(action, "-n takes its value as a separate word: -n <n>");
-    else {
-      rest.push(arg);
-      if (passValues.includes(arg) && i + 1 < argv.length && argv[i + 1] !== "--") rest.push(argv[++i]!);
-    }
-  }
-  return { count, rest };
-}
-
-/** The -n count once the verb's own options are parsed: it limits a --recent listing only. */
-export function recentCount(count: number | undefined, recent: boolean, action: string): number | undefined {
-  if (count !== undefined && !recent) usage(action, "-n limits a --recent listing; add --recent");
-  return count;
 }

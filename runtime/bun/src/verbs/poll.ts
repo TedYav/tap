@@ -19,7 +19,7 @@ import { spoolAuthorized } from "../payload-view";
 import { addresseeGrant, historyDirForBus } from "../addressee-grant";
 import { inboxRows, type InboxFacts } from "../slices/inbox-view";
 import { TapError, observeCallerIdentity, refuseUnanchoredPane, requireActingRegistry } from "../context";
-import { envelopeField, validateEnvelope } from "../envelope";
+import { envelopeField, readEnvelopeHeader, validateEnvelope } from "../envelope";
 import { ageNowEpoch, idAgeSeconds } from "../ids";
 import { quarantinePayload } from "../quarantine";
 import { incomingForwarding } from "../forwarding-teams";
@@ -133,7 +133,7 @@ export function cmdPoll(argv: string[]): number {
       const path = source.parked ? join(bus.home, "spool", `${id}.md`) : bus.payloadPath(id);
       let raw: string;
       try {
-        raw = readFileSync(path, "utf8");
+        raw = readEnvelopeHeader(path);
       } catch {
         process.stderr.write(`tap poll: warning: skipping unreadable payload: ${path}\n`);
         continue;

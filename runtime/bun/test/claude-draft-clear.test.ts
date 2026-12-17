@@ -49,6 +49,32 @@ for (const chip of [false, true]) test(`twelve-line Claude draft clears before v
   if (chip) expect(raw).toContain("capture_status: incomplete");
 });
 
+for (const draft of ["alpha", "alpha\nbeta"])
+for (const lag of [1, 3])
+test(`a delayed Claude repaint still captures ${JSON.stringify(draft)} after ${lag} stale samples`, () => {
+  const home = mkdtempSync(join(tmpdir(), "claude-repaint-")); roots.push(home);
+  let text = draft, painted = draft, stale = 0;
+  const keys: string[] = [];
+  const fx: PaneEffects = {
+    observePane: () => ({ paneId: "%1", session: "fixture", serverEpoch: "srv:1:1", currentCommand: "claude", panePid: "1" }),
+    paneState: () => {
+      if (stale > 0) stale--;
+      else painted = text;
+      return painted ? { state: "busy", text: painted, rows: painted.split("\n"), columns: 100 } : { state: "ready" };
+    },
+    clearInput: () => { keys.push("C-u"); stale = lag; text = text.slice(0, text.lastIndexOf("\n") + 1); return true; },
+    backspace: () => { keys.push("BSpace"); stale = lag; text = text.slice(0, -1); return true; },
+    settle: () => {}, injectText: () => false, inputHasId: () => false, pressEnter: () => false,
+  };
+  const verdict = clobberBand("%1", "claude", undefined, fx,
+    { directory: home, handle: "peer", payloadId: "repaint", pane: "%1" }, "");
+  expect(verdict.kind).toBe("cleared");
+  expect(keys).toEqual(draft.includes("\n") ? ["C-u", "BSpace", "C-u"] : ["C-u"]);
+  if (verdict.kind !== "cleared") return;
+  expect(verdict.incomplete).toBeUndefined();
+  expect(inputBackupBody(readFileSync(verdict.backupPath!, "utf8"))).toBe(draft);
+});
+
 test("an unchanging long Claude draft retains the eight-cycle no-progress bound", () => {
   const home = mkdtempSync(join(tmpdir(), "claude-stalled-")); roots.push(home);
   const text = Array.from({ length: 20 }, () => "unchanged").join("\n");

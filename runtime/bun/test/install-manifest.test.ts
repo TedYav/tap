@@ -55,7 +55,9 @@ test("tomlBaselines matches python3 tomllib's recorder booleans on the captured 
 test("the recorder reads baselines INSIDE the user's own containers", () => {
   const repo = join(import.meta.dir, "..");
   const home = mkdtempSync(join(tmpdir(), "e2-baselines-"));
-  const claude = join(home, "claude"), codex = join(home, "codex");
+  const claude = join(home, "claude"), codex = join(home, "codex"), cursor = join(home, "cursor");
+  mkdirSync(cursor);
+  writeFileSync(join(cursor, "hooks.json"), JSON.stringify({ version: 1, hooks: { sessionStart: [] } }));
   mkdirSync(claude, { recursive: true });
   mkdirSync(codex, { recursive: true });
   // A user's own SessionStart hook must not be recorded as one TAP created.
@@ -66,13 +68,14 @@ test("the recorder reads baselines INSIDE the user's own containers", () => {
   const r = Bun.spawnSync([Bun.which("bun")!, join(import.meta.dir, "../src/install-manifest.ts"), "--init"], {
     env: {
       ...process.env, TAP_INSTALL_REPO: repo, TAP_INSTALL_MANIFEST: manifestPath,
-      TAP_RECORD_CLAUDE_HOME: claude, TAP_RECORD_CODEX_HOME: codex,
+      TAP_RECORD_CLAUDE_HOME: claude, TAP_RECORD_CODEX_HOME: codex, TAP_RECORD_CURSOR_HOME: cursor,
     },
     stdin: "ignore",
   });
   expect(r.exitCode).toBe(0);
   const baselines = (JSON.parse(readFileSync(manifestPath, "utf8")) as { container_baselines: Record<string, unknown> }).container_baselines;
-  expect(baselines[join(claude, "settings.json")]).toEqual({ hooks: false, events: ["PreToolUse"] });
+  expect(baselines[join(claude, "settings.json")]).toEqual({ hooks: false, events: ["PreToolUse", "PermissionRequest"] });
+  expect(baselines[join(cursor, "hooks.json")]).toEqual({ hooks: false, events: ["beforeShellExecution"] });
   expect(baselines[join(codex, "config.toml")]).toEqual({ hooks: false, features: true, features_hooks: true });
 });
 

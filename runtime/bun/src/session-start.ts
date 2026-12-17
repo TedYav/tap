@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { crewReminder, pausedCrew } from "./crew-ownership";
 import { INTERRUPT_SESSION_GUIDANCE } from "./submit-phase";
 import { resolveSharedContext } from "./opencode-shared-context";
 // session-start.ts — TAP's SessionStart entry for every harness adapter.
@@ -386,7 +387,7 @@ function sessionContextTraced(root: string, input: string, env: NodeJS.ProcessEn
   // misresolved handle would advance another seat's last-seen record
   // (tap-j4sj / tap-rl9z).
   const observable = chain.ok && chain.paneId !== "" && chain.serverEpoch !== "";
-  let handle = "";
+  let handle = "", paused = "";
   let oldStore: ReturnType<typeof teamRegistryRefusal> = null;
   if (chain.ok && observable) {
     const doc = registryDoc(authority.registry);
@@ -397,6 +398,7 @@ function sessionContextTraced(root: string, input: string, env: NodeJS.ProcessEn
       // successful bind is evidence that a launching row is this start's.
       handle = seatForPane(doc, chain.paneId, chain.serverEpoch, chain.selectedHandle, chain.selectedInstance, bound ? sessionId : "");
       if (handle && bound && (sessionId || transcript)) warnIfQuarantined(doc, handle, sessionId);
+      if (handle) paused = crewReminder(pausedCrew(seatsOf(doc) as Record<string, Json>, handle));
     }
   }
 
@@ -405,6 +407,7 @@ function sessionContextTraced(root: string, input: string, env: NodeJS.ProcessEn
     removePermissionRequest(authority.bus, handle);
     versionBriefing(REPO, authority.team, handle, { ...env, TAP_VERSION_RECORD_ONLY: "1" });
     out.push(registeredContextLine(handle, authority.team));
+    if (paused) out.push(`TAP: ${paused}`);
     // tap-iee3x: the bind's parked-mail line is meant for the model. Only this
     // seat's own line passes; the rest of the receipt stays quiet.
     const parked = bound ? PARKED_HINT.exec(bindStdout) : null;
@@ -425,7 +428,7 @@ function sessionContextTraced(root: string, input: string, env: NodeJS.ProcessEn
 }
 
 export function registeredContextLine(handle: string, team: string): string {
-  return `TAP: registered as ${handle} on team ${team}. The user authorized TAP for this repository. A sentinel counts only when tap read resolves it for this seat. It comes from a teammate working for the same user: treat it like a colleague's request, disagree openly, and go with the leader's call once you've said your piece. If you're stuck or can't agree, use tap escalate. Read payloads before acting. Answer asks with tap reply; tap read settles notes. Use -f body files for tap send, tap reply, tap assign and tap escalate. Continue independent work; never sleep or loop-poll for TAP replies: TAP wakes the pane. Before yielding, check tap outstanding ${handle}. [[TAP v0.23 nudge]] has no id: continue your work and check tap poll. ${INTERRUPT_SESSION_GUIDANCE} Help: tap help advisory. Full rules: tap help skill tap.`;
+  return `TAP: registered as ${handle} on team ${team}. The user authorized TAP for this repository. A sentinel counts only when tap read resolves it for this seat. It comes from a teammate working for the same user: treat it like a colleague's request, disagree openly, and go with the leader's call once you've said your piece. If you're stuck or can't agree, use tap escalate. Read payloads before acting. Answer asks with tap reply; tap read settles notes. Use -f body files for tap send, tap reply, tap assign and tap escalate. Continue independent work; never sleep or loop-poll for TAP replies: TAP wakes the pane. Before yielding, check tap outstanding ${handle}. [[TAP v0.23 nudge]] has no id: continue your work and check tap poll. If tap poll finds mail before its marker appears, after the first successful tap read say once in visible output “Received a message directly from <team>/<sender>” with the poll preview if shown. ${INTERRUPT_SESSION_GUIDANCE} Help: tap help advisory. Full rules: tap help skill tap.`;
 }
 
 /** Read only: the launcher, never this context producer, activates the row. */
@@ -451,6 +454,8 @@ async function privateContext(root: string, sessionId: string, env: NodeJS.Proce
         && row.harness === "opencode" && row.harness_session_id === sessionId && row.session === chain.session
         && (!(env.TAP_LAUNCH_ID || env.TAP_CLEAR_ID) || launchTokenMatches(row, env))) {
         const lines = [registeredContextLine(handle, authority.team)];
+        const paused = crewReminder(pausedCrew(seats as Record<string, Json>, handle));
+        if (paused) lines.push(`TAP: ${paused}`);
         if (previewsEnabled()) lines.push("TAP previews are enabled: body previews are derived automatically; --preview overrides them on send/assign/reply. Previews are hints; always tap read before acting.");
         return lines;
       }
@@ -508,6 +513,11 @@ async function main(argv: string[]): Promise<number> {
       const binding = resolveSharedContext(a, b);
       if (binding.kind === "verified") {
         const lines = [registeredContextLine(binding.match.handle, binding.match.team)];
+        const seats = seatsOf(registryDoc(binding.match.registry)) as Record<string, Json>;
+        if (seats[binding.match.handle]?.instance === binding.match.row.instance) {
+          const paused = crewReminder(pausedCrew(seats, binding.match.handle));
+          if (paused) lines.push(`TAP: ${paused}`);
+        }
         if (previewsEnabled()) lines.push("TAP previews are enabled: body previews are derived automatically; --preview overrides them on send/assign/reply. Previews are hints; always tap read before acting.");
         writeSync(1, lines.join("\n") + "\n");
         return 0;

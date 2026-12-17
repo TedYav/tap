@@ -1,3 +1,4 @@
+import { crewReminder, pausedCrew } from "../crew-ownership";
 import { detachedReceipt } from "./attach-policy";
 // `tap session resume --all` / `tap team up`: the whole cohort command.
 // One namespace + generation snapshot, the only/except complement, every
@@ -236,8 +237,13 @@ export async function resumeAll(options: Options, cwd: string, deps: ResumeAllDe
   // never completion order: the caller's preview and viewer plan must not
   // shuffle run to run.
   const flushCameUp = (): void => {
-    if (!deps.onCameUp) return;
-    for (const seat of cameUpByPosition) if (seat) deps.onCameUp(seat.handle, seat.session);
+    const rows = Object.fromEntries(state.entries);
+    for (const seat of cameUpByPosition) if (seat) {
+      deps.onCameUp?.(seat.handle, seat.session);
+      if (options.json) continue;
+      const hint = crewReminder(pausedCrew(rows, seat.handle));
+      if (hint) out(`tap team up: ${seat.handle} — ${hint}`);
+    }
   };
   const fatals = aborted.slice().sort((a, b) => a.position - b.position);
   if (fatals.length > 0) {

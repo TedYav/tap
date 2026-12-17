@@ -7,13 +7,22 @@ import { basename, dirname, join, resolve } from "node:path";
 import { ensureAscii } from "./fsatomic";
 import { acquireNoFollowLock } from "./remind-lock";
 import { artifactBun, runtimeModule } from "./scripts-dir";
-import { ownBunFlags } from "./own-bun";
+import { ownBunFlags, ownBunPath } from "./own-bun";
 
 const CAP = 300 * 1024, MAX_LINE = 4096;
 // A one-shot writer runs inside its caller's 200 ms budget and never waits;
 // an operation's shared writer is off the caller's path and can.
 let lockWaitMs = 0;
 const SECRET = /key|token|secret|password|passwd|credential|authorization/i;
+// A Claude budget such as 128000 also occurs in ISO fractional seconds.
+// Filter the source entry, never the digits: a second, secret entry can match.
+function masksText(key: string, value: string | undefined): value is string {
+  if (!value || !SECRET.test(key)) return false;
+  if (key === "CLAUDE_CODE_MAX_OUTPUT_TOKENS" || key === "MAX_THINKING_TOKENS") {
+    return !/^(?:0|[1-9]\d*)$/.test(value) || !Number.isSafeInteger(Number(value));
+  }
+  return true;
+}
 const OMIT = new Set(["prompt", "initial_prompt", "argv", "shell_command", "harness_env", "passthrough"]);
 const ROW_KEYS = ["status", "status_reason", "delivery", "session", "harness", "harness_session_id",
   "transcript_path", "registered_from_worktree", "instance", "pane", "pane_id", "boot_id", "server_epoch"];
@@ -61,7 +70,7 @@ function writer(env: NodeJS.ProcessEnv, scriptsDir?: string): [string, string[]]
   // only the compiled router, whose own path is virtual, takes the shipped one.
   const self = import.meta.path.startsWith("/$bunfs/") ? runtimeModule("src/startup-trace.ts") : resolve(import.meta.dir, "startup-trace.ts");
   const worker = scriptsDir ? resolve(scriptsDir, "../../../runtime/bun/src/startup-trace.ts") : self;
-  const bun = artifactBun() ?? (scriptsDir ? env.TAP_SMOKE_BUN || Bun.which("bun", { PATH: env.PATH }) : process.execPath);
+  const bun = scriptsDir ? ownBunPath(env, env.TAP_SMOKE_BUN) : artifactBun() ?? process.execPath;
   return bun ? [bun, [...ownBunFlags(bun), worker]] : null;
 }
 
@@ -110,7 +119,7 @@ function writeStream(operation: Operation, op: string, args: Fields, env: NodeJS
     // A one-shot writer ran with the caller's env as it stood at the call:
     // its secret values and its log root. The shared child started earlier,
     // so each packet carries both.
-    const secrets = Object.entries(env).filter(([key, value]) => value && SECRET.test(key)).map(([, value]) => value);
+    const secrets = Object.entries(env).filter(([key, value]) => masksText(key, value)).map(([, value]) => value);
     const place = Object.fromEntries(PLACE_KEYS.map(key => [key, env[key] ?? null]));
     const line = JSON.stringify({ op, args, context: context ? JSON.stringify(context) : null, secrets, place }) + "\n";
     if (stream.sent + line.length > STREAM_CAP) return;
@@ -181,7 +190,7 @@ function clean(value: unknown): unknown {
   if (typeof value === "string") {
     let text = value;
     for (const [key, secret] of Object.entries(process.env)) {
-      if (SECRET.test(key) && secret) text = text.split(secret).join("<redacted>");
+      if (masksText(key, secret)) text = text.split(secret).join("<redacted>");
     }
     for (const secret of callerSecrets) text = text.split(secret).join("<redacted>");
     text = text.replace(/(\b\S*(?:key|token|secret|password)\S*\s*[=:]\s*)\S+/gi, "$1<redacted>");

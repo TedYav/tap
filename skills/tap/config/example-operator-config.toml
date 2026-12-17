@@ -4,7 +4,7 @@
 # details removed. It is NOT the best or the only way to configure TAP, and it
 # is not a default: nothing loads this file. Read it for ideas (how presets are
 # named, how calibration notes and roles are written down), then build your own
-# with `/tap:config-wizard` or `tap setup --machine`.
+# with `/tap:setup` or `tap setup --machine`.
 #
 # What to notice:
 #   - One preset per model-and-effort combination this operator actually uses,

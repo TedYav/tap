@@ -218,10 +218,10 @@ case "$1" in
 esac
 `;
 
-function seatFixture(overrides: Record<string, unknown> = {}, tmuxSh = SEAT_TMUX) {
+function seatFixture(overrides: Record<string, unknown> = {}, tmuxSh = SEAT_TMUX, handle = "scout") {
   const fx = fixture({ tmuxSh, registry: {
     schema: "0.20", team: { name: "u1", worktree_root: "REALROOT" }, seats: {
-      scout: { harness: "codex", status: "active", delivery: "pane", session: "demo/scout", pane: "demo/scout:0.0",
+      [handle]: { harness: "codex", status: "active", delivery: "pane", session: "demo/scout", pane: "demo/scout:0.0",
         pane_id: "%11", server_epoch: "srv:900:100", boot_id: "boot:2", instance: "seat-instance", ...overrides },
     },
   } });
@@ -231,6 +231,40 @@ function seatFixture(overrides: Record<string, unknown> = {}, tmuxSh = SEAT_TMUX
 }
 
 describe("seat doctor", () => {
+  test("a healthy crew can get matching capture later without another launch", () => {
+    const fx = seatFixture({ crew: true, crew_owner: "lead", crew_owner_instance: "lead-one",
+      preset: { name: "astra", source_path: "private-path" }, model: "fixture",
+      crew_identity_capture: { decision: "unavailable", reason: "private-reason" } });
+    const registry = join(fx.worktree, ".tap/team-registry.json");
+    const before = stateDigest(fx);
+    const initial = runDoctor(fx, ["scout"], fx.env);
+    expect(initial.rc, initial.err).toBe(0);
+    expect(initial.out).toContain("scout: healthy");
+    expect(initial.out).toContain("registry.crew_identity_capture: unavailable");
+    expect(initial.out).not.toContain("private-");
+    expect(stateDigest(fx)).toBe(before);
+
+    const doc = JSON.parse(readFileSync(registry, "utf8"));
+    doc.seats.scout.harness_session_id = "private-id";
+    for (const [decision, observed, expected] of [
+      ["accepted", "private-other", "mismatch"], ["accepted", "", "mismatch"],
+      ["quarantined", "private-id", "quarantined"], ["accepted", "private-id", "accepted"],
+    ]) {
+      doc.seats.scout.crew_identity_capture = { decision, observed_harness_session_id: observed };
+      writeFileSync(registry, JSON.stringify(doc));
+      const digest = stateDigest(fx);
+      const result = runDoctor(fx, ["scout", "--json"], fx.env);
+      expect(result.rc, result.err).toBe(0);
+      expect(result.err).toBe("");
+      expect(result.out).not.toContain("private-");
+      const report = JSON.parse(result.out);
+      expect(report.evidence).toContainEqual({ source: "registry", fact: "crew_identity_capture", value: expected });
+      expect(report.evidence).toContainEqual({ source: "registry", fact: "crew", value: {
+        team: "u1", instance: "seat-instance", owner: "lead", owner_instance: "lead-one", harness: "codex", model: "fixture", preset: "astra" } });
+      expect(stateDigest(fx)).toBe(digest);
+    }
+  });
+
   test("an unreadable operator hold cannot block doctor on a FIFO", () => {
     const fx = seatFixture();
     const env = doctorEnv(fx, fx.env);
@@ -270,6 +304,17 @@ describe("seat doctor", () => {
     expect(stateDigest(fx)).toBe(before);
   });
 
+  test("an idle agy slash picker does not suggest a stuck turn or print the draft", () => {
+    const fx = seatFixture({ harness: "agy" }, SEAT_TMUX.replace("codex", "agy"));
+    writeFileSync(fx.frame, readFileSync(join(import.meta.dir, "fixtures/agent-state/agy/slash-picker.txt")));
+    const run = runDoctor(fx, ["scout", "--json"], fx.env);
+    expect(run.rc, run.err).toBe(0);
+    const report = JSON.parse(run.out);
+    expect(report.verdict).toBe("healthy");
+    expect(report.evidence).toContainEqual({ source: "pane", fact: "rule", value: "slash_picker" });
+    expect(run.out).not.toContain("/demo-");
+  });
+
   test("working remains protected even when no file progress can be checked", () => {
     const fx = seatFixture();
     const run = runDoctor(fx, ["scout", "--json"], { ...fx.env, DOCTOR_TITLE: "⠹ tap" });
@@ -299,6 +344,21 @@ describe("seat doctor", () => {
     expect(JSON.parse(run.out)).toMatchObject({ verdict: "severed", evidence: expect.arrayContaining([
       { source: "pane", fact: "rule", value: "model_capacity" },
     ]) });
+  });
+
+  test("Claude context exhaustion advises compact without taking action", () => {
+    const fx = seatFixture({ harness: "claude" }, SEAT_TMUX.replace("codex", "claude"));
+    writeFileSync(fx.frame, readFileSync(join(import.meta.dir, "fixtures/agent-state/errors/claude-context-limit.ansi")));
+    const before = stateDigest(fx);
+    const run = runDoctor(fx, ["scout", "--json"], fx.env);
+    expect(run.rc, run.err).toBe(2);
+    expect(JSON.parse(run.out)).toMatchObject({ verdict: "severed", action: "tap compact scout", evidence: expect.arrayContaining([
+      { source: "pane", fact: "rule", value: "context_limit" },
+    ]) });
+    const human = runDoctor(fx, ["scout"], fx.env);
+    expect(human.rc, human.err).toBe(2);
+    expect(human.out).toContain("next: tap compact scout");
+    expect(stateDigest(fx)).toBe(before);
   });
 
   test("capture failure is not checked, never healthy or gone", () => {
@@ -418,6 +478,46 @@ describe("seat doctor", () => {
     expect(JSON.parse(run.out).verdict).toBe("thinking");
   });
 
+  test("human seat doctor counts only repeated unavailable payloads and links to every ID in JSON", () => {
+    const fx = seatFixture({ crew: true, harness_session_id: "native",
+      crew_identity_capture: { decision: "accepted", observed_harness_session_id: "native" } }, SEAT_TMUX, "help");
+    const dir = join(fx.bus, "receipts");
+    const missing = (id: string) => writeFileSync(join(dir, `${id}.unconfirmed`),
+      JSON.stringify({ id, status: "unconfirmed", effect: "possible" }));
+    missing("other-1");
+    const single = runDoctor(fx, ["help"], fx.env);
+    expect(single.out).toContain("  not checked: delivery evidence: payload unavailable for other-1\n");
+    expect(single.out).not.toContain("--json");
+
+    writeFileSync(join(dir, "other-2.unconfirmed"), "invalid");
+    missing("other-3");
+    writeFileSync(join(dir, "other-4.unconfirmed"), "invalid");
+    missing("other-5");
+    const before = stateDigest(fx);
+    const human = runDoctor(fx, ["help"], fx.env);
+    const summary = "delivery evidence: 3 payloads unavailable. List IDs with tap doctor --json -- help";
+    expect(human.out).toContain(summary);
+    expect(human.out).not.toMatch(/other-[135]/);
+    expect(human.out).toContain("registry.crew_identity_capture: accepted");
+    const json = runDoctor(fx, ["--json", "--", "help"], fx.env);
+    expect([human.rc, json.rc, human.err, json.err]).toEqual([0, 0, "", ""]);
+    const report = JSON.parse(json.out);
+    expect(report).toMatchObject({ handle: "help", verdict: "healthy" });
+    const diagnostics: string[] = report.not_checked;
+    const delivery = diagnostics.filter(line => line.startsWith("delivery evidence:"));
+    expect(delivery.slice().sort()).toEqual([
+      ...["other-1", "other-3", "other-5"].map(id => `delivery evidence: payload unavailable for ${id}`),
+      ...["other-2", "other-4"].map(id => `delivery evidence: unreadable unconfirmed receipt ${id}`),
+    ]);
+    // Receipt enumeration order is filesystem-dependent. Keep the first position and every other caveat.
+    const repeated = diagnostics.filter(line => line.includes("payload unavailable for"));
+    const expected = diagnostics.filter(line => !repeated.slice(1).includes(line));
+    expected[expected.indexOf(repeated[0]!)] = summary;
+    expect(human.out.split("\n").filter(line => line.startsWith("  not checked: ")))
+      .toEqual(expected.map(line => `  not checked: ${line}`));
+    expect(stateDigest(fx)).toBe(before);
+  });
+
   test("later current-instance processing wins over an unverified delivery, with stale and forced controls", () => {
     const fx = seatFixture();
     const id = "message-1";
@@ -451,7 +551,8 @@ describe("seat doctor", () => {
   });
 
   test("registry replacement and a server generation change invalidate the captured diagnosis", () => {
-    const fx = seatFixture();
+    const fx = seatFixture({ crew: true, harness_session_id: "native",
+      crew_identity_capture: { decision: "accepted", observed_harness_session_id: "native" } });
     const registry = join(fx.worktree, ".tap/team-registry.json");
     const replacement = join(fx.dir, "replacement.json");
     const doc = JSON.parse(readFileSync(registry, "utf8"));
@@ -460,9 +561,11 @@ describe("seat doctor", () => {
     const moved = runDoctor(fx, ["scout", "--json"], { ...fx.env, DOCTOR_CHANGED_REGISTRY: replacement, DOCTOR_REGISTRY: registry });
     expect(moved.rc).toBe(1);
     expect(JSON.parse(moved.out).verdict).toBeNull();
+    expect(moved.out).not.toContain("crew_identity_capture");
     const generation = runDoctor(fx, ["scout", "--json"], { ...fx.env, DOCTOR_CAPTURED: join(fx.dir, "captured"), TAP_SERVER_EPOCH: undefined });
     expect(generation.rc).toBe(1);
     expect(JSON.parse(generation.out).verdict).toBeNull();
+    expect(generation.out).not.toContain("crew_identity_capture");
   });
 
   test("a stored gone label is not evidence that the pane is absent", () => {
@@ -488,6 +591,14 @@ describe("seat doctor", () => {
     ]) });
   });
 
+  test("OpenCode Commands suggests closing the search", () => {
+    const fx = seatFixture({ harness: "opencode" }, SEAT_TMUX.replace("codex", "opencode"));
+    writeFileSync(fx.frame, readFileSync(join(import.meta.dir, "fixtures/opencode-capture/commands-sidebar-160.txt")));
+    const run = runDoctor(fx, ["scout", "--json"], fx.env);
+    expect(run.rc).toBe(2);
+    expect(JSON.parse(run.out).action).toContain("close the OpenCode search menu with Escape");
+  });
+
   test("OpenCode shell mode names its own recovery rather than a permission decision", () => {
     const fx = seatFixture({ harness: "opencode" }, SEAT_TMUX.replace("codex", "opencode"));
     writeFileSync(fx.frame, readFileSync(join(import.meta.dir, "fixtures/opencode-capture/shell-mode-staged-160.ansi")));
@@ -508,12 +619,7 @@ describe("seat doctor", () => {
   });
 
   test("a handle named help is data, while --help retains the canonical page", () => {
-    const fx = seatFixture();
-    const path = join(fx.worktree, ".tap/team-registry.json");
-    const doc = JSON.parse(readFileSync(path, "utf8"));
-    doc.seats.help = doc.seats.scout;
-    delete doc.seats.scout;
-    writeFileSync(path, JSON.stringify(doc));
+    const fx = seatFixture({}, SEAT_TMUX, "help");
     const target = runDoctor(fx, ["help"], fx.env);
     expect(target.rc, JSON.stringify(target)).toBe(0);
     expect(target.out).toContain("help: healthy");

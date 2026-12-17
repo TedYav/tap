@@ -21,7 +21,7 @@
 //       evaluator would be a second engine for a value nobody writes).
 
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -78,6 +78,7 @@ function seamsOf(w: World, effects: string[][], stderr: string[]): BlockedSeams 
     leaseSet: (pairs) => {
       effects.push(["set", ...pairs.flatMap(([k, v]) => [k, v])]);
       if (w.set_rc === 0) for (const [k, v] of pairs) lease[k] = v;
+      return w.set_rc;
     },
     leaseCurrent: () => { const seq = w.lease_current; return seq[Math.min(leaseCalls++, seq.length - 1)]!; },
     seatActive: (h) => tick === null || tick.handles.includes(h),
@@ -109,9 +110,11 @@ function run(c: Case): { rc: number; stdout: string; stderr: string; effects: st
   return { rc: r.rc, stdout: r.touched.map((h) => `${h}\n`).join("").replace(/\n+$/, ""), stderr: stderr.join(""), effects };
 }
 
-interface Ruled { cls: "R1" | "R2" | "R2b"; rc?: number; stdout?: string; stderr: string | RegExp; effects?: string[][]; incumbent?: RegExp }
+interface Ruled { cls: "R1" | "R2" | "R2b" | "stale"; rc?: number; stdout?: string; stderr: string | RegExp; effects?: string[][]; incumbent?: RegExp }
 
 const R: Record<string, Ruled> = {
+  // The incumbent sent even after the lease rejected its transition.
+  "set-refused": { cls: "stale", stdout: "", stderr: "", effects: [["set", "blocked_map", "{}", "blocked_exempt", '["r"]']] },
   // R1: bash's `[: abc: integer expected` becomes one line; the seat reads as not due
   "now-not-integer": { cls: "R1", stderr: "tap watch: now is not an integer: \"abc\"\n" },
   "since-non-int-with-activity": { cls: "R1", stderr: "tap watch: blocked_map[r].since is not an integer: \"x\"\n" },
@@ -175,7 +178,7 @@ describe("a continue send that cannot be attempted is a reported send, not the e
     const map = "{\"r\":{\"reason\":\"api_error\",\"since\":1800,\"reset_at\":0},\"s\":{\"reason\":\"api_error\",\"since\":1800,\"reset_at\":0}}";
     const effects: string[][] = []; const stderr: string[] = [];
     const s: BlockedSeams = {
-      leaseField: () => "", leaseSet: (pairs) => { effects.push(["set", ...pairs.map(([k]) => k)]); }, leaseCurrent: () => true, seatActive: () => true,
+      leaseField: () => "", leaseSet: (pairs) => { effects.push(["set", ...pairs.map(([k]) => k)]); return 0; }, leaseCurrent: () => true, seatActive: () => true,
       seatState: () => ({ out: "idle-at-prompt", ok: true }), windowActivity: () => "0\n", peek: () => "claude\n> \n",
       sendContinue: (h) => { effects.push(["send", h]); return { rc: 1, err: "ENOTDIR: not a directory, mkdir '<bus>/watch'" }; },
       continueTemplate: () => TEMPLATE, stderr: (line) => { stderr.push(`${line}\n`); },
@@ -242,4 +245,40 @@ describe("the pure pieces", () => {
     expect(blockedHandles("[\"x y\"]")).toEqual(["x", "y"]);
     expect(() => blockedHandles("5")).toThrow(/not iterable/);
   });
+});
+
+test("only the tick that commits a due timer can send its continue", () => {
+  const bus = mkdtempSync(join(tmpdir(), "blocked-claim."));
+  const map = JSON.stringify({ r: { reason: "api_error", since: 100, reset_at: 0 } });
+  const arm = join(bus, "watch", "arm.json");
+  const initial = { armed_at: 100, blocked_map: map, blocked_exempt: [] };
+  const save = (record: object) => writeFileSync(arm, JSON.stringify(record));
+  const sends: string[] = [], errors: string[] = [];
+  try {
+    mkdirSync(join(bus, "watch"));
+    const base = realBlockedSeams({ bus, scripts: bus, registry: join(bus, "registry.json"), now: "220" });
+    const tick = (tag: string, duringRead = () => {}) => processBlocked("100", "220", "lead", map, "[]", {
+      ...base, seatActive: () => true, windowActivity: () => "0", continueTemplate: () => TEMPLATE,
+      seatState: () => { duringRead(); return { out: "idle-at-prompt", ok: true }; },
+      sendContinue: () => { sends.push(tag); return { rc: 0, err: "" }; }, stderr: line => errors.push(line),
+    }, {});
+    save(initial);
+    tick("late", () => { tick("first"); });
+    expect(sends).toEqual(["first"]);
+    for (const replacement of [{ ...initial, armed_at: 101 }, { ...initial, blocked_map: "{}" }, { ...initial, blocked_exempt: ["s"] }]) {
+      save(initial);
+      tick("superseded", () => save(replacement));
+      expect(JSON.parse(readFileSync(arm, "utf8"))).toEqual(replacement);
+      expect(sends).toEqual(["first"]);
+    }
+    save(initial);
+    // A directory at the staging lock path makes the write refuse without waiting.
+    const broken = join(bus, "broken");
+    renameSync(arm + ".lock", broken);
+    mkdirSync(arm + ".lock");
+    expect(tick("uncommitted").rc).toBe(1);
+    expect(errors.join("\n")).toContain("blocked");
+    expect(sends).toEqual(["first"]);
+    expect(JSON.parse(readFileSync(arm, "utf8"))).toEqual(initial);
+  } finally { removeScratchTree(bus); }
 });

@@ -563,3 +563,15 @@ test("a drift observation on a pre-flip index never resolves a legacy team from 
   expect(r.stderr).not.toContain("cd ");
   expect(r.stderr).not.toContain("registered as");
 });
+
+test("age alone does not imply a dead recipient and a malformed queued ask is never a note", () => {
+  const f = fixture();
+  const note = f.payload("789012345678", "reply: settle-only\n");
+  const bad = f.payload("123456789012", "reply: optional\n", true);
+  const r = f.recorded(["--stale", "500"]);
+  expect(r.code).toBe(0);
+  expect(r.out).toContain(note + "  peer  note");
+  expect(r.out).toContain(bad + "  peer  unsanctioned reply:optional");
+  expect(r.out).toContain("Age alone says nothing about availability");
+  expect(r.out).toContain("tap cancel <id>");
+});

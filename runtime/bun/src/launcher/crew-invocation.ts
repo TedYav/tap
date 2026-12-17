@@ -69,7 +69,12 @@ function supersede(doc: JsonMap, seats: JsonMap, env: NodeJS.ProcessEnv): void {
 }
 
 /** Conversation selectors a crew tail may not carry, beyond Claude's fork-owned flags. OpenCode's are dropped instead. */
-const CREW_SELECTOR_FLAGS: Record<string, string[]> = { cursor: ["--resume", "--continue"], agy: ["--conversation", "--continue", "-c"], hermes: ["--resume", "-r", "--continue", "-c"] };
+const CREW_SELECTOR_FLAGS: Record<string, string[]> = {
+  cursor: ["--resume", "--continue"],
+  // AGY accepts either dash count for every flag name, including its one-letter aliases.
+  agy: ["conversation", "resume", "r", "continue", "c"].flatMap(name => [`-${name}`, `--${name}`]),
+  hermes: ["--resume", "-r", "--continue", "-c"],
+};
 function conversationSelector(harness: string, tail: string[], exactResume = false): string | null {
   const flags = harness === "opencode" && exactResume ? ["--session", "-s", "--continue", "-c", "--fork"] : CREW_SELECTOR_FLAGS[harness] ?? [];
   return forkConflictingFlag(harness, tail)

@@ -1,12 +1,11 @@
-import { resolve } from "node:path";
-import { artifactBun, artifactRouter, tapRoot } from "./scripts-dir";
-import { ownBunArgv } from "./own-bun";
+import { artifactBun, artifactRouter, runtimeModule, tapRoot } from "./scripts-dir";
+import { ownBun, ownBunArgv } from "./own-bun";
 
 /**
  * argv for one out-of-process TAP verb: Bun's own entry, with no Bash shim hop
  * and no bin/tap door (bin/tap marks a PUBLIC command, so an internal spawn
  * through it would journal twice). Both halves resolve as the shim's did:
- * `bun` from PATH, because process.execPath can be the compiled TAP router,
+ * Bun from PATH or its installer, because process.execPath can be the compiled TAP router,
  * and main.ts from the real scripts dir, because a compiled module's own
  * directory is virtual. TAP_VERB_SCRIPT names a stand-in (a test recorder);
  * bash runs it with the full verb argv, as `bash tap.sh <verb> …` did. In a
@@ -15,8 +14,13 @@ import { ownBunArgv } from "./own-bun";
 export function verbArgv(scriptsDir: string, argv: string[], env: NodeJS.ProcessEnv = process.env): string[] {
   const standIn = env.TAP_VERB_SCRIPT;
   if (standIn) return ["bash", standIn, ...argv];
-  const router = artifactRouter(tapRoot(scriptsDir));
-  return router ? [router, ...argv] : [...ownBunArgv("bun"), resolve(scriptsDir, "../../../runtime/bun/main.ts"), ...argv];
+  const root = tapRoot(scriptsDir);
+  const router = artifactRouter(root);
+  return router ? [router, ...argv] : [...moduleArgv(root, "main.ts", env), ...argv];
+}
+
+function moduleArgv(root: string, entry: string, env?: NodeJS.ProcessEnv): string[] {
+  return [...ownBunArgv(ownBun(root, env)), runtimeModule(entry, root)];
 }
 
 /**
@@ -37,30 +41,25 @@ export function courierArgv(scriptsDir: string, args: string[], env: NodeJS.Proc
  */
 export function initArgv(scriptsDir: string, args: string[], env: NodeJS.ProcessEnv = process.env): string[] {
   const standIn = env.TAP_VERB_SCRIPT;
-  return standIn ? ["bash", standIn, "init", ...args] : [...ownBunArgv(childBun(scriptsDir)), resolve(scriptsDir, "../../../runtime/bun/src/verbs/init.ts"), ...args];
+  return standIn ? ["bash", standIn, "init", ...args] : [...moduleArgv(tapRoot(scriptsDir), "src/verbs/init.ts", env), ...args];
 }
 
 /**
  * argv for peer compact's submit child (verbs/compact-peer-submit.ts), on the
- * same boundary: `bun` from PATH and the shipped module under the real
+ * same boundary: TAP's Bun and the shipped module under the real
  * scripts dir, never process.execPath or a compiled module's virtual dir.
  */
 export function peerSubmitArgv(scriptsDir: string): string[] {
-  return [...ownBunArgv(childBun(scriptsDir)), resolve(scriptsDir, "../../../runtime/bun/src/verbs/compact-peer-submit.ts")];
+  return moduleArgv(tapRoot(scriptsDir), "src/verbs/compact-peer-submit.ts");
 }
 
 /**
  * argv for one recovery adapter op (recovery/cli.ts) as its own process, on the
- * same boundary: `bun` from PATH and the shipped module under the real scripts
+ * same boundary: TAP's Bun and the shipped module under the real scripts
  * dir, never process.execPath or a compiled module's virtual dir.
  */
 export function recoveryCliArgv(scriptsDir: string, args: string[]): string[] {
-  return [...ownBunArgv(childBun(scriptsDir)), resolve(scriptsDir, "../../../runtime/bun/src/recovery/cli.ts"), ...args];
-}
-
-/** The Bun for a builder's child: the release artifact's shim, else `bun` from PATH. */
-function childBun(scriptsDir: string): string {
-  return artifactBun(tapRoot(scriptsDir)) ?? "bun";
+  return [...moduleArgv(tapRoot(scriptsDir), "src/recovery/cli.ts"), ...args];
 }
 
 /**

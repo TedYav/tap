@@ -45,6 +45,7 @@ case "$cmd" in
       '#{pane_pid}') printf '%s\\n' "\${FAKE_PID-4242}" ;;
       '#{pane_in_mode}') printf '%s\\n' "\${FAKE_MODE-0}" ;;
       '#{pane_width}') printf '120\\n' ;;
+      $'#{pane_id}\\t#{session_name}\\t#{pane_pid}\\t#{pane_current_command}\\t#{pane_dead}\\t#{pane_in_mode}\\t#{pid}:#{start_time}') printf '%s\\t%s\\t4242\\t%s\\t0\\t%s\\t123:456\\n' "$FAKE_PANE_ID" "$FAKE_SESSION" "$FAKE_COMMAND" "\${FAKE_MODE-0}" ;;
       $'#{pane_id}\\t#{session_name}\\t#{pane_pid}\\t#{pane_current_command}\\t#{pane_dead}') printf '%s\\t%s\\t4242\\t%s\\t0\\n' "$FAKE_PANE_ID" "$FAKE_SESSION" "$FAKE_COMMAND" ;;
       *) exit 1 ;;
     esac ;;

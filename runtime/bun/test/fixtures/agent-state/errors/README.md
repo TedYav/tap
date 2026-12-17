@@ -13,6 +13,7 @@ conversation is omitted.
 | `claude-api-overloaded.txt` | Unrecorded | Last error and composer from `../claude/idle-real.txt`, captured September 3. Despite its old name, that frame ends in API 529. |
 | `claude-api-disconnected.txt` | Claude Code 2.1.302 | Captured October 17, 2026. The stream-disconnect error appears above an available composer. |
 | `claude-quota-footer.txt` | Claude Code 2.1.302 | Captured October 18, 2026. Includes the live auto-continue footer below an available composer. |
+| `claude-context-limit.ansi` | Unrecorded | Five rows of Claude Code chrome from December 15, 2026. The replacement seat label preserves the 237-column width. SGR distinguishes the dim retry hint from a draft. |
 | `codex-usage-limit.ansi` | Unrecorded | Captured October 18, 2026. The usage-limit error appears above an empty composer. |
 | `codex-capacity.ansi` | Unrecorded | Captured October 19, 2026. The model-capacity error appears above an empty composer. |
 | `opencode-rate-limit.txt` | Unrecorded | Captured October 14, 2026. The provider's error box precedes a separate empty composer. |

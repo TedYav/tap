@@ -13,15 +13,19 @@ import { pyDumpIndent } from "./lossless-json";
 import { validateLockedRegistryAuthority } from "./slices/registry-authority";
 
 export async function captureNewCrewIdentity(ctx: ResolvedContext, scriptsDir: string,
-  handle: string, pane: string, instance: string, harness: string, signal?: AbortSignal, launch?: { root: string; token: string }): Promise<void> {
+  handle: string, pane: string, instance: string, harness: string, signal?: AbortSignal, launch?: { root: string; token: string } | { overrideWorktree: boolean }): Promise<void> {
   const env = { ...process.env };
   for (const key of [...INHERITED_IDENTITY_ENV, "TAP_CLEAR_ID", "TAP_CALLER_SELECTED_JOB", "TAP_REGISTER_SUPPRESS_IDENTITY_CAPTURE"]) delete env[key];
-  if (launch) { env.TAP_LAUNCH_ROOT = launch.root; env.TAP_LAUNCH_ID = launch.token; }
+  if (launch && "token" in launch) { env.TAP_LAUNCH_ROOT = launch.root; env.TAP_LAUNCH_ID = launch.token; }
   env.TAP_REGISTER_EXPECTED_HARNESS = harness;
   env.TAP_CALLER_SELECTED_INSTANCE = instance;
   env.TAP_REGISTER_CREW_CAPTURE_ONLY = "1";
   env.TAP_REGISTER_LOCK_TIMEOUT = "1";
-  const [cmd, ...args] = verbArgv(scriptsDir, ["register", handle, "--pane", pane, "--crew", "--json"]);
+  // Keep the approved crew-add placement for the second registration too.
+  // The locked capture checks that the pane is still at that recipe's cwd.
+  const override = launch && "overrideWorktree" in launch && launch.overrideWorktree;
+  const [cmd, ...args] = verbArgv(scriptsDir, ["register", handle, "--pane", pane, "--crew", "--json",
+    ...(override ? ["--override-worktree"] : [])]);
   const deadline = performance.now() + 5000;
   let failure = "native identity observation timed out";
   do {

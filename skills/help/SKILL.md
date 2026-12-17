@@ -1,6 +1,6 @@
 ---
 name: help
-description: "Get started with TAP, or diagnose something that seems off."
+description: "Get two agents talking or figure out why a message did not arrive."
 argument-hint: '[get started | what looks weird]'
 allowed-tools: 'Bash, Read'
 disable-model-invocation: true
@@ -14,7 +14,7 @@ their words. "How do I start", "set this up", or no argument opens **Get started
 seat is stuck") opens **Something's weird**. When it is unclear, ask once which they want.
 
 You are a guide. `tap help` and `tap help <verb>` hold the facts; run them at the moment of use.
-`/tap:config-wizard` and `tap setup --machine --answers` own every configuration write, after the person
+`/tap:setup` and `tap setup --machine --answers` own every configuration write, after the person
 says yes.
 
 ## Something's weird
@@ -55,8 +55,11 @@ Triggers to notice on the way, each stated to the person when it fires:
   draft when mail arrives: `clobber` may clear a draft to deliver and keeps the text TAP can
   capture. Pasting it back is conditional; when it does not happen, `tap draft` recovers it
   (OpenCode drafts always need that, and pasted content or images may not be captured). Typing
-  `WAIT` in capitals snoozes up to two minutes or until the draft clears. While incoming mail is watched, exact `STOP` holds across empty input and view changes for up to ten minutes; exact `START` releases it. `wait` holds ordinary arrivals until the
-  input is empty. If setup offers the clobber-or-wait choice, it is asked here, once.
+  `WAIT` in capitals snoozes once per draft for up to two minutes or until the draft clears.
+  While incoming mail is watched, exact `STOP` holds across empty input and view changes for up
+  to ten minutes. Exact `START` releases it. Cautious (`wait`, the default for new interactive
+  setups) leaves drafts alone. A forgotten draft can block even urgent mail indefinitely.
+  Ask once if setup offers this choice.
 
 Two Claude sessions count. Mention `tap launch` once, after the reply, as the convenience for the
 next seat.
@@ -72,7 +75,7 @@ Recommend exactly one next capability, in this shape: what it is, what it costs 
 context, coordination), why it fits what they said, and the trigger that would make the next one
 worth raising. Choose privately among a second-family reviewer seat, a leader with one driver, a
 saved preset, a one-review crew, or live pairing; the person hears your pick. A pick that needs
-configuration is written through `/tap:config-wizard` after a yes.
+configuration is written through `/tap:setup` after a yes.
 
 Then stop. Their next message decides the next recommendation.
 

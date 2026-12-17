@@ -1,8 +1,8 @@
 # TAP skills
 
-Start with the key skills below: `tap:help` for help, `tap:walkthrough` for a
-tour of what TAP can do, `tap:config-wizard` for settings, and `tap:lead` when
-you want an agent to lead a team.
+Try `tap:help` to get two agents talking, `tap:walkthrough` for a live demo,
+or `tap:setup` to change a setting. If you used `tap:config-wizard` before,
+the new name is `tap:setup` in the plugin and `tap-setup` on other hosts.
 
 ## Skills you invoke
 
@@ -13,7 +13,7 @@ ask your agent to load the named skill if its harness uses another spelling.
 |---|---|
 | [tap:help](../skills/help/SKILL.md) | Get started, or diagnose something that seems off. Getting started gets two harnesses exchanging a real reply, then chooses the next useful capability. Diagnosis starts from your symptom (mail not arriving, a stuck seat, copy or Shift+Enter not working, odd colors), runs checks that leave your setup alone, and changes nothing without your yes. Type `$tap:help` in Codex or `/tap:help` in Claude Code; bare `/help` is the harness's own help. |
 | [tap:walkthrough](../skills/walkthrough/SKILL.md) | Once TAP is set up, take a guided tour: a short map of what TAP can do (messaging, more seats, role skills, seats that manage themselves, supervision, making TAP yours), then the area you pick, explained from your installed TAP, with one live demonstration you choose after hearing its cost. Not set up yet? It sends you to `tap:help`. |
-| [tap:config-wizard](../skills/config-wizard/SKILL.md) | Help you configure TAP, including advanced settings, presets, permissions and notifications. |
+| [tap:setup](../skills/setup/SKILL.md) | Help you configure TAP, including advanced settings, presets, permissions and notifications. |
 | [tap:extend](../skills/extend/SKILL.md) | Customize your installed TAP: a launch default, a new harness, a new command or any changed behavior. It tries your settings first, then changes TAP's source in your clone, and helps you keep or share the change. |
 | [tap:lead](../skills/lead/SKILL.md) | Lead the team: choose a strategy, staff the work and ensure it gets an independent review. |
 | [tap:self](../skills/self/SKILL.md) | Run a supported command in its own harness, with the agent composing the argument. Try `$tap:self compact` in Codex or `/tap:self compact` in Claude Code. Compact, rebrief, goal and loop support depends on the harness; the skill handles required handoffs. In Claude Code it can also switch the seat's model and effort after the reset, before it resumes work. `clear` is a deprecated alias of rebrief. |
@@ -21,7 +21,7 @@ ask your agent to load the named skill if its harness uses another spelling.
 | [tap:pair](../skills/pair/SKILL.md) | Pair program: one agent writes and the other independently reviews after each work turn, tied to the published unit or commit range. The agent you ask writes by default; say “you drive, your partner implements” and it plans and reviews while the partner writes. It also works for prose and research. |
 | [tap:adapt](../skills/adapt/SKILL.md) | Give a modern frontier agent permission to use its judgment to simplify a legacy skill or make it useful across TAP teams. It records the proposed changes and preserves authority boundaries. Interactive mode waits for your go; `mode:agent` applies the changes and records its decisions. |
 | [tap:escalate](../skills/escalate/SKILL.md) | Reach you out of band when it needs your decision, through your configured notifier. Notifier acceptance does not prove you saw the question. |
-| [tap:discuss](../skills/discuss/SKILL.md) | Discuss a plan, review or decision with one or more other agents using a defined protocol, and arrive at a recommendation. Exchanges are bounded and open issues are recorded. |
+| [tap:discuss](../skills/discuss/SKILL.md) | Compare independent answers first (blind by default), or bring a proposal for teammates to challenge (`mode:open`). Ask for either in plain language. |
 
 For larger teams, you can also ask for these roles or workflows:
 
@@ -49,9 +49,10 @@ decisions.
 
 ## Skills an agent invokes
 
-You normally describe the work and let the agent use these helpers. `send`,
-`assign`, `reply`, `outstanding` and `team` are deliberately absent from the
-user slash menu; the rest also work when you type them.
+Describe the work and let the agent use these helpers. Claude Code and
+Antigravity CLI hide `send`, `assign`, `reply`, `outstanding` and `team`
+from the slash menu. Antigravity also hides `self` and `harness-operator`
+because they need controls it doesn't support. Other menus can differ.
 
 | Skill | Agent's use |
 |---|---|
@@ -80,7 +81,7 @@ tap help skill lead
 
 Open the returned file before using the skill. Namespaced and flat names resolve
 there too. The native plugin exposes the full set. Flat hosts start with `tap`,
-`tap-in`, `tap-send`, `tap-escalate`, `tap-config-wizard`, `tap-help`,
+`tap-in`, `tap-send`, `tap-escalate`, `tap-setup`, `tap-help`,
 `tap-extend` and `tap-walkthrough`; the
 full-kit setting adds the rest. Skills guide agent behavior; TAP transports
 messages rather than enforcing a fixed workflow.

@@ -1,13 +1,14 @@
 // Read-only ledger and fleet views. Preset metadata and seat observation belong
 // to the native roster; the Markdown ledger supplies calibration only.
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { isRegularFile, loadGlobalRegistry, readIndexJson, resolveTeamFromDoc } from "./index-home";
+import { isRegularFile, loadGlobalRegistry, resolveTeamFromDoc } from "./index-home";
 import { NO_MACHINE_INDEX } from "./selector";
 import { seatMap } from "./registry";
-import { teamRegistryFileRefusal } from "./register-authority";
+import { teamRegistryPath, teamRegistryRefusal } from "./register-authority";
+import { validToken } from "./ids";
 import { PY_STRIP } from "./payload-fields";
 import { pyFloatString, pyReadUtf8, pyTruthy } from "./spool-publication";
 import { pyRepr, unicodeInt } from "./watch-detect";
@@ -22,9 +23,10 @@ import { helpArgv } from "./help";
 import { TapError } from "./context";
 import { modelCell, prettyModelName } from "./model-names";
 import { displayState, emptySeatFilters, hasSeatFilters, idleSeconds, seatClock, seatMatches, takeSeatFilters, type SeatFacts } from "./seat-filter";
-import { WORKING, latestActivity, recentCount, recentOrder, seatLastActive, takeCount, type LastActive } from "./team/recent";
+import { WORKING, latestActivity, recentOrder, seatLastActive, type LastActive } from "./team/recent";
+import { recentCount, takeCount } from "./team/roster-options";
 import { transcriptActivity } from "./team/stale";
-import { ownBun, ownBunFlags } from "./own-bun";
+import { ownBunArgv } from "./own-bun";
 
 type Result = { exit: number; stdout: string; stderr: string };
 type Row = Record<"handle" | "model" | "harness" | "family" | "tier" | "speed" | "cost" | "voice" | "one_liner", string>;
@@ -344,15 +346,28 @@ function teamActivity(stored: Record<string, unknown>, observed: ObjectRow[] | n
   }));
 }
 
-function readObject(path: string): ObjectRow {
-  try { const doc = isRegularFile(path) ? readIndexJson(path) : null; return object(doc) ? doc : {}; }
-  catch { return {}; }
+function readObject(path: string): ObjectRow | null {
+  try { const doc = isRegularFile(path) ? JSON.parse(pyReadUtf8(path)) : null; return object(doc) ? doc : null; }
+  catch { return null; }
+}
+
+// The named roster returns [] before observation for an empty registry. Only
+// take that shortcut for an intact bootstrap layout, including the bus (a
+// legacy-only bus can refuse even when the acting registry is current).
+function emptyBootstrap(name: string, root: string, meta: ObjectRow, registry: ObjectRow): boolean {
+  for (const _ in seatMap(registry)) return false; // Even one malformed or dormant claim needs the child.
+  if (!validToken(name) || meta.state !== "registered" || root !== resolve(root)
+    || !object(registry.team) || registry.team.name !== name || registry.team.worktree_root !== root
+    || meta.registry_location !== teamRegistryPath(root)) return false;
+  try {
+    return realpathSync(meta.registry_location) === meta.registry_location && statSync(join(root, ".tap/bus")).isDirectory();
+  } catch { return false; }
 }
 
 // Keep the native roster as observation authority, bounded independently for each team.
-function observedRoster(team: string, scriptsDir: string): Promise<ObjectRow[] | null> {
+function runRoster(team: string, scriptsDir: string, [bun, ...flags]: string[]): Promise<ObjectRow[] | null> {
   return new Promise(resolveResult => {
-    const child = spawn(ownBun(), [...ownBunFlags(), resolve(scriptsDir, "../../../runtime/bun/src/team-roster-json.ts"), "roster", team, "--json"], {
+    const child = spawn(bun!, [...flags, resolve(scriptsDir, "../../../runtime/bun/src/team-roster-json.ts"), "roster", team, "--json"], {
       cwd: resolve(scriptsDir, "../../.."), env: process.env,
       stdio: ["ignore", "pipe", "ignore"], timeout: 10_000, killSignal: "SIGKILL",
     });
@@ -447,13 +462,19 @@ export async function teamsView(argv: string[], scriptsDir = tapScriptsDir()): P
   if (snapshot.marker === "absent") return seats ? refuse("unanchored_bus", NO_MACHINE_INDEX, "tap init  OR  tap session launch") : failure(`tap teams: ${NO_MACHINE_INDEX}; next: tap init  OR  tap session launch\n`);
   const doc = snapshot.marker === "live" ? snapshot.doc : null;
   const teams = doc && object(doc.teams) ? doc.teams : {};
+  // Resolve Bun once for this roster batch, only if a team needs a child.
+  let runtime: string[] | undefined;
+  const observedRoster = (team: string, dir: string) => runRoster(team, dir, runtime ??= ownBunArgv());
   type TeamRow = { name: string; root: string; active: number; total: number; attached: number; warn: string; status: string; unobserved: boolean; lastActive?: LastActive | null };
-  const rows: TeamRow[] = [], pending: {name: string; root: string; stored: ObjectRow}[] = [];
+  const rows: TeamRow[] = [], pending: {name: string; root: string; path: string; meta: ObjectRow}[] = [];
+  const claims = new Map<string, string | null>();
   const agents: ObjectRow[] = [];
   for (const name of Object.keys(teams).sort(compare)) {
     const meta = teams[name];
     if (!object(meta) || meta.state === "historical") continue;
     const root = text(meta.root);
+    // A second enrollment naming the same root or acting file rules out the shortcut.
+    for (const key of [root, text(meta.registry_location)]) claims.set(key, claims.has(key) ? null : name);
     let path = "";
     if (root) {
       const acting = resolveTeamFromDoc(snapshot.doc!, name);
@@ -463,17 +484,21 @@ export async function teamsView(argv: string[], scriptsDir = tapScriptsDir()): P
       }
       path = acting.registryLocation;
     }
-    if (path && teamRegistryFileRefusal(path)) {
-      rows.push({name, root, active:0, total:0, attached:0, warn:"old_store", status:teamStatus([], true, undefined, "old_store"), unobserved:true});
-      continue;
-    }
-    pending.push({name, root, stored:seatMap(readObject(path))});
+    pending.push({name, root, path, meta});
   }
   let next = 0;
   await Promise.all(Array.from({length:Math.min(8, pending.length)}, async () => {
     while (next < pending.length) {
-      const {name, root, stored} = pending[next++]!;
-      const observed = await observedRoster(name, scriptsDir);
+      // Read at the worker's turn so the first seat can arrive while this team waits.
+      const {name, root, path, meta} = pending[next++]!;
+      const registry = readObject(path);
+      if (registry && teamRegistryRefusal(path, registry)) {
+        rows.push({name, root, active:0, total:0, attached:0, warn:"old_store", status:teamStatus([], true, undefined, "old_store"), unobserved:true});
+        continue;
+      }
+      const stored = registry ? seatMap(registry) : {};
+      const empty = registry && emptyBootstrap(name, root, meta, registry) && claims.get(root) === name && claims.get(path) === name;
+      const observed = empty ? [] : await observedRoster(name, scriptsDir);
       // An explicit --state replaces the default live-only scope: it names the seats it wants.
       const inScope = (row: ObjectRow) => args.all || filters.state.length > 0 || row.status === "active";
       if (seats && observed) agents.push(...observed.filter(row => inScope(row) && seatMatches(filters,jsonSeatFacts(row,filterClock))).map(row => ({...row,team:name})));

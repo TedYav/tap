@@ -35,7 +35,7 @@ mkdir -p "$WORK/bootstrap"
 out="$(cd "$WORK/bootstrap" && env -u TAP_HOME "${TAP_SMOKE_BUN:-bun}" "$ROOT/runtime/bun/test/support/python-closure-cli.ts" bus-ensure 2>&1)" || {
   echo "bus-relocation: (1b) native bus ensure failed on a fresh repo" >&2; echo "$out" >&2; exit 1; }
 [ -d "$WORK/bootstrap/.tap/bus/payloads" ] || { echo "bus-relocation: (1b) .tap/bus not created" >&2; exit 1; }
-grep -qx 'bus/' "$WORK/bootstrap/.tap/.gitignore" || { echo "bus-relocation: (1b) .tap/.gitignore missing 'bus/'" >&2; cat "$WORK/bootstrap/.tap/.gitignore" 2>&1 >&2; exit 1; }
+grep -qx '/bus/' "$WORK/bootstrap/.tap/.gitignore" || { echo "bus-relocation: (1b) .tap/.gitignore missing '/bus/'" >&2; cat "$WORK/bootstrap/.tap/.gitignore" 2>&1 >&2; exit 1; }
 echo "bus-relocation: (1b) an ordinary writer still bootstraps .tap/bus + writes .gitignore: ok"
 
 # (2) A legacy registry without a canonical bus reports old_store, with no writes.

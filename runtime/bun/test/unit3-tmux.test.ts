@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { bootId, claimTmuxStart, observePane, observePaneResult, physicalSocketPath, seedServerIdentity, serverEpochFromRaw, socketFingerprint, tmux, pasteText } from "../src/tmux";
+import { bootId, claimTmuxStart, observeDraftPane, observePane, observePaneResult, physicalSocketPath, seedServerIdentity, serverEpochFromRaw, socketFingerprint, tmux, pasteText } from "../src/tmux";
 import { callingPane, observeCallingPane, resolveSelf, TapError, type Context } from "../src/context";
 import { acquirePathLock } from "../src/panelock";
 import { Bus } from "../src/bus";
@@ -639,6 +639,7 @@ printf '%s' "$FAKE_RECORD"
     const ratePath = join(f.env.TAP_INDEX_HOME!, "runtime-cache", `tmux-rate-${key}.json`);
     const held = acquirePathLock(`${ratePath}.lock`, 5_000, f.env)!;
     try {
+      expect(observeDraftPane("%7", f.env).status).toBe("rate_limited");
       expect(() => resolveSelf(f.ctx, "self:0.0", 2, f.env)).toThrow(TapError);
       try {
         resolveSelf(f.ctx, "self:0.0", 2, f.env);
@@ -659,12 +660,14 @@ d("observePane refuses every success-shaped non-answer", () => {
     expect(obs!.paneId).toMatch(/^%\d+$/);
     expect(obs!.session).toBe("alive");
     expect(obs!.serverEpoch).toMatch(/^srv:\d+:\d+$/);
+    expect(observeDraftPane(obs!.paneId, process.env)).toEqual({ status: "ok", observation: obs!, mode: "0" });
   });
 
   test("a KILLED pane returns null even though tmux exits 0", () => {
     // The measured behaviour: rc 0, empty output. Checking the exit code alone
     // would call this pane live.
-    expect(observePane("doomed:0.0")).not.toBeNull();
+    const doomed = observePane("doomed:0.0")!;
+    expect(doomed).not.toBeNull();
     T(["kill-session", "-t", "doomed"]);
     Bun.sleepSync(400);
 
@@ -676,6 +679,7 @@ d("observePane refuses every success-shaped non-answer", () => {
     expect((raw.stdout ?? "").trim()).toBe("");
 
     expect(observePane("doomed:0.0")).toBeNull();
+    expect(observeDraftPane(doomed.paneId, process.env).status).toBe("pane_gone");
     const compound = T(["display-message", "-p", "-t", "doomed:0.0", "#{pane_id}\t#{session_name}\t#{pane_pid}\t#{pane_current_command}\t#{pane_dead}"], { encoding: "utf8" });
     expect(observePaneResult("doomed:0.0"), JSON.stringify({ code: compound.status, stdout: compound.stdout, stderr: compound.stderr }))
       .toEqual({ status: "pane_gone" });
@@ -926,6 +930,40 @@ esac
     expect(existsSync(started)).toBe(false);
     removeScratchTree(scratch);
   }, 10_000);
+});
+
+test("draft observations require one matching pane and a stable server, even with an epoch override", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "tap-draft-record."));
+  const socket = join(scratch, "server.sock");
+  writeFileSync(socket, "original");
+  writeFileSync(join(scratch, "tmux"), `#!/bin/sh
+case "$*" in
+  *pane_in_mode*) [ "$CHANGE" = 1 ] && echo reborn >> "$TAP_TMUX_SOCKET_PATH"
+    printf '%s' "$RECORD"
+    if [ -n "$ERROR" ]; then echo "$ERROR" >&2; exit 1; fi ;;
+  *start_time*) echo 123:456 ;;
+  *) echo "can't find pane: %7" >&2; exit 1 ;;
+esac
+`, { mode: 0o755 });
+  const sample = (RECORD: string, ERROR = "", CHANGE = "") => observeDraftPane("%7", {
+    ...process.env, PATH: `${scratch}:${process.env.PATH}`, TAP_TMUX_SOCKET_PATH: socket,
+    TAP_INDEX_HOME: scratch, TAP_SERVER_EPOCH: "override", RECORD, ERROR, CHANGE,
+  });
+  const live = "%7\tseat\t42\tsh\t0\t1\t123:456";
+  const gone = "\t".repeat(6) + "123:456\n";
+  const missing = "can't find pane: %7";
+  try {
+    expect(sample(live)).toMatchObject({ status: "ok", mode: "1", observation: { serverEpoch: "override" } });
+    expect(sample("%7\tseat\t\t\t1\t0\t123:456\n").status).toBe("pane_dead");
+    expect(sample(gone).status).toBe("pane_gone");
+    expect(sample("", missing).status).toBe("pane_gone");
+    expect(sample("", "no server running on /fake").status).toBe("unobservable");
+    expect(sample(live, missing).status).toBe("unobservable");
+    for (const bad of [live.replace("%7", ""), live.replace("%7", "%8"), live.replace("42", ""),
+      live.replace("123:456", "?"), live.replace("\t1\t", "\t2\t"), live + "\textra", live + "\n" + live,
+      " " + gone, "\t".repeat(6), gone + "\n"]) expect(sample(bad).status, bad).toBe("unobservable");
+    for (const record of [live, gone]) expect(sample(record, "", "1").status).toBe("unobservable");
+  } finally { removeScratchTree(scratch); }
 });
 
 describe("observePaneResult record grammar", () => {

@@ -576,6 +576,14 @@ export async function drainOnce(ctx: DrainContext, effects: DrainEffects,
     if (delivered) continue;
     // The redelivery itself published the deterministic notice and receipt (tap-67y3s).
     if (rc === 5) continue;
+    // Another waiter may have seen typing between the claimed readiness
+    // read and the courier's pane lock. A pre-effect refusal under that
+    // hold must not permanently escalate urgent mail against the old clock.
+    if (rc === 1 && row.reason === "pending-input" && !graceAttempted(ctx, id)) {
+      const latest = protectedMessageState(ctx.home, id, row.paneId, env);
+      if ((latest?.stopUntil ?? 0) > Date.now()
+        || !ownedProbe && (latest === undefined || latest && protectionUntil(latest) > Date.now())) continue;
+    }
     await bestEffortAsync(ctx, "spool-deadline", id, () => disposeAtDeadline(ctx, dispositionRow, ready));
   }
   // Phase C stays after every solo urgent/lone attempt; no same-pass solo retry.

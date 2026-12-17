@@ -2,6 +2,7 @@ import { closeSync, constants, fstatSync, openSync, readdirSync, readSync } from
 import { join } from "node:path";
 
 import { requireActingRegistry, resolveContext, TapError, type ResolvedContext } from "../context";
+import { crewCaptureStatus, isCrew } from "../crew-ownership";
 import { envelopeField } from "../envelope";
 import { validId, validToken } from "../ids";
 import { humanLine } from "../native-error";
@@ -52,6 +53,8 @@ function receipt(home: string, id: string, suffix: string): Record<string, unkno
   } catch { return null; }
 }
 
+const PAYLOAD_UNAVAILABLE = "delivery evidence: payload unavailable for ";
+
 /** A later genuine read/settlement is stronger than the courier's failed verification.
  * Current recipient binding and receipt actor are required; forced reads are not progress. */
 function processedAfterUnverified(home: string, team: string, handle: string, seat: Seat, now: number,
@@ -70,7 +73,7 @@ function processedAfterUnverified(home: string, team: string, handle: string, se
     if (!failed) { unchecked.push(`delivery evidence: unreadable unconfirmed receipt ${id}`); continue; }
     if (failed.status !== "unconfirmed" || failed.effect !== "possible") continue;
     const raw = regularText(join(home, "payloads", `${id}.md`));
-    if (raw === null) { unchecked.push(`delivery evidence: payload unavailable for ${id}`); continue; }
+    if (raw === null) { unchecked.push(PAYLOAD_UNAVAILABLE + id); continue; }
     if (envelopeField(raw, "to") !== handle || envelopeField(raw, "recipient_instance") !== instance) continue;
     const toTeam = envelopeField(raw, "to_team");
     if (toTeam && toTeam !== team) continue;
@@ -186,6 +189,14 @@ export function checkSeat(handle: string, scriptsDir: string, context?: Resolved
       report.not_checked.push(`pane health: ${sampled.agentStateReason}`);
       return finish(null, 1);
     }
+    // Only show capture for the same live pane across both observations.
+    // Health alone says nothing about the native session binding.
+    if (isCrew(seat) && snapshot && seat.pane_id === lifecycle.observedPaneId) {
+      add("registry", "crew", { team: ctx.team, instance: text(seat.instance), owner: text(seat.crew_owner),
+        owner_instance: text(seat.crew_owner_instance), harness: text(seat.harness), model: text(seat.model),
+        preset: object(seat.preset) ? text(seat.preset.name) : null });
+      add("registry", "crew_identity_capture", crewCaptureStatus(seat));
+    }
     const now = Date.now() / 1000;
     const valid = (ev: HarnessEvidence | null): ev is HarnessEvidence => ev !== null && Number.isFinite(ev.lastActivity) && ev.lastActivity >= 0 && ev.lastActivity <= now;
     const progress = valid(before) && valid(after) && after.lastActivity > before.lastActivity;
@@ -206,11 +217,13 @@ export function checkSeat(handle: string, scriptsDir: string, context?: Resolved
     if (state === "blocked") {
       const action = sampled.agentStateReason === "codex-update-available" ? `attach to ${handle} and choose Skip`
         : sampled.agentStateReason === "shell_mode" ? `attach to ${handle} and leave OpenCode shell mode`
+        : sampled.agentStateReason === "search_menu" ? `attach to ${handle} and close the OpenCode search menu with Escape`
         : sampled.agentStateReason === "sign_in" ? `attach to ${handle} and sign in to the harness`
         : `tap attach ${handle}`;
       return finish("parked-on-dialog", 2, action);
     }
-    if (state === "error") return finish("severed", 2, `tap peek ${handle}`);
+    if (state === "error") return finish("severed", 2,
+      sampled.agentStateReason === "context_limit" ? `tap compact ${handle}` : `tap peek ${handle}`);
     if (state !== "idle" && state !== "working" && state !== "waiting") return finish("unknown", 2);
     const processed = processedAfterUnverified(ctx.bus.home, ctx.team, handle, seat, now, report.not_checked);
     if (processed) { report.evidence.push(processed); return finish("unverified-but-processing", 0, "do not interrupt; inspect the delivery receipts"); }
@@ -235,7 +248,14 @@ export function cmdSeatDoctor(handle: string, json: boolean, scriptsDir: string)
   else {
     console.log(`${handle}: ${report.verdict ?? "not checked"}`);
     for (const entry of report.evidence) console.log(`  ${entry.source}.${entry.fact}: ${humanLine(typeof entry.value === "string" ? entry.value : JSON.stringify(entry.value))}`);
-    for (const missing of report.not_checked) console.log(`  not checked: ${humanLine(missing)}`);
+    const unavailable = report.not_checked.filter(line => line.startsWith(PAYLOAD_UNAVAILABLE));
+    for (const missing of report.not_checked) {
+      if (unavailable.length > 1 && missing.startsWith(PAYLOAD_UNAVAILABLE)) {
+        // One receipt per ID. Keep the first warning's place, even across other caveats.
+        if (missing !== unavailable[0]) continue;
+        console.log(`  not checked: delivery evidence: ${unavailable.length} payloads unavailable. List IDs with tap doctor --json -- ${handle}`);
+      } else console.log(`  not checked: ${humanLine(missing)}`);
+    }
     if (report.action !== "none") console.log(`  next: ${humanLine(report.action)}`);
   }
   return code;

@@ -75,7 +75,7 @@ check() {
 mkdir -p "$skill_home/.agents/skills/tap-double-check"
 printf 'stale personal skill\n' > "$skill_home/.agents/skills/tap-double-check/SKILL.md"
 
-shipped='TAP skills: tap, in, send, escalate, config-wizard, help, extend, walkthrough, lead, drive, conduct, choreography, collab, discuss, pair, adapt, self, context, out, assign, reply, outstanding, team, ask, crew, calibrate-gc, harness-operator'
+shipped='TAP skills: tap, in, send, escalate, setup, help, extend, walkthrough, lead, drive, conduct, choreography, collab, discuss, pair, adapt, self, context, out, assign, reply, outstanding, team, ask, crew, calibrate-gc, harness-operator'
 usage="tap help skill: expected one simple skill name; $shipped"$'\n'
 missing="tap help skill: no SKILL.md for unknown-skill in $ROOT/skills, $ROOT/compat/skills, $skill_home/.agents/skills, $skill_home/.claude/skills, $skill_home/.codex/skills; $shipped"$'\n'
 for door in root public symlink; do
@@ -85,7 +85,7 @@ for door in root public symlink; do
     symlink) skill_entry="$skill_work/bin/tap-link" ;;
   esac
   check 0 "$ROOT/skills/tap/SKILL.md"$'\n' '' help skill tap
-  for canonical in lead drive conduct choreography config-wizard; do
+  for canonical in lead drive conduct choreography setup; do
     for spelling in "$canonical" "tap:$canonical" "tap-$canonical"; do
       check 0 "$ROOT/skills/$canonical/SKILL.md"$'\n' '' help skill "$spelling"
     done
@@ -93,7 +93,9 @@ for door in root public symlink; do
   check 0 "$ROOT/skills/tap/SKILL.md"$'\n' '' help skill tap:tap
   check 0 "$ROOT/skills/tap/SKILL.md"$'\n' '' help skill using-tap
   check 0 "$ROOT/skills/conduct/SKILL.md"$'\n' '' help skill conductor
-  check 0 "$ROOT/skills/config-wizard/SKILL.md"$'\n' '' help skill tap-config
+  for old in tap-config config-wizard tap-config-wizard tap:config-wizard; do
+    check 0 "$ROOT/skills/setup/SKILL.md"$'\n' '' help skill "$old"
+  done
   for retired in tap-double-check tap-coach tap-abandon-branch; do
     check 0 "$ROOT/compat/skills/$retired/SKILL.md"$'\n' '' help skill "$retired"
   done

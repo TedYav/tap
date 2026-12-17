@@ -1,7 +1,7 @@
 ---
 user-invocable: false
 name: send
-description: "When messaging a TAP seat: tap send is a note, tap send --ask is a question owed a reply, tap assign is a work order."
+description: "Send a TAP note or ask a teammate a question. Use tap assign for work orders."
 argument-hint: "<to> -f <path>"
 allowed-tools: 'Bash, Write'
 role: maker

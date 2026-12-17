@@ -3,6 +3,101 @@
 Release notes are curated when a release is prepared. A protocol bump adds the
 next `0.<protocol>.0` release heading in the same change.
 
+## 0.23.11 — 2026-12-17
+
+### Getting started
+
+- The quickstart follows Codex and Claude Code through a coffee shop bug
+  in two terminals. Start a teammate with `tap launch` or join an existing
+  chat with `tap in`. A first join without `tap init` now adds a local
+  `.tap/.gitignore`. TAP keeps an existing file and warns if it can't
+  confirm that Git ignores the local state.
+- **If tmux isn't running**, start it with `tmux new-session -d` or set
+  `launch_command` under `[tmux]` in TAP's config. The old `bootstrap = true`
+  setting alone no longer starts the server.
+- Look for `setup` in the skill picker. The old `config-wizard` name still
+  works for lookup. You can skip presets, correct a typo and cancel setup
+  without another prompt about tmux. The guide covers folder trust, Codex
+  hook review and adding another CLI later. Antigravity's slash menu hides
+  helpers intended only for agents.
+- `tap config set` keeps supported decimal timings numeric and leaves the
+  file untouched if an edit would make the advanced settings invalid.
+- Fixed a network rule that prevented Codex 0.177.3 and some earlier
+  versions from starting in auto mode. Outbound destinations remain blocked.
+
+### Messages and drafts
+
+- **New interactive setups default to cautious delivery.** A forgotten draft
+  can hold even urgent mail indefinitely. Existing choices stand. Without
+  a saved setting, including when a fresh answers file omits it, TAP still
+  uses aggressive delivery. `--polite` applies to one send.
+- Aggressive delivery gives active typing a little more time before clearing
+  a draft. If you resume typing after a clear, mail that hasn't been pasted
+  can stay queued. Senders get a warning when an urgent delivery expires.
+  Recipients can tell when TAP actually sent an interrupt.
+- Codex draft backups and `/compact` checks recognize the prompt border and
+  status line. TAP withholds Enter when it detects your edits alongside a
+  notification. **Use `tap draft list` for OpenCode drafts and for Codex
+  drafts spanning multiple screen rows.** Check line breaks before pasting.
+  A wrapped path can look like two lines. Keep copies of images and pastes.
+- TAP protects scrolled Claude drafts and drops previews that won't fit in a
+  small input box. It leaves OpenCode searches alone and preserves literal
+  prompt characters in drafts. `tap peek` hides search filters and
+  Antigravity slash-command drafts.
+- `tap team` shows held mail alongside activity. `tap outstanding` separates
+  unread notes from replies owed and points to the right team's receipts.
+  One unreadable message no longer stalls the inbox. Agents are asked to
+  acknowledge a direct read that beats the on-screen notification.
+
+### Running teams
+
+- New commands help you restart tmux across teams. Save drafts first.
+  Run `tap admin down --dry-run` outside your seats to see what can resume.
+  `tap admin down` stops the selected panes and loses unsent input.
+  `--skip-blocked` leaves blocked panes running. **With `--stop-blocked`,
+  seats marked `would_stop_without_resume` can't return via `tap admin up`.**
+  After restarting tmux, use `tap admin up` for the parents, then
+  `tap crew resume` in each parent that needs its crews back.
+- `tap team up --last` remembers which seats stopped together. TAP checks
+  for reused pane numbers and stale watch updates. Crew shutdown recognizes
+  an already closed pane. Antigravity crew launches reject resume aliases.
+- `tap debug frame codex < capture.ansi` explains how TAP reads a saved
+  screen without sending keys. TAP recognizes active Codex turns behind
+  queued questions and Claude sessions that have run out of context.
+  Large rosters and inboxes need fewer scans.
+- Pairing partners challenge design choices and hunt for failure cases.
+  Discussions can open with a proposal or start with independent answers.
+
+### Installation and removal
+
+- The installer checks for hook paths the shell would split and for commands
+  another tool owns. Checkout hooks and workers can find Bun outside the
+  shell's search path. The guides explain how to switch clones.
+- **Check shared settings before installing.** TAP skips session and shell
+  hooks in symlinked Claude settings, Cursor hooks and Codex `config.toml`.
+  Codex can still rewrite `config.toml` when registering the plugin.
+  This can tighten permissions to owner-only (`0600`) on a regular file
+  or a symlink's target. Check permissions after removal too.
+- TAP can also write through symlinks for Claude's permission observer,
+  Codex `AGENTS.md` and Antigravity hooks. These targets can become
+  owner-only too. Uninstall can leave TAP entries for manual removal.
+- Back up Claude's `settings.json` locally before installing, updating or
+  removing TAP. Claude Code 2.1.351 can round unquoted integers when adding
+  or removing plugins or marketplaces. Stop if you need exact numeric IDs
+  outside the range `-9007199254740991` to `9007199254740991`. Use a string
+  only where the setting accepts one.
+- When TAP removes its own hooks, it now keeps empty lists and objects you
+  added to settings files it created. Uninstall leaves folder trust in
+  place. If an unrecorded integration remains, both
+  `--history archive` and `--history delete` keep the history and manifest
+  and exit with code 2.
+  Keep the clone until cleanup succeeds. A partial uninstall gives a retry
+  command that works even after the `tap` shortcut is gone and a prompt for
+  read-only troubleshooting.
+- For contributors, the starter preset guide now draws from the setup
+  wizard's choices. The test runners handle temporary sockets, fixtures
+  and cleanup more reliably.
+
 ## 0.23.9 — 2026-12-13
 
 ### Changed

@@ -40,8 +40,8 @@ import { clearPause, fieldValue, isFile, parseRecord, printed, readLoose, set as
 import { armPath, noticeOrNotify, notifyPath } from "../watch-notice";
 import { clearTints, dispatcherLiveness, ensureSidecar, existingWatchWindow, remindersEntry } from "../watch-sidecar";
 import { main as tickMain } from "../watch-tick-run";
-import { tapScriptsDir, artifactBun, runtimeModule } from "../scripts-dir";
-import { ownBunArgv } from "../own-bun";
+import { tapScriptsDir, runtimeModule } from "../scripts-dir";
+import { ownBunArgv, ownBunPath } from "../own-bun";
 
 const TAP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const TAP_ID_RE_TEXT = "^[A-Za-z0-9][A-Za-z0-9._-]*$";
@@ -532,7 +532,7 @@ export function cmdWatch(argv: string[], scripts?: string, env: NodeJS.ProcessEn
     // as THAT process image, not inside this one: replace this process (same pid, the
     // window's and the lease's) with `bun watch-run.ts run`.
     const entry = scripts ? resolve(scripts, "../../../runtime/bun/src/watch-run.ts") : runtimeModule("src/watch-run.ts");
-    const bun = artifactBun() ?? Bun.which("bun");
+    const bun = ownBunPath(env);
     if (!bun) fail(1, "runtime_missing", "install bun", "the sidecar loop needs the companion Bun runtime");
     const execve = process.execve;
     if (typeof execve !== "function") fail(1, "runtime_missing", "tap health", `the sidecar loop needs a bun with process.execve; this is ${Bun.version}`);

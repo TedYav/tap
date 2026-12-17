@@ -32,6 +32,10 @@ The idle staged submit (tap-9lqa7) still requires a positive idle agent state,
 and Hermes's idle witness is an empty at-rest prompt row. A wire left staged in
 an idle Hermes composer therefore stays for `tap nudge`.
 
+The idle check keeps the Codex screen colors. A running clock above the
+highlighted queued-question shortcut still means the turn is active, even
+when the title asks for user action. Leave the staged message in place.
+
 ### Antigravity's mode hint
 
 At start and after a shift+tab mode cycle, an empty Antigravity composer shows

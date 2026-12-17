@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { parentKey, type DownRun } from "./down-record";
 import { crewFamilyHandles } from "../crew-ownership";
 // The team stop orchestrator (U4 Range A of the libsh-bun TeamStop ladder).
 // Port of `team_runtime_stop` (skills/tap/scripts/tap-team-stop.sh at base
@@ -101,6 +103,7 @@ export interface StopInvocation {
 }
 
 interface Engine {
+  downRun?: DownRun;
   inv: StopInvocation;
   selection: Selection;
   team: string;
@@ -185,6 +188,7 @@ export function runTeamStop(inv: StopInvocation): number {
   // while contributing no actionable self row. The resolved handle stays as
   // actor metadata only.
   const engine: Engine = {
+    downRun: verb === "down" ? { id: randomUUID(), at: new Date().toISOString() } : undefined,
     inv, selection, team: "", selfHandle: self?.handle ?? "", selfSession,
     selfPresent: false, keepSelf: parsed.keepSelf, dryRun: parsed.dryRun,
     wantJson: parsed.wantJson, crewHandles: new Set(), approvedCrewInstances: new Map(), retainedPoll: [], refusedHandles: [],
@@ -308,6 +312,15 @@ export function runTeamStop(inv: StopInvocation): number {
       engine.io.stdout(dryRunText(verb));
     }
     return 0;
+  }
+
+  // A partial down may leave live parents behind for a later reboot. Capture
+  // only registrations with a verified pane, never a stale session name.
+  if (engine.downRun) {
+    engine.downRun.observed = dump.seats.flatMap(([handle, row]) =>
+      row.crew !== true && row.delivery === "pane" && row.instance && row.server_socket && row.boot_id
+        && typeof row.session === "string" && typeof row.pane_id === "string" && /^%[0-9]+$/.test(row.pane_id)
+        && effects.tmux.paneSession(row.pane_id) === row.session ? [parentKey(handle, row)] : []);
   }
 
   // Mutation boundary: the watcher lease disarms only for a committing clear.
@@ -855,7 +868,7 @@ function txWord(
       selfRowsPath: selfRowsPath ?? (mode === "cotenant_kill" ? engine.selfRowsPath : ""),
       adoptedBridge: engine.adoptedBridge,
       registryPath: inv.ctx.registryPath, eventLog: inv.effects.eventLog, team: inv.ctx.team,
-      verbShort: inv.verb,
+      verbShort: inv.verb, downRun: engine.downRun,
       effects: { tmux: inv.effects.tmux, killSession: inv.effects.killSession, hasSession: inv.effects.hasSession },
     });
     for (const w of result.warnings) {

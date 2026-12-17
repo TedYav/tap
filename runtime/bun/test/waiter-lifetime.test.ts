@@ -66,6 +66,10 @@ case "$cmd" in
       case "$1" in -p) shift ;; -t) target="\${2:-}"; shift 2 ;; *) fmt="$1"; shift ;; esac
     done
     case "$fmt" in
+      *pane_id*session_name*pane_in_mode*start_time*)
+        echo "$fmt" >> "$state/mode-probes"
+        mode=0; [ ! -f "$state/copy_mode" ] || mode=1
+        printf '%%1001\\tsess\\t%s\\t%s\\t0\\t%s\\t900:100\\n' "\${FAKE_PANE_PID:-2147483646}" "\${FAKE_TMUX_CMD:-codex}" "$mode" ;;
       *pane_id*session_name*pane_current_command*)
                               printf '%%1001\\tsess\\t%s\\t%s\\t0\\n' "\${FAKE_PANE_PID:-2147483646}" "\${FAKE_TMUX_CMD:-codex}" ;;
       *pane_id*session_name*) printf '%%1001\\tsess\\t900:100\\n' ;;

@@ -12,10 +12,8 @@ import { inheritedActor } from "./context";
 // bound obligation cannot be cleared by the current seat and must not produce
 // a remedy telling that seat to poll it (tap-xxq4).
 
-import { readFileSync } from "node:fs";
-
 import { callingPane, resolveContext, resolveSelf, type Context } from "./context";
-import { envelopeField, validateEnvelope } from "./envelope";
+import { envelopeField, readEnvelopeHeader, validateEnvelope } from "./envelope";
 import { ageNowEpoch, idAgeSeconds } from "./ids";
 import { currentInstance, loadRegistry, seatMap } from "./registry";
 
@@ -44,7 +42,7 @@ export function overdueInbound(
     if (ctx.bus.isDone(id)) continue;
     let raw: string;
     try {
-      raw = readFileSync(ctx.bus.payloadPath(id), "utf8");
+      raw = readEnvelopeHeader(ctx.bus.payloadPath(id));
     } catch {
       continue;
     }

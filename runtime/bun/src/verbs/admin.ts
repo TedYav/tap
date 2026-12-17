@@ -36,7 +36,7 @@ import { noMachineIndexError, TapError } from "../context";
 import { oldBusRefusal, requireResolvedBus, resolveBus } from "../bushome";
 import { tapScriptsDir } from "../scripts-dir";
 
-export const ADMIN_SUBCOMMANDS = ["dashboard", "ps", "refresh", "retire", "rebuild-registry", "migrate-registry", "prune"];
+export const ADMIN_SUBCOMMANDS = ["dashboard", "ps", "down", "up", "refresh", "retire", "rebuild-registry", "migrate-registry", "prune"];
 const USAGE = "tap admin [dashboard]|refresh|retire|rebuild-registry";
 const DASHBOARD_LABEL = "tap admin dashboard";
 const MISSING_REASON = "no acting registry found under an enrolled root";
@@ -97,7 +97,7 @@ const codePointOrder = (a: string, b: string): number => {
   return ca.length - cb.length;
 };
 
-export function cmdAdmin(argv: string[], scriptsDir: string, engine?: ObserveEngine): number {
+export function cmdAdmin(argv: string[], scriptsDir: string, engine?: ObserveEngine): number | Promise<number> {
   const args = [...argv];
   let sub = "dashboard";
   // A leading --* selects the dashboard without a shift, exactly as the
@@ -112,6 +112,10 @@ export function cmdAdmin(argv: string[], scriptsDir: string, engine?: ObserveEng
     if (args.includes("--json")) process.env.TAP_JSON = "1";
     throw new TapError(1, "renamed_verb", "tap admin refresh   # or: tap admin retire <team>",
       "tap admin prune is now: tap admin refresh plus tap admin retire <team>", "tap admin prune");
+  }
+  if (sub === "down" || sub === "up") {
+    if (args.includes("--json")) process.env.TAP_JSON = "1";
+    return import("../machine-power").then(({ machinePower }) => machinePower(sub, args, scriptsDir));
   }
   if (sub === "ps") return cmdAdminPs(args);
   if (sub === "refresh") return cmdAdminRefresh(args, scriptsDir, engine);
@@ -968,6 +972,8 @@ function cmdAdminDashboard(args: string[], scriptsDir: string, engine?: ObserveE
           reasons.push(`pane dead while registry status is still active${registeredAge(seat.registeredAt, now)}`);
         } else if (seat.paneReason === "pane_session_conflict") {
           reasons.push("pane binding conflicts with another session (pane_session_conflict)");
+        } else if (seat.seatState === "blocked-on-menu") {
+          reasons.push(`An OpenCode search menu has focus. Use tap attach ${team.index.name}/${seat.handle} and close the menu with Escape`);
         } else if (seat.seatState === "blocked-on-approval") {
           reasons.push(`blocked on an approval prompt; needs you: tap attach ${team.index.name}/${seat.handle}`);
         } else if (seat.seatState === "wedged" || seat.seatState === "rate-limited-error") {
@@ -992,7 +998,7 @@ function cmdAdminDashboard(args: string[], scriptsDir: string, engine?: ObserveE
   }
 
   // A seat parked on a permission prompt waits on the operator alone: list it first.
-  const blockedFirst = (row: AttentionRow) => row.state === "blocked-on-approval" ? 0 : 1;
+  const blockedFirst = (row: AttentionRow) => row.state === "blocked-on-approval" || row.state === "blocked-on-menu" ? 0 : 1;
   attention.sort((a, b) => blockedFirst(a) - blockedFirst(b));
 
   if (options.json) {
@@ -1074,4 +1080,4 @@ function secondary(text: string): string {
   return `${tokens[3]!.stdout}${text}${tokens[4]!.stdout}`;
 }
 
-if (import.meta.main) process.exitCode = cmdAdmin(process.argv.slice(2), tapScriptsDir());
+if (import.meta.main) process.exitCode = await cmdAdmin(process.argv.slice(2), tapScriptsDir());

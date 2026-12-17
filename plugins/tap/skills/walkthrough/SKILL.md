@@ -1,6 +1,6 @@
 ---
 name: walkthrough
-description: "Take a guided tour of what TAP can do once it is set up, and try one piece of it live."
+description: "Take a short tour of TAP and try one feature with a teammate."
 argument-hint: '[an area to start with, or nothing for the map]'
 allowed-tools: 'Bash, Read'
 disable-model-invocation: true

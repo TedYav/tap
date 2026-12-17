@@ -1,9 +1,76 @@
 import { expect, test } from "bun:test";
-import { classifyPane } from "../src/pane-state";
+import { classifyPane, toPaneBand, type PaneBand } from "../src/pane-state";
 import { textHasPasteCollapse } from "../src/pane/geometry";
-import { advanceProtection, dueWaitCue, protectionUntil } from "../src/input-protection";
+import { advanceProtection, draftEditSampler, dueWaitCue, protectionUntil, type InputProtection } from "../src/input-protection";
 const obs = { paneId: "%1", serverEpoch: "epoch1", currentCommand: "claude" };
 const busy = (text: string) => ({ state: "busy" as const, text });
+
+for (const urgent of [false, true]) test(`only recent edits carry the ${urgent ? "urgent" : "ordinary"} grace beyond expiry`, () => {
+  const edits = draftEditSampler();
+  let state: InputProtection | null = null;
+  const see = (band: PaneBand, now: number) =>
+    state = advanceProtection(state, obs, band, now, urgent, "", false, [], "claude", edits);
+  const base = urgent ? 11000 : 31000;
+  see(busy("h"), 1000);
+  expect(protectionUntil(see(busy("he"), 1250)!)).toBe(base);
+  expect(protectionUntil(see(busy("hello"), base - 500)!)).toBe(base); // stale baseline
+  expect(protectionUntil(see(busy("hell"), base - 250)!)).toBe(base + 2750);
+  expect(protectionUntil(see(busy("help"), base)!)).toBe(base + 3000);
+  for (let elapsed = 250; elapsed <= 5000; elapsed += 250) {
+    const still = see(busy(elapsed % 500 ? "he\nlp" : "\x1b[7mhelp\x1b[0m"), base + elapsed)!;
+    expect(still.graceUntil).toBe(base);
+    expect(protectionUntil(still)).toBe(base + 3000);
+  }
+  expect(protectionUntil(see(busy("help!"), base + 5250)!)).toBe(base + 8250);
+  expect(see({ state: "ready" }, base + 5500)).not.toBeNull();
+  expect(see({ state: "ready" }, base + 5750)).toBeNull();
+});
+
+test("the sampler drops stale, hidden and foreign frames without extending a hold", () => {
+  const edits = draftEditSampler();
+  const see = (band: PaneBand, now: number) => edits(obs, "claude", band, now);
+  expect(see(busy("a"), 0)).toBe(false);
+  expect(see(busy("b"), 3000)).toBe(false);
+  expect(see(busy("a"), 2900)).toBe(false);
+  expect(edits({ ...obs, serverEpoch: "new" }, "claude", busy("b"), 3000)).toBe(false);
+  expect(see(busy("aa"), 3100)).toBe(false);
+  for (const band of [{ ...busy("queued"), queued: true }, { ...busy("tail"), scrolled: true },
+    { state: "unobservable", reason: "copy-mode" }, { state: "rate_limited", reason: "busy" }, busy("STOP")] as const) {
+    expect(see(band, 3200)).toBe(false);
+    expect(see(busy("other"), 3200)).toBe(false);
+  }
+});
+
+test("changing transcript and footer do not count as edits on real composer readers", () => {
+  const border = "─".repeat(80);
+  for (const [harness, frame] of Object.entries({
+    claude: (draft: string, tick: number) => `Working ${tick}s\n${border}\n❯ ${draft}\n${border}\n`,
+    codex: (draft: string, tick: number) => `Working ${tick}s\n› ${draft}\n\ngpt-6-astra high · Context ${tick}% left · /tmp\n`,
+    agy: (draft: string, tick: number) => `Working ${tick}s\n${border}\n> ${draft}\n${border}\n`,
+    opencode: (draft: string, tick: number) => `Working ${tick}s\n  ┃\n  ┃  ${draft}\n  ┃\n  ┃  Build · Test Model · high\n  ╹${"▀".repeat(79)}\n   ctrl+p commands\n`,
+  })) {
+    const edits = draftEditSampler();
+    for (let tick = 0; tick <= 20; tick++) {
+      const draft = tick < 10 ? "one" : "two";
+      const band = toPaneBand(classifyPane(frame(draft, tick), harness, false));
+      expect(band, harness).toMatchObject({ state: "busy", text: draft });
+      expect(edits(obs, harness, band, tick * 250), harness).toBe(tick === 10);
+    }
+  }
+});
+
+test("WAIT and STOP supersede the quiet interval and START releases immediately", () => {
+  const edits = draftEditSampler();
+  let state: InputProtection | null = null;
+  const see = (text: string, now: number) =>
+    state = advanceProtection(state, obs, busy(text), now, false, "", false, [], "claude", edits);
+  see("hi", 1000);
+  see("hi", 30000);
+  expect(see("hi!", 30250)?.quietUntil).toBe(33250);
+  expect(protectionUntil(see("hi! WAIT", 30500)!)).toBe(150500);
+  expect(protectionUntil(see("STOP", 30750)!)).toBe(630750);
+  expect(protectionUntil(see("START", 31000)!)).toBe(31000);
+});
 test("ordinary 30s, urgent10s, multiple senders never extend the earlier deadline", () => {
   const a = advanceProtection(null, obs, busy("draft"), 1000, false, "alice")!;
   expect(protectionUntil(a)).toBe(31000);

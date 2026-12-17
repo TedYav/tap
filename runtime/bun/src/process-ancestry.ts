@@ -5,7 +5,7 @@
 // sandbox that cannot exec ps at all (tap-21bdj).
 
 import { spawnSync } from "node:child_process";
-import { libprocRow } from "./proc-row";
+import { libprocParentPid, libprocRow } from "./proc-row";
 import { reportingMemo, reportingMemoActive } from "./invocation-memo";
 import { IDENTITY_PROBE_TIMEOUT_MS, REGISTRY_MAX_BUFFER } from "./spawn";
 
@@ -20,8 +20,31 @@ function timedOut(error: Error | undefined): boolean {
   return (error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
 }
 
+/** Cold reports only ask for this process and its ancestors. Reading those
+ * rows from libproc avoids formatting the tty of every process on the Mac.
+ * Fall back as a unit: never splice a partial climb onto a later ps table. */
+function callerRows(): Map<number, ProcessRow> | null {
+  const rows = new Map<number, ProcessRow>();
+  let pid = process.pid;
+  while (pid > 1) {
+    if (rows.size >= 64 || rows.has(pid)) return null;
+    const raw = libprocRow(pid);
+    if (!raw) return null;
+    const [ppid, tty] = raw.split(" ");
+    if (!ppid || !tty) return null;
+    rows.set(pid, { ppid, tty });
+    pid = Number(ppid);
+  }
+  return rows;
+}
+
 function reportingProcessRow(pid: number, env: NodeJS.ProcessEnv): ProcessRow | null | undefined {
   const rows = reportingRows(env.PATH ?? "", () => {
+    // Keep PATH-selected ps wrappers authoritative, including custom tty maps.
+    if (process.platform === "darwin" && Bun.which("ps", { PATH: env.PATH }) === "/bin/ps") {
+      const native = callerRows();
+      if (native) return native;
+    }
     const result = spawnSync("ps", ["-Ao", "pid=,ppid=,tty="], { encoding: "utf8", env, maxBuffer: REGISTRY_MAX_BUFFER, ...PROBE_OPTIONS });
     if (timedOut(result.error)) return "timeout";
     // Preserve the kernel fallback when a sandbox cannot spawn ps.
@@ -109,9 +132,11 @@ export function processRow(pid: number, env: NodeJS.ProcessEnv = process.env): P
  */
 function readParentPid(pid: number, env: NodeJS.ProcessEnv): string | undefined {
   const row = spawnSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8", env, ...PROBE_OPTIONS });
-  const kernel = row.error ? libprocRow(pid) : null;
-  if (timedOut(row.error) && kernel === null) return undefined;
-  const raw = row.error ? kernel ?? "" : row.status === 0 ? row.stdout ?? "" : "";
+  if (row.error) {
+    const parent = libprocParentPid(pid);
+    return parent === null ? undefined : String(parent);
+  }
+  const raw = row.status === 0 ? row.stdout ?? "" : "";
   const first = (raw.replace(/\n+$/, "").split("\n", 1)[0] ?? "").replace(/^[ \t]+|[ \t]+$/g, "");
   return first.split(/[ \t]+/)[0] ?? "";
 }

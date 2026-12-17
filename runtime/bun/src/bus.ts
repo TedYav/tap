@@ -9,26 +9,59 @@ import { constants, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { dirname, join } from "node:path";
 
 import { containerRefusal } from "./bushome";
+import { reportingMemo, reportingMemoActive } from "./invocation-memo";
 import { isFile } from "./watch-lease";
 import { scheduleBusMaintenance } from "./bus-maintenance-trigger";
 
 export const BUS_AUTHORITY_MARKER = ".tap-bus-authority";
 
+// The overdue advisory and its report can share names, never message bytes or
+// receipts. A glob would drop e.g. a FIFO that poll must report as unreadable.
+const reportNames = reportingMemo<string[]>();
+
+function listingKey(dir: string): string | null {
+  if (!reportingMemoActive()) return null;
+  try {
+    const s = lstatSync(dir, { bigint: true });
+    // Re-list during a burst of writes, on clock skew and on coarse timestamps.
+    // A new entry may otherwise land within the same filesystem clock tick.
+    const cutoff = BigInt(Date.now() - 1000) * 1_000_000n;
+    if (!s.isDirectory() || s.mtimeNs >= cutoff || s.ctimeNs >= cutoff ||
+        s.mtimeNs % 1_000_000n === 0n || s.ctimeNs % 1_000_000n === 0n) return null;
+    return `${dir}\0${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+  } catch { return null; } // Keep the ordinary directory read and its errors.
+}
+
 /** Create once without following a link or replacing an existing operator file. */
-function createBootstrapFile(path: string, contents: string): void {
+function createBootstrapFile(path: string, contents: string): boolean {
   let fd: number;
   try { fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.nlink !== 1) throw new Error(`${path} is not an ordinary unshared bootstrap file`);
-    return;
+    return false;
   }
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1) throw new Error(`${path} is not an ordinary unshared bootstrap file`);
     writeFileSync(fd, contents);
+    return true;
   } finally { closeSync(fd); }
+}
+
+export const PROJECT_RUNTIME_PATHS = [
+  "bus/", "team-registry.json", "team-registry.json.lock", "team-history/",
+  "team-registry.json.crew-*.lock", "team-registry.json.self-last-journal.*.json",
+  "backup/session-kill/", "opencode-unquiesced/", "clear-latency.jsonl",
+] as const;
+
+/** A hand-joined project may have no outer .tap/ rule. Keep .tap/config
+ * and other project files visible. Never rewrite an existing ignore file. */
+export function createRuntimeIgnore(directory: string): boolean {
+  return createBootstrapFile(join(directory, ".gitignore"),
+    "# TAP machine-local state. Project settings in config can still be tracked.\n" +
+    "/.gitignore\n/" + PROJECT_RUNTIME_PATHS.join("\n/") + "\n");
 }
 
 export class Bus {
@@ -77,11 +110,7 @@ export class Bus {
       throw e;
     }
     if (this.home.endsWith("/.tap/bus")) {
-      const ignore = join(dirname(this.home), ".gitignore");
-      createBootstrapFile(ignore,
-          "# TAP bus — ephemeral, machine-local runtime state (payloads, receipts, registry,\n" +
-          "# input backups). Never committed. `.tap/config` IS committed.\n" +
-          "bus/\n");
+      createRuntimeIgnore(dirname(this.home));
     }
     // A one-time marker stamping this bus as genuinely bootstrapped. Written
     // here because every real write path crosses ensureDirs first.
@@ -122,11 +151,14 @@ export class Bus {
    * id-less draft dropped into payloads/ by hand cannot jam a peer's inbox.
    */
   canonicalIds(): string[] {
-    if (!existsSync(this.payloadsDir)) return [];
-    return readdirSync(this.payloadsDir)
+    const dir = this.payloadsDir;
+    if (!existsSync(dir)) return [];
+    const read = () => readdirSync(dir)
       .filter(isCanonicalPayloadName)
       .map((n) => n.slice(0, -3))
       .sort();
+    const key = listingKey(dir);
+    return key === null ? read() : reportNames(key, read).slice();
   }
 }
 

@@ -13,7 +13,7 @@ its instructions through `tap help skill <name>`. Relative references resolve
 from the canonical source directory.
 
 Flat skill catalogs use `tap-<name>` wrappers, plus `tap` for the all-seat floor.
-They start with `tap`, `tap-in`, `tap-send`, `tap-escalate`, `tap-config-wizard`,
+They start with `tap`, `tap-in`, `tap-send`, `tap-escalate`, `tap-setup`,
 `tap-help`, `tap-extend`, and `tap-walkthrough`. The `skills.full_kit` boolean controls their optional skills.
 Setup accepts `fullKit` in its JSON patch and asks a default-No terminal question.
 Omission makes no change; candidate and dry-run decisions leave installation
@@ -57,26 +57,33 @@ the toggle during `install.sh`; a disabled Codex plugin refreshes on the next
 install after the user enables it.
 
 `tap help skill lead`, `tap help skill tap:lead`, and `tap help skill tap-lead`
-resolve the same source. Lookup also accepts `conductor`, `using-tap`, and
-`tap-config`; these aliases are not separate discovery entries. `coach` and
+resolve the same source. The configuration skill is now `setup`. Old
+`config-wizard`, `tap:config-wizard`, `tap-config-wizard` and `tap-config`
+lookups resolve to `setup` so old wrappers and saved instructions keep working.
+Like `conductor` and `using-tap`, these names are lookup aliases only.
+On refresh, the installer retires the old links it owns. `coach` and
 `abandon-branch` stay repository-local and are excluded from the public plugin
 and export. `tap-double-check`, `tap-done`, and `lieutenant` remain retired.
 The existing `tap-coach`, `tap-abandon-branch`, and `tap-double-check` tombstones
 remain non-mutating lookup explanations outside discovery roots.
 
 Claude hides `send`, `reply`, `outstanding`, `assign`, and `team` from the slash
-menu through their unchanged `user-invocable: false` metadata. Native fixture
-inspection proves their menu absence; model invocation has not been exercised
-by that fixture. No equivalent menu-only control is established for flat hosts.
+menu via `user-invocable: false`. The shared flat wrappers translate that preference
+into [Antigravity's `disable-slash-command: true`](https://antigravity.google/docs/skills/?tab=cli).
+They also set it for `self` and `harness-operator`, which do not support
+Antigravity. The CLI omits these names from completion and direct slash
+invocation. The agent can still discover the instructions. Other hosts may
+ignore the key. The CLI verbs and `tap help skill` remain available.
 
-`help` is the one user-only skill: only the person starts it. Its source carries
+Only the person starts `help` and `walkthrough`. Their sources carry
 `disable-model-invocation: true`, which the plugin entrypoint and flat wrappers
 copy. From that same flag the generator writes the plugin's
 `agents/openai.yaml` with `policy.allow_implicit_invocation: false`, the Codex
 control; Codex ignores the frontmatter flag. Observed 2026-10-06: Claude Code
 2.1.291 and Codex 0.160.1 leave a skill so marked out of the model's skill
-listing, and OpenCode 1.18.34 still lists it. Hermes, Antigravity and
-Cursor-agent are unverified. Fallback wrappers kept after a failed native
+listing, and OpenCode 1.18.34 still lists it. Antigravity CLI 1.5.31 reports
+both as model-invocable false. Hermes and Cursor-agent are unverified.
+Fallback wrappers kept after a failed native
 registration carry the frontmatter flag but no `agents/openai.yaml`, so Codex
 lists `tap-help` until registration succeeds. The description stays short
 because some hosts still show it to the model. User-only also blocks agent and

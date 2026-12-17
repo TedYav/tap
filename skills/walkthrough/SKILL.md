@@ -1,6 +1,6 @@
 ---
 name: walkthrough
-description: "Take a guided tour of what TAP can do once it is set up, and try one piece of it live."
+description: "Take a short tour of TAP and try one feature with a teammate."
 argument-hint: '[an area to start with, or nothing for the map]'
 allowed-tools: 'Bash, Read'
 disable-model-invocation: true
@@ -44,7 +44,7 @@ One line per area in your own words, then ask where to go. An area named with th
   varies by harness: check the table in `/tap:self` before offering it.
 - **Supervision:** the watcher (`tap watch`) flags silent seats and context pressure; `tap remind`
   wakes a seat later; `tap goalie` asks a goalie seat to judge idle teammates.
-- **Making TAP yours:** `/tap:config-wizard` for settings and presets; `/tap:extend` changes TAP
+- **Making TAP yours:** `/tap:setup` for settings and presets; `/tap:extend` changes TAP
   itself from their clone.
 
 In the area they pick, read its help or skill file, say what it is for and what it costs, and tie

@@ -23,11 +23,19 @@ or `unavailable` with a concrete `reason`. Crew add attempts registration for up
 to five seconds after launch (each child call has a two-second timeout); the
 last in-flight call and bounded outcome-write locks can extend that deadline.
 It strips the parent's identity environment and pins the crew instance and pane.
-Only the existing registration identity checks may accept an id. Native
+Only the registration identity checks may accept an id during startup. Native
 SessionStart may later supersede an unavailable observation. This field records
 an observation, not a promise that the conversation remains resumable. If the
 registry becomes unreadable or cannot accept the final write, add reports that
 failure on stderr; `not_started` can remain until a later registration succeeds.
+An approved cross-worktree add carries its override into post-add capture.
+The locked registration requires the observed directory to match the saved
+crew recipe before accepting that override. For Claude and Codex, team
+doctor checks process evidence against the crew cwd after verifying its
+registry selection. An explicit operator repair records the same accepted ID
+in both capture fields and retains the prior observation. A quarantined crew
+or mismatched expected ID stays unresolved.
+
 Conversely, a post-add capture-only probe with no native identity preserves an
 accepted or quarantined hook result on the same crew instance, pane and harness.
 Missing evidence from that probe does not undo an authoritative observation.
@@ -94,6 +102,12 @@ does not rewrite registries or promise immediate conversion. `crew rearm` is a
 non-mutating tombstone.
 
 ## Resuming retained crews
+
+Reversible seat, team and machine down keep linked crew rows and mail.
+Up resumes parents only. A bare `tap crew resume` selects the calling
+parent by its verified pane and generation. Each link must still match
+its owner instance. Unavailable or quarantined identities refuse individually.
+Remove a paused crew explicitly to free its handle.
 
 `tap crew resume <crew|team/crew>` continues the exact recorded native id from
 its saved recipe. `--owner <seat|team/seat>` snapshots all linked crews of one
@@ -165,11 +179,11 @@ selects a durable answer destination and requires `--assign`. Include `tap whoam
 and the expected handle in the brief's first-receipt instructions. A separate
 identity-only exchange remains optional for sensitive briefs.
 
-Reply destinations are checked for address grammar and current deliverability
-before a window is created; send checks them again before publication. The
-capture deadline is not a startup-time guarantee for any harness family. If
-capture completes later, verify the existing crew and use `tap assign <crew>
--f <brief-file> [--reply-to <seat>]` after its capture is accepted.
+Check reply address syntax and deliverability before window creation and again
+before publication. Capture can finish later. Follow `tap help crew` for an
+optional identity-only turn. Before `tap assign`, verify matching accepted
+capture on the original crew with `tap doctor <crew>`. A reply alone cannot
+establish capture.
 
 An unverified row receives no assignment. Creation is not rolled back when
 identity verification or assignment fails: the error names the started crew.

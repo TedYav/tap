@@ -1,5 +1,6 @@
 import { inheritedActor } from "../context";
 import { CODEX_HOOK_TRUST_REASON } from "../agent-state";
+import { OPENCODE_SEARCH_REASON } from "../opencode-composer";
 import { activeInputForPane, protectionDetail, updateInputProtection } from "../input-protection";
 import { readDisplayState } from "../spool-readiness";
 import { deliveryClockStamp } from "../delivery-clock";
@@ -1592,6 +1593,9 @@ function cmdSendOutcomeBody(
   if (result.status === "band_busy" && result.detail === CODEX_HOOK_TRUST_REASON) {
     return parkQueued("codex-hook-trust", "", "", "", { detail: result.detail, notice: result.detail });
   }
+  if (result.status === "band_busy" && result.detail === OPENCODE_SEARCH_REASON) {
+    return parkQueued("no-input-prompt", "", "", "", { detail: result.detail, notice: result.detail }, result.interrupt);
+  }
   if (result.status === "band_busy" || result.status === "rate_limited" || result.status === "copy_mode") {
     if (noSpool) {
       // The refusal names what the incumbent named: its pre-attempt copy-mode
@@ -1667,7 +1671,7 @@ function cmdSendOutcomeBody(
     // An unverified direct send keeps the rc 5 canonical and pending receipt.
     // Its separate spool copy lets the later drain use the one-shot, Enter-only
     // staged-idle authority; it does not turn this attempt into a queued success.
-    if (!noSpool && !manualRelay && !urgent && result.cause !== "pane_dead" && result.cause !== "staged_absent"
+    if (!noSpool && !manualRelay && !urgent && result.cause !== "pane_dead" && result.cause !== "staged_absent" && result.cause !== "mixed_input"
       && stagedIdleEvidence(ctx.bus.home, id)) {
       const held = withResetCustody(ctx.bus.home, "tap send", () => parkQueuedLocked("staged-idle", "", "", "", {
         policy: retryablePolicy, timeout: String(stagedIdleWindowSeconds()), detail: result.detail, retainCanonical: true,
@@ -1683,7 +1687,7 @@ function cmdSendOutcomeBody(
     recordAfterEffect("submit-unverified event", () => appendSubmitUnverifiedEvent(ctx.bus.home, ctx.team, from, to, pane, id));
     if (!opts?.quiet) {
       const output = unverifiedSend(ctx.bus.home, id, from, to, canonPath, json,
-        result.cause === "pane_dead" ? { cause: "pane_dead", detail: result.detail } : undefined);
+        result.cause === "pane_dead" || result.cause === "mixed_input" ? { cause: result.cause, detail: result.detail } : undefined);
       process.stdout.write(output.stdout); process.stderr.write(output.stderr);
     }
     // A post-interrupt unverified submit is possible (Escapes fired, verify

@@ -7,6 +7,7 @@
 import { TapError } from "../context";
 import { approvalPrompt, codexHookTrust, detectAgentState } from "../agent-state";
 import { queuePrefix } from "../stuck-sentinel";
+import { opencodeSearchPanel, opencodeShellMode } from "../opencode-composer";
 
 const USAGE = "tap help nudge";
 const ANSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][\s\S]*?(?:\x07|\x1b\\)/g;
@@ -17,7 +18,7 @@ export const plain = (frame: string): string => frame.replace(ANSI_RE, "");
  * Non-confirming keys only (Escape or the dialog's cancel key): never Enter, a
  * digit or an option. Adding a blocker is a captured frame, a fixture test and a row.
  */
-export interface KnownBlocker { id: string; harness: string; keys: readonly string[]; matches(plainFrame: string): boolean }
+export interface KnownBlocker { id: string; harness: string; keys: readonly string[]; matches(frame: string): boolean }
 
 const lastRows = (frame: string, count: number): string[] =>
   frame.split("\n").map(row => row.replace(/\s+$/, "")).filter(row => row.trim() !== "").slice(-count);
@@ -31,7 +32,7 @@ export const KNOWN_BLOCKERS: readonly KnownBlocker[] = [{
   harness: "claude",
   keys: ["Escape"],
   matches(frame) {
-    const rows = lastRows(frame, 12);
+    const rows = lastRows(plain(frame), 12);
     const at = (re: RegExp) => rows.findIndex(row => re.test(row));
     const header = at(/^\s*What do you want to do\?$/);
     // The complete captured option set, in order: a dialog with other choices is not this one.
@@ -43,18 +44,30 @@ export const KNOWN_BLOCKERS: readonly KnownBlocker[] = [{
       && /^\s*Enter to confirm · Esc to cancel$/.test(rows.at(-1) ?? "")
       && rows.slice(0, header).some(row => /You've hit your weekly limit/.test(row));
   },
+}, {
+  id: "opencode-commands",
+  harness: "opencode",
+  keys: ["Escape"],
+  matches: frame => !opencodeShellMode(frame) && opencodeSearchPanel(frame)?.emptyCommands === true,
 }];
 
-export function matchBlocker(harness: string, frame: string): KnownBlocker | null {
-  const text = plain(frame);
-  return KNOWN_BLOCKERS.find(row => row.harness === harness && row.matches(text)) ?? null;
+export function matchBlocker(harness: string, frame: string, allowPalette = false): KnownBlocker | null {
+  return KNOWN_BLOCKERS.find(row => row.harness === harness &&
+    (row.id !== "opencode-commands" || allowPalette) && row.matches(frame)) ?? null;
+}
+
+function allowedBlocker(opts: LadderOptions, frame: string): KnownBlocker | null {
+  return matchBlocker(opts.harness, frame, opts.allowPalette && opts.deliver && !opts.stagedOnly);
 }
 
 /** Recognized decisions and unknown modals: rung 1 presses nothing for these. */
 export function heldBlocker(harness: string, frame: string): string | null {
+  if (harness === "opencode" && opencodeSearchPanel(frame)) return "close the OpenCode search menu with Escape";
   if (codexHookTrust(harness, frame)) return "the Codex hook-trust dialog is a permission grant; answer it yourself";
   if (approvalPrompt(harness, frame)) return "an approval prompt is waiting for a decision";
-  if (detectAgentState(harness, frame).agentState === "blocked") return "a dialog TAP does not dismiss is open";
+  const state = detectAgentState(harness, frame);
+  if (state.reason === "context_limit") return "Claude context is full; run tap compact <seat> from the seat's team";
+  if (state.agentState === "blocked") return "a dialog TAP does not dismiss is open";
   return null;
 }
 
@@ -122,6 +135,8 @@ export class FirstKeySelection {
 
 export interface LadderOptions {
   harness: string; interrupt: boolean; wire: string; label: string; deliver: boolean;
+  /** Only when the operator explicitly picked aggressive recovery in config. */
+  allowPalette?: boolean;
   /** Additional readonly admission, repeated inside every recorded key boundary. */
   guard?(keyed: boolean): string;
   selection?: FirstKeySelection;
@@ -185,12 +200,12 @@ function ladder(opts: LadderOptions, io: LadderIO, keyed: () => boolean): number
 
   // Rung 1: dismiss one allowlisted blocker, then re-observe and continue.
   let frame = io.frame();
-  const blocker = matchBlocker(opts.harness, frame);
+  const blocker = allowedBlocker(opts, frame);
   if (blocker) {
     // The license is the match itself, re-proved at the key boundary on two fresh, identical samples.
     const stable = () => {
       const first = io.frame(); const second = io.frame();
-      return first === second && blocker.matches(plain(second)) ? "" : `${blocker.id} was not stable on two samples; no keys sent`;
+      return first === second && blocker.matches(second) ? "" : `${blocker.id} was not stable on two samples; no keys sent`;
     };
     const result = io.effect(`nudge dismiss ${blocker.id}`, [...blocker.keys], stable);
     if (!result.sent) held(`dismissing ${blocker.id} was refused (${result.summary})`, "blocker_held");
@@ -270,7 +285,7 @@ function ladder(opts: LadderOptions, io: LadderIO, keyed: () => boolean): number
 /** The dry run's preview: the same reads, no effects. */
 export function previewLadder(opts: LadderOptions, frame: string, composer: ComposerRead, stagedSentinel: boolean): string[] {
   const lines: string[] = [];
-  const blocker = matchBlocker(opts.harness, frame);
+  const blocker = allowedBlocker(opts, frame);
   const hold = blocker ? null : heldBlocker(opts.harness, frame);
   if (blocker) lines.push(`rung 1: would dismiss ${blocker.id} (${blocker.keys.join(" ")}), then re-read the pane`);
   else if (hold) return [`rung 1: would hold: ${hold}; nothing would be sent`];

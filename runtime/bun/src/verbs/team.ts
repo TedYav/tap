@@ -1,3 +1,4 @@
+import { readDownRecord } from "../team/down-record";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -9,12 +10,13 @@ import { createOpenCodeContextReader } from "../opencode-context";
 import { readContextTokens, withClaudeWindow, formatContextTokens, type TokenSample } from "../context-tokens";
 import { claudeWindows } from "../context-window";
 import { rosterCache, rosterCacheTtl, rosterRegistryStamp } from "../roster-cache";
+import { heldMail } from "../roster-held-mail";
 import { formatPromptCache } from "../prompt-cache";
 import { contextQueueFacts, pendingInboundAsks, type AddresseeGate } from "../context-census";
 import { addresseeGrant, historyDirForBus } from "../addressee-grant";
 import { modelCell } from "../model-names";
-import { DEFAULT_STALE_AFTER, judgeStalled, type StalledJudgement } from "../roster-stalled";
-import { displayState, emptySeatFilters, hasSeatFilters, idleSeconds, isSeatFilterFlag, seatClock, seatMatches, takeSeatFilters, type SeatFacts, type SeatFilters, type SeatState } from "../seat-filter";
+import { judgeStalled, type StalledJudgement } from "../roster-stalled";
+import { displayState, hasSeatFilters, idleSeconds, isSeatFilterFlag, seatClock, seatMatches, takeSeatFilters, type SeatFacts, type SeatFilters, type SeatState } from "../seat-filter";
 import {
   actingRegistryForTeamOverride,
   flipMarkerState,
@@ -63,7 +65,8 @@ import { cmdTeamDetach } from "../team/detach";
 import { cmdTeamOut } from "../team/out";
 import { cmdTeamHistory } from "../team-history";
 import { calibrationView, compare, lastActiveCell, teamsView, writeRoutingResult } from "../routing";
-import { recentCount, recentOrder, seatLastActive, takeCount, type LastActive } from "../team/recent";
+import { recentOrder, seatLastActive, type LastActive } from "../team/recent";
+import { parseRosterOptions, ROSTER_VALUE_FLAGS, type TeamOptions } from "../team/roster-options";
 import { transcriptActivity } from "../team/stale";
 import { isOldStoreRefusal } from "../register-authority";
 import { lifecycleDisposition, lifecycleReceipt } from "../lifecycle-target";
@@ -92,7 +95,7 @@ const AGENT_COLOR: Record<SeatState, number> = {
   incapable: 35,
   unsubmitted: 33,
 };
-export const TEAM_SUBCOMMANDS = ["doctor", "list", "roster", "calibration", "attach", "detach", "refresh", "shutdown", "down", "out", "up", "reset", "purge", "restore", "history"];
+export { TEAM_SUBCOMMANDS } from "../team/roster-options";
 export { AGENT_FAMILIES, DENYLIST } from "../harness-families";
 
 
@@ -109,32 +112,6 @@ interface RegistryRead {
   error?: string;
   rawError?: boolean;
   rawOutput?: string;
-}
-
-interface TeamOptions {
-  json: boolean;
-  all: boolean;
-  names: boolean;
-  online: boolean;
-  /** Spelled `--active`: the migration alias of `--online`. */
-  activeAlias?: boolean;
-  offline: boolean;
-  /** `--harness`, `--model` and `--state`: the shared seat filters. */
-  filters: SeatFilters;
-  includeCrews: boolean;
-  team?: string;
-  wide: boolean;
-  stalled: boolean;
-  noState: boolean;
-  noCache: boolean;
-  /** Retired refresh spelling: prints an advisory and the ordinary read-only roster. */
-  refreshModels?: boolean;
-  /** Seconds a seat must have been idle (from its dated turn end); set only with --stalled. */
-  staleAfter?: number;
-  /** `--recent`: order seats by last activity, most recent first. */
-  recent: boolean;
-  /** `-n <n>` with --recent: keep the first n seats after the sort. */
-  count?: number;
 }
 
 function str(value: unknown): string {
@@ -183,124 +160,6 @@ function teamContext(explicitTeam?: string): ResolvedContext {
   return ctx;
 }
 
-function initialArgs(argv: string[]): string[] {
-  const first = argv[0] ?? "";
-  if (!first) return argv.length > 0 ? argv.slice(1) : argv;
-  if (first.startsWith("--")) {
-    if (first && !["--json", "--all", "--names", "--online", "--active", "--offline", "--wide", "--stalled", "--stale-after", "--refresh-models", "--no-state", "--no-cache", "--recent", "--context", "--include-crews"].includes(first)) {
-      throw new TapError(1, "unknown_option", "tap help team", `unknown option '${first}'`);
-    }
-    return argv;
-  }
-  if (!TEAM_SUBCOMMANDS.includes(first)) {
-    throw new TapError(
-      1,
-      "unknown_subcommand",
-      "tap help team",
-      `unknown subcommand '${first}' (usage: tap team [list|roster|calibration|attach|detach|down|out|up|refresh|history|shutdown|reset|restore|purge] [--json|--all|--wide])`,
-    );
-  }
-  return first === "roster" ? argv.slice(1) : argv;
-}
-
-/** One --stale-after value in seconds, refusing anything but a positive safe integer. */
-function staleSeconds(value: string): number {
-  if (!/^\d+$/.test(value)) throw new TapError(1, "usage_error", "tap help team", `--stale-after must be a positive integer (seconds), got '${value}'`);
-  const seconds = Number(value);
-  if (seconds <= 0) throw new TapError(1, "usage_error", "tap help team", "--stale-after must be > 0");
-  if (!Number.isSafeInteger(seconds)) throw new TapError(1, "usage_error", "tap help team", `--stale-after must not exceed ${Number.MAX_SAFE_INTEGER}, got '${value}'`);
-  return seconds;
-}
-
-function parseOptions(argv: string[], allowTeamPositional: boolean = false): TeamOptions {
-  const out: TeamOptions = { json: false, all: false, names: false, online: false, offline: false, filters: emptySeatFilters(), includeCrews: false, wide: false, stalled: false, noState: false, noCache: false, recent: false };
-  let staleAfter: string | undefined;
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
-    if (arg === "--json") out.json = true;
-    else if (arg === "--recent") out.recent = true;
-    else if (arg === "--include-crews") out.includeCrews = true;
-    else if (arg === "--no-state") out.noState = true;
-    else if (arg === "--no-cache") out.noCache = true;
-    else if (arg === "--stalled") out.stalled = true;
-    else if (arg === "--stale-after") {
-      staleAfter = argv[++i];
-      if (!staleAfter) throw new TapError(1, "usage_error", "tap help team", "--stale-after needs a value (seconds)");
-      // Checked as read, so a later --stale-after cannot replace a bad value (such as a flag) unseen.
-      staleSeconds(staleAfter);
-    }
-    else if (arg === "--all") out.all = true;
-    else if (arg === "--names") out.names = true;
-    else if (arg === "--online") out.online = true;
-    else if (arg === "--active") { out.online = true; out.activeAlias = true; }
-    else if (arg === "--offline") out.offline = true;
-    else if (arg === "--wide") out.wide = true;
-    else if (arg === "--refresh-models") out.refreshModels = true;
-    // cmdTeam reads --context from argv; accepting it here keeps it in place, so it is never lifted from under a value flag.
-    else if (arg === "--context") continue;
-    else if (arg.startsWith("--")) {
-      throw new TapError(1, "unknown_option", "tap help team", `unknown option '${arg}'`);
-    } else if (allowTeamPositional && !out.team) {
-      if (!arg) throw new TapError(1, "usage_error", "tap help team", "team name cannot be empty");
-      out.team = arg;
-    } else {
-      throw new TapError(1, "usage_error", "tap help team", `unexpected arg '${arg}'`);
-    }
-  }
-  if (out.names && out.json) {
-    throw new TapError(
-      1,
-      "usage_error",
-      "tap team --names   (or: tap team --json)",
-      "--names and --json are alternative output shapes — pick one",
-    );
-  }
-  if (out.names && out.refreshModels) {
-    throw new TapError(
-      1,
-      "usage_error",
-      "tap team --refresh-models   (or: tap team --names)",
-      "--refresh-models prints the roster; --names prints handles only — pick one",
-    );
-  }
-  if (staleAfter !== undefined && !out.stalled) {
-    throw new TapError(1, "usage_error", "tap help team", "--stale-after needs --stalled");
-  }
-  if (out.stalled && out.all) {
-    throw new TapError(1, "usage_error", "tap help team", "--stalled and --all are alternative views — pick one (--all skips the state pass --stalled reads)");
-  }
-  if (out.stalled) out.staleAfter = staleAfter === undefined ? DEFAULT_STALE_AFTER : staleSeconds(staleAfter);
-  if (out.online && out.offline) {
-    throw new TapError(
-      1,
-      "usage_error",
-      "tap help team",
-      "--online and --offline are mutually exclusive",
-    );
-  }
-  return out;
-}
-
-/**
- * Roster flags besides the seat filters that take the word typed after them, whatever it is. Each
- * extractor keeps them with that word, so lifting one flag never joins an unrelated word to another.
- */
-const ROSTER_VALUE_FLAGS = ["-n", "--stale-after"];
-/** The bare seat-filter spellings, whose value is the next word. */
-const SEAT_FILTER_VALUE_FLAGS = ["--harness", "--model", "--state"];
-
-/** Shared with onboarding so invalid roster forms cannot initialize a repository. */
-export function parseRosterOptions(argv: string[]): TeamOptions {
-  const { filters, rest } = takeSeatFilters(argv, "tap help team", ROSTER_VALUE_FLAGS);
-  const { count, rest: args } = takeCount(rest, "tap help team", ROSTER_VALUE_FLAGS);
-  if (args.includes("--no-state") && (filters.state.length || filters.model.length || args.includes("--stalled") || args.includes("--context"))) {
-    throw new TapError(1, "usage_error", "tap help team", "--no-state cannot combine with --state, --model, --stalled or --context (they require enrichment)");
-  }
-  const options: TeamOptions = { ...parseOptions(initialArgs(args), args[0] === "roster"), filters };
-  options.count = recentCount(count, options.recent, "tap help team");
-  return options;
-}
-
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -345,6 +204,7 @@ export function readRegistry(path: string, wantJson: boolean, crewOnly: boolean)
       const get = (key: string, fallback: unknown = "") => Object.hasOwn(ent, key) ? ent[key] : fallback;
       rows.push({
         team, handle,
+        instance: str(ent.instance),
         harness_session_id: ent.harness_session_id, transcript_path: ent.transcript_path,
         harness: get("harness"), pane: get("pane"), status: get("status", "active"),
         status_reason: pythonOr(ent.status_reason, ""), delivery: pythonOr(ent.delivery, "pane"),
@@ -491,7 +351,7 @@ function enrichRoster(rows: ObservedRow[], plan: EnrichPlan): ObservedRow[] {
   if (plan.filters.model.length) rows = rows.filter(keep(identity));
   if (plan.states) {
     const paneTitles = new Map([...plan.panes ?? []].flatMap(([id, pane]) => pane.title === undefined ? [] : [[id, pane.title] as const]));
-    rows = attachTokenSamples(withAgentStates(rows, { team: plan.team, paneTitles }), plan.panePids);
+    rows = attachTokenSamples(withAgentStates(rows, { team: plan.team, paneTitles, sampleDraft: true }), plan.panePids);
   }
   if (plan.filters.state.length) rows = rows.filter(keep(plan.filters));
   if (plan.lifetimes) for (const row of rows) {
@@ -623,7 +483,7 @@ function permissionNote(row: ObservedRow): string {
   return request.waitingFor === "input needed" ? " · asks a question" : ` · needs approval (${request.tool})`;
 }
 
-function humanAgent(row: ObservedRow, team: string): string {
+function humanAgent(row: ObservedRow): string {
   const state = rowState(row);
   // The exhausted healing alarm is the roster-visible half of the stuck-paint
   // alarm (tap-cl1es): the leader reads the cause and the manual cure here.
@@ -634,7 +494,8 @@ function humanAgent(row: ObservedRow, team: string): string {
   const label = row.agentStateReason === "heal_exhausted" && (row.agentState === "overprint" || row.agentState === "booting")
     ? `${row.agentState} · heal exhausted (tap nudge)`
     : `${state}${age}${permissionNote(row)}`;
-  return statusIndicator(state, label);
+  const mail = row.mailHold ? "  " + statusIndicator("blocked", `mail held (${row.mailHold})`) : "";
+  return statusIndicator(state, label) + mail;
 }
 
 /** Shared roster/ps status semantics; keep the label useful without terminal color. */
@@ -826,7 +687,7 @@ async function restartUp(args: string[], scriptsDir: string, typedTeam: string |
     team = picked.value;
   }
   // Pin before the launcher can bootstrap a server: preview and action share this cohort.
-  const rows = registryState(team.root).entries;
+  const { entries: rows, team: metadata } = registryState(team.root);
   let namespace: Awaited<ReturnType<typeof observeNamespace>>;
   try { namespace = await observeNamespace(true); }
   catch (error) {
@@ -835,7 +696,7 @@ async function restartUp(args: string[], scriptsDir: string, typedTeam: string |
   }
   const observed = await observeGeneration(undefined, true);
   const observation = namespace.serverAbsent ? { ...observed, epoch: null, socket: "" } : observed;
-  const cohort = selectRestartCohort(rows, namespace.names, observation, physicalSocketPath(), team.team, namespace.serverAbsent);
+  const cohort = selectRestartCohort(rows, namespace.names, observation, physicalSocketPath(), team.team, namespace.serverAbsent, readDownRecord(metadata));
   if (!json) {
     if (cohort.skipped.length) process.stdout.write(`tap team up: skipped unknown generations: ${cohort.skipped.join(", ")}\n`);
     if (cohort.crews) process.stdout.write(`tap team up: crews not resumed: ${cohort.crews}\n`);
@@ -859,7 +720,8 @@ async function restartUp(args: string[], scriptsDir: string, typedTeam: string |
   const selection = { mode: "--only" as const, only: [...seats.keys()], except: [] };
   const bound: BoundCohort = { team, seats, selection, original: selection, restartRows: cohort.rows };
   if (!json) {
-    process.stdout.write(`tap team up: restart cohort ${cohort.generation}:\n`);
+    process.stdout.write(cohort.stoppedAt ? `tap team up: restart cohort from team down at ${cohort.stoppedAt}:\n`
+      : `tap team up: restart cohort ${cohort.generation}:\n`);
     for (const [handle, row] of cohort.rows) process.stdout.write(`  ${handle} (registered ${row.registered_at ?? "unknown"})\n`);
   }
   const rest = scanTeamOperand(args).rest;
@@ -1151,7 +1013,7 @@ function renderHuman(team: string, rows: ObservedRow[], all: boolean, wide: bool
     // Keep context beside state; narrow terminals drop preset, model and family first.
     const headers = ["handle", "harness", "state", ...recentHeader, "context", "family", "model", "preset"];
     const records = displayItems.map(({ row, prefix }) => record(row, [
-      prefix + handleCell(row), humanHarness(row), humanAgent(row, team) + (row.foreignNamespace ? ` (bound under ${socketLabel(row.serverSocket!)})` : ""),
+      prefix + handleCell(row), humanHarness(row), humanAgent(row) + (row.foreignNamespace ? ` (bound under ${socketLabel(row.serverSocket!)})` : ""),
       ...recent(row),
       contextCell(row),
       row.family || "-",
@@ -1567,6 +1429,9 @@ export async function tryCachedRoster(argv: string[], scriptsDir: string): Promi
   }
 }
 
+/** The bare seat-filter spellings, whose value is the next word. */
+const SEAT_FILTER_VALUE_FLAGS = ["--harness", "--model", "--state"];
+
 export function cmdTeam(argv: string[], scriptsDir: string): number | Promise<number>;
 export function cmdTeam(argv: string[], scriptsDir: string, cacheContext: ResolvedContext): number | Promise<number> | null;
 export function cmdTeam(argv: string[], scriptsDir: string, cacheContext?: ResolvedContext): number | Promise<number> | null {
@@ -1635,7 +1500,7 @@ export function cmdTeam(argv: string[], scriptsDir: string, cacheContext?: Resol
   if (calibrationArgs?.rest.some(arg => arg !== "--strongest")) throw new TapError(1, "usage_error", "tap help team", "usage: tap team calibration [--strongest] [--harness <list>] [--model <list>] [--state <list>]", "tap team calibration");
   let options: TeamOptions;
   try {
-    options = calibrationArgs ? { ...parseOptions(["--json"]), filters: calibrationArgs.filters } : parseRosterOptions([...argv, ...(withContextDetails ? ["--context"] : [])]);
+    options = calibrationArgs ? { ...parseRosterOptions(["--json"]), filters: calibrationArgs.filters } : parseRosterOptions([...argv, ...(withContextDetails ? ["--context"] : [])]);
   } catch (error) {
     if (error instanceof TapError && argv.includes("--json")) {
       jsonRefusal(error);
@@ -1835,6 +1700,12 @@ export function cmdTeam(argv: string[], scriptsDir: string, cacheContext?: Resol
     if (calibrating) return calibration(json, argv.includes("--strongest"));
     process.stdout.write(json);
   } else {
+    // Check only displayed seats. A receipt or release can invalidate a hold
+    // even while the roster's pane observation is still cached.
+    if (states && !all && rows.length) {
+      const seats = new Map(sourceRows.map(seat => [seat.handle, seat]));
+      for (const row of rows) row.mailHold = heldMail(row, seats.get(row.handle), ctx);
+    }
     const sampledRows = rows;
     if (filtering && !rows.length && !view) process.stdout.write(`tap ${process.env.TAP_TEAM_LIST_VERB || "team"}: no seats match these filters\n`);
     else if (!view || rows.length) renderHuman(renderedTeam, sampledRows, all, options.wide, hierarchyRows, recency, includeCrews && !crewOnly);

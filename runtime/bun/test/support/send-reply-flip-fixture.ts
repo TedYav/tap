@@ -246,7 +246,16 @@ case " $* " in
         [ -f "$FAKE_PANE_ID" ] && pane_id=$(cat "$FAKE_PANE_ID")
         ;;
     esac
-    printf '%s\\t%s\\t123:456\\n' "$pane_id" "$session"
+    case "$*" in
+      *pane_in_mode*start_time*)
+        if [ -f "$FAKE_GONE" ]; then exit 0; fi
+        cmd=$FAKE_COMMAND; mode=0; dead=0
+        [ "$session" != ua ] || cmd=$FAKE_RELAY_COMMAND
+        [ ! -f "$FAKE_IN_MODE" ] || mode=1
+        [ ! -f "$FAKE_DEAD" ] || dead=1
+        printf '%s\\t%s\\t4242\\t%s\\t%s\\t%s\\t123:456\\n' "$pane_id" "$session" "$cmd" "$dead" "$mode" ;;
+      *) printf '%s\\t%s\\t123:456\\n' "$pane_id" "$session" ;;
+    esac
     ;;
   *"#{pane_id}"*"#{session_name}"*)
     n=0
@@ -368,6 +377,7 @@ case " $* " in
         ;;
       *) printf '0\\n' ;;
     esac ;;
+  *"#{pane_height}"*) printf '%s\\n' "$FAKE_PANE_HEIGHT" ;;
   *"#{session_windows}"*) printf '1\\n' ;;
   *"#{pane_id}"*)
     # Review round 6: tap_pane_alive (lib.sh:8010) reads the lone pane_id and

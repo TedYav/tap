@@ -78,10 +78,93 @@ test.each([
     moveToOwnSession(f, row);
     const stopped = f.run([...args]);
     expect(stopped.status, stopped.stdout + stopped.stderr).toBe(0);
-    expect(f.seats().continued).toBeUndefined();
+    if (args[0] === "team") {
+      expect(f.seats().continued).toMatchObject({ status: "suspended", status_reason: "session_stopped",
+        instance: row.instance, harness_session_id: row.harness_session_id, crew_owner_instance: row.crew_owner_instance });
+    } else expect(f.seats().continued).toBeUndefined();
     expect(f.tmux("list-panes", "-a", "-F", "#{pane_id}").stdout.split("\n")).not.toContain(row.pane_id);
   } finally { await f.close(); }
 }, 45000);
+
+test.each(["gone", "dead", "live", "unanswerable"])("crew shutdown with post-stop pane %s", async paneState => {
+  const f = crewFixture();
+  const realTmux = Bun.which("tmux")!;
+  const stopAttempted = `${f.root}/stop-attempted`;
+  const postStopPs = `${f.root}/post-stop-ps`;
+  try {
+    const harness = `${f.root}/bin/codex-parent`;
+    // The PID survives hangup long enough to reach the post-stop start-time probe.
+    const command = paneState === "gone" ? `trap '' HUP; exec ${harness} 10` : `exec ${harness} 600`;
+    expect(f.tmux("new-window", "-d", "-t", "Adopt/parent", "-n", "child",
+      command).status).toBe(0);
+    const pane = f.read("display-message", "-p", "-t", "Adopt/parent:child", "#{pane_id}");
+    const pid = f.read("display-message", "-p", "-t", pane, "#{pane_pid}");
+    const doc = JSON.parse(readFileSync(f.registry, "utf8"));
+    doc.seats.child = { ...doc.seats.parent, instance: "child-one", pane_id: pane,
+      pane: "Adopt/parent:1.0", crew: true, crew_owner: "parent", crew_owner_instance: "parent-one" };
+    writeFileSync(f.registry, JSON.stringify(doc));
+    // Keep pre-stop reads real. A dead pane models a process that exited as
+    // tmux attempted the stop. Exit 127 models a client unavailable at readback.
+    writeFileSync(`${f.root}/bin/tmux`, `#!/bin/sh
+case "$3" in
+  if-shell)
+    touch '${stopAttempted}'
+    [ '${paneState}' = live ] && exit 0
+    if [ '${paneState}' = dead ]; then
+      '${realTmux}' -S '${f.env.TAP_TMUX_SOCKET_PATH}' set-option -w -t '${pane}' remain-on-exit on || exit
+      kill -TERM '${pid}' || exit
+      for i in $(seq 100); do
+        [ "$('${realTmux}' -S '${f.env.TAP_TMUX_SOCKET_PATH}' display-message -p -t '${pane}' '#{pane_dead}')" = 1 ] && exit 0
+        sleep 0.01
+      done
+      exit 1
+    fi
+    ;;
+  list-panes)
+    if [ '${paneState}' = unanswerable ] && [ -f '${stopAttempted}' ]; then
+      exit 127
+    fi
+    ;;
+esac
+exec '${realTmux}' "$@"
+`, { mode: 0o755 });
+    const ps = `${f.root}/bin/ps`;
+    writeFileSync(ps, readFileSync(ps, "utf8").replace("#!/bin/bash\n", `#!/bin/bash
+if [ -f '${stopAttempted}' ] && [[ "$*" = '-p ${pid} -o lstart=' ]]; then
+  touch '${postStopPs}'
+  if [ '${paneState}' = gone ]; then
+    # TAP just passed kill(pid, 0). Let the process disappear before ps looks it up.
+    kill -TERM "${pid}"
+    for ((i=0; i<100; i++)); do
+      kill -0 "${pid}" 2>/dev/null || break
+      sleep 0.01
+    done
+    exec /bin/ps "$@"
+  fi
+  exit 1
+fi
+`));
+
+    const stopped = f.run(["crew", "shutdown", "child"]);
+    expect(f.seats().child).toBeUndefined();
+    if (paneState === "gone" || paneState === "dead") {
+      if (paneState === "gone") expect(readFileSync(postStopPs, "utf8")).toBe("");
+      expect(stopped.status, stopped.stdout + stopped.stderr).toBe(0);
+      expect(stopped.stdout).toContain(`tap crew shutdown: removed child and stopped pane ${pane}`);
+      expect(stopped.stderr).not.toContain("crew stop is unknown");
+    } else {
+      expect(stopped.status, stopped.stdout + stopped.stderr).toBe(1);
+      expect(stopped.stderr).toContain("crew stop is unknown");
+      expect(stopped.stderr).toContain(paneState === "live"
+        ? "crew process generation is unobservable" : "crew stop could not be observed");
+      expect(stopped.stderr).toContain("do not retry blindly");
+      expect(stopped.stdout).not.toContain("stopped pane");
+    }
+    const listing = f.tmux("display-message", "-p", "-t", pane, "#{pane_id}:#{pane_dead}").stdout.trim();
+    if (paneState === "live" || paneState === "dead") expect(listing).toBe(`${pane}:${paneState === "live" ? 0 : 1}`);
+    else expect(listing).toMatch(/^:?$/);
+  } finally { await f.close(); }
+}, 30000);
 
 test("roster recognizes a crew's retained owner across separate sessions", async () => {
   const f = crewFixture();

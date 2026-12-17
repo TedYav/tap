@@ -5,7 +5,8 @@
 // that differential: the 26 rows that carry an expectation, including both
 // ratified refusal deviations. The malformed-registry row that has no native
 // expectation stays on the base-program parity differential.
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -123,6 +124,70 @@ describe("addressee grant — module rows", () => {
     // Actor without a row: the binding is unresolved.
     expect(addresseeGrant({ ...base, actor: "ghost", to: "ghost", recipientInstance: "ghost|X" })).toMatchObject({ ok: false, errorClass: "instance_unresolved" });
     expect(addresseeGrant({ ...base, from: "", recipientInstance: "actor|OLD" }).next).toBe("tap cancel ID1");
+  });
+
+  test("one local decision reads once, the next sees replacement and revoked adoption", () => {
+    const registryPath = join(tmp(), "team-registry.json");
+    const input = { registryPath, marker: "live" as const, team: "flip", historyDir: "", id: "ID", from: "bob",
+      actor: "actor", to: "actor", adoptedFrom: "", recipientInstance: "actor|one", includeRemedy: false };
+    const fork = { ...input, to: "fork", recipientInstance: "" };
+    writeFileSync(registryPath, JSON.stringify({ schema: "0.20", seats: { actor: { instance: "actor|one", adopted_handles: ["fork"] } } }));
+    const reads = spyOn(fs, "readFileSync");
+    try {
+      expect(addresseeGrant(input)).toMatchObject({ ok: true, actorInstance: "actor|one" });
+      expect(addresseeGrant(fork)).toMatchObject({ ok: true, grant: "fork" });
+      writeFileSync(registryPath, JSON.stringify({ schema: "0.20", seats: { actor: { instance: "actor|two" } } }));
+      expect(addresseeGrant(input)).toMatchObject({ ok: false, instanceMismatch: true });
+      expect(addresseeGrant(fork).ok).toBe(false);
+      expect(reads.mock.calls.filter(([path]) => path === registryPath)).toHaveLength(4);
+    } finally { reads.mockRestore(); }
+  });
+
+  test("stamped predecessor mail rechecks adoption after the forwarding walk", () => {
+    const registryPath = join(tmp(), "team-registry.json");
+    const actor = { instance: "actor|one" };
+    const adopted = { ...actor, adopted_handles: ["fork"], adopted_instances: { fork: "fork|old" } };
+    const before = Buffer.from(JSON.stringify({ schema: "0.20", seats: { actor: adopted } }));
+    writeFileSync(registryPath, JSON.stringify({ schema: "0.20", seats: { actor } }));
+    // The initial decision and forwarding walk see adoption. Disk has since revoked it.
+    const reads = spyOn(fs, "readFileSync").mockReturnValueOnce(before).mockReturnValueOnce(before);
+    try {
+      expect(addresseeGrant({ registryPath, marker: "live", team: "flip", historyDir: "", id: "ID", from: "bob",
+        actor: "actor", to: "fork", adoptedFrom: "", recipientInstance: "fork|old", includeRemedy: false }).ok).toBe(false);
+      expect(reads.mock.calls.filter(([path]) => path === registryPath)).toHaveLength(3);
+    } finally { reads.mockRestore(); }
+  });
+
+  test("separate adoption evidence stays separate and each store refuses numbers before old format", () => {
+    const root = tmp(), registryPath = join(root, "acting"), adoptionRegistryPath = join(root, "adoption");
+    const input = { registryPath, adoptionRegistryPath, marker: "live" as const, team: "flip", historyDir: "", id: "ID",
+      from: "bob", actor: "actor", to: "fork", adoptedFrom: "", recipientInstance: "" };
+    writeFileSync(registryPath, '{"schema":"0.20","seats":{"actor":{"instance":"actor|one"}}}');
+    writeFileSync(adoptionRegistryPath, '{"schema":"0.20","seats":{"actor":{"adopted_handles":["fork"]}}}');
+    expect(addresseeGrant(input)).toMatchObject({ ok: true, grant: "fork" });
+    expect(addresseeGrant({ ...input, adoptionRegistryPath: registryPath }).ok).toBe(false);
+    writeFileSync(adoptionRegistryPath, '{"agents":{},"cost":1.0}');
+    expect(addresseeGrant(input)).toMatchObject({ ok: false, errorClass: "registry_unreachable", detail: expect.stringContaining("'1.0' at field 'cost'") });
+    writeFileSync(registryPath, "{}");
+    expect(addresseeGrant(input)).toMatchObject({ ok: false, errorClass: "old_store" });
+    writeFileSync(registryPath, '{"agents":{},"count":9007199254740993}');
+    expect(addresseeGrant(input).detail).toContain("'9007199254740993' at field 'count'");
+  });
+
+  test("missing and failed reads keep their fallback, including the independent format check", () => {
+    const registryPath = join(tmp(), "team-registry.json");
+    const input = { registryPath, marker: "live" as const, team: "flip", historyDir: "", id: "ID",
+      from: "bob", actor: "actor", to: "actor", adoptedFrom: "", recipientInstance: "actor|one" };
+    expect(addresseeGrant(input).errorClass).toBe("instance_unresolved");
+    writeFileSync(registryPath, '{"schema":"0.20","seats":{"actor":{"instance":"actor|one"}}}');
+    const reads = spyOn(fs, "readFileSync");
+    try {
+      reads.mockImplementationOnce(() => { throw new Error("transient read failure"); });
+      expect(addresseeGrant(input).ok).toBe(true);
+      writeFileSync(registryPath, '{"agents":{}}');
+      reads.mockImplementationOnce(() => { throw new Error("transient read failure"); });
+      expect(addresseeGrant(input)).toMatchObject({ ok: false, errorClass: "old_store" });
+    } finally { reads.mockRestore(); }
   });
 
   test("includeRemedy:false keeps the grant verdict and never reads team-history; the default keeps the full refusal", () => {

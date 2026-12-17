@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { isDict, metaBytes, parseJsonPreserving, pyReadUtf8, pyTruthy } from "../spool-publication";
 import { initArgv } from "../courier-argv";
 import { tapScriptsDir } from "../scripts-dir";
+import { atomicWrite } from "../fsatomic";
 
 const fail = (message: string, code = 1): number => { console.error(message); return code; };
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -130,16 +131,25 @@ function diagnostics(): void {
 
 function stripRetiredHook(root: string): void {
   const path = join(root, ".claude/settings.json"), retired = '"$CLAUDE_PROJECT_DIR"/hooks/tap-advisory.sh';
-  let settings: Record<string, unknown>;
-  let parsed: unknown;
-  try { parsed = parseJsonPreserving(pyReadUtf8(path)); }
+  let parsed: unknown, mode: number;
+  try {
+    // Retiring a local hook must not rewrite a shared settings file or split a link.
+    const linked = lstatSync(dirname(path)).isSymbolicLink();
+    const file = linked ? undefined : lstatSync(path);
+    if (!file?.isFile() || file.nlink !== 1) {
+      console.error(`tap setup: left ${path} untouched (linked or special file). Check SessionStart and remove only ${retired} if present.`);
+      return;
+    }
+    mode = file.mode & 0o777;
+    parsed = parseJsonPreserving(pyReadUtf8(path));
+  }
   catch (error) {
     if (missing(error)) return;
     if (!unreadable(error)) throw error;
     console.error(`tap setup: left ${path} untouched (${error instanceof Error ? error.message : error})`);
     return;
   }
-  settings = object(parsed);
+  const settings = object(parsed);
   const hooks = settings.hooks;
   if (!isDict(hooks) || !Array.isArray(hooks.SessionStart)) return;
   let stripped = false;
@@ -147,7 +157,8 @@ function stripRetiredHook(root: string): void {
   for (const entry of hooks.SessionStart) {
     if (!isDict(entry) || !Array.isArray(entry.hooks)) { kept.push(entry); continue; }
     const inner = entry.hooks.filter(hook => object(hook).command !== retired);
-    if (inner.length !== entry.hooks.length) stripped = true;
+    if (inner.length === entry.hooks.length) { kept.push(entry); continue; }
+    stripped = true;
     if (inner.length) kept.push({ ...entry, hooks: inner });
     else if (Object.keys(entry).some(key => key !== "hooks")) {
       const { hooks: _removed, ...rest } = entry;
@@ -157,8 +168,7 @@ function stripRetiredHook(root: string): void {
   if (!stripped) return;
   if (kept.length) hooks.SessionStart = kept; else delete hooks.SessionStart;
   if (!Object.keys(hooks).length) delete settings.hooks;
-  writeFileSync(path + ".tap-tmp", metaBytes(settings as Parameters<typeof metaBytes>[0]));
-  renameSync(path + ".tap-tmp", path);
+  atomicWrite(path, metaBytes(settings as Parameters<typeof metaBytes>[0]), mode);
   console.log("tap setup: stripped retired repo-level TAP advisory (tap-pkoq)");
 }
 
