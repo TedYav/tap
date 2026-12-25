@@ -316,8 +316,8 @@ function attachTokenSamples(rows: ObservedRow[], panePids = new Map<string,strin
     let tokenSample = row.tokenSample;
     if (claudeHarness(row) && tokenSample) {
       const window = windows.get(panePids.get(row.observedPaneId) ?? "");
-      if (window?.state === "set") tokenSample = withClaudeWindow(tokenSample, window.value);
-      else if (window?.state === "unset") tokenSample = withClaudeWindow(tokenSample, null);
+      // Unset (no variable, no flag, or `auto`) shows no window: Claude then uses saved settings or the model's value.
+      if (window?.state === "set") tokenSample = withClaudeWindow(tokenSample, window.value, window.source);
     }
     // A transcript bound to another session cannot date this seat's turn.
     if (tokenSample?.unknown_reason === "session_mismatch") return {...row, tokenSample, turnEndedAt: null, turnEndedSource: null};

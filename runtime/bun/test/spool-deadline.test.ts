@@ -133,6 +133,60 @@ test("a readiness-gate or window park to a present recipient is held silently, a
   expect(events()).toBe("");
 });
 
+const scrolled = (over: Partial<DeadlineRow> = {}): Partial<DeadlineRow> => ({ reason: "copy-mode", reasonClass: "safety_gate", deadlineSource: "", ...over });
+const COPY_PARK = { reason: "copy-mode", reason_class: "safety_gate", deadline_source: "", waiter_lifetime: "window", attempt_fence: 1 };
+
+test("a copy-mode park to a present recipient is held past its deadline; a gone or unsafe one is escalated", async () => {
+  seed("c1", COPY_PARK);
+  for (const ready of ["busy", "busy:pending", "busy:modal", "ready"]) {
+    expect(await disposeAtDeadline(ctx(), row("c1", scrolled()), ready)).toBe("held-present");
+  }
+  expect(meta("c1").escalated_at).toBeUndefined();
+  expect(existsSync(join(home, "spool", "c1.claim"))).toBe(false);
+  expect(submits).toEqual([]);
+  for (const ready of ["gone", "unsafe"]) {
+    seed(`c-${ready}`, COPY_PARK);
+    expect(await disposeAtDeadline(ctx(), row(`c-${ready}`, scrolled()), ready)).toBe("escalated");
+  }
+});
+
+test("a held copy-mode park alerts the watcher's human once, and a failed alert is retried", async () => {
+  seed("c2", COPY_PARK);
+  const tick: HumanAlert = { mode: "tick", queuedProbeId: "", probeTimeout: "60" };
+  expect(await disposeAtDeadline(ctx({ notifyHuman: () => 1 }, tick), row("c2", scrolled()), "busy")).toBe("held-present");
+  expect(meta("c2").human_escalated_at).toBeUndefined();
+  for (let i = 0; i < 3; i++) expect(await disposeAtDeadline(ctx({}, tick), row("c2", scrolled()), "busy")).toBe("held-present");
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0]!.reason).toContain("reason=copy-mode");
+  expect(meta("c2").human_escalated_at).toBe("2026-09-16T05:00:00Z");
+  expect(meta("c2").escalated_at).toBeUndefined();
+});
+
+test("a held copy-mode park whose recipient then goes away is escalated without repeating the alert", async () => {
+  const tick: HumanAlert = { mode: "tick", queuedProbeId: "", probeTimeout: "60" };
+  seed("c6", COPY_PARK);
+  expect(await disposeAtDeadline(ctx({}, tick), row("c6", scrolled()), "busy")).toBe("held-present");
+  expect(await disposeAtDeadline(ctx({}, tick), row("c6", scrolled()), "gone")).toBe("escalated");
+  expect(meta("c6").escalated_at).toBe("2026-09-16T05:00:00Z");
+  expect(alerts).toHaveLength(1);
+  // One that was never alerted still is.
+  seed("c7", COPY_PARK);
+  expect(await disposeAtDeadline(ctx({}, tick), row("c7", scrolled()), "gone")).toBe("escalated");
+  expect(alerts).toHaveLength(2);
+});
+
+test("a copy-mode park that cannot deliver on its own is still escalated at its deadline", async () => {
+  // A cancel that may have taken effect spent the only attempt license.
+  seed("c3", COPY_PARK);
+  writeFileSync(join(home, "receipts", "c3.attempted"), "");
+  expect(await disposeAtDeadline(ctx(), row("c3", scrolled()), "busy")).toBe("escalated");
+  // The same class for another reason, and the watcher's own bounded probe.
+  seed("c4", { ...COPY_PARK, reason: "legacy_meta_no_binding" });
+  expect(await disposeAtDeadline(ctx(), row("c4", scrolled({ reason: "legacy_meta_no_binding" })), "busy")).toBe("escalated");
+  seed("c5", COPY_PARK);
+  expect(await disposeAtDeadline(ctx({}, { mode: "tick", queuedProbeId: "c5", probeTimeout: "60" }), row("c5", scrolled()), "busy")).toBe("escalated");
+});
+
 test("a readiness-gate park whose recipient is gone: marked, sender woken, terminalized — no .cancelled", async () => {
   seed("m3", {});
   expect(await disposeAtDeadline(ctx(), row("m3"), "gone")).toBe("terminalized");

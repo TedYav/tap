@@ -42,15 +42,16 @@
 // regular file" and never opened.
 
 import { accessSync, constants, existsSync, readFileSync, readSync, statSync } from "node:fs";
-import { isFile } from "../watch-lease";
+import { isFile, readLoose } from "../watch-lease";
 import { join, resolve } from "node:path";
 
 import { callingPane, resolveContext, resolveSelf, TapError, type ResolvedContext } from "../context";
 import { loadRegistry, seatMap } from "../registry";
 import { requestKill } from "../remind-job";
-import { addCommand, duration, addReminder, cancelReminder, currentTime, listText, parseAdd } from "../remind";
+import { addCommand, duration, addReminder, cancelReminder, currentTime, listText, parseAdd, waiting } from "../remind";
 import { assertResetUnfenced } from "../reset";
-import { remindersEntry } from "../watch-sidecar";
+import { armPath } from "../watch-notice";
+import { dispatcherLiveness, remindersEntry } from "../watch-sidecar";
 import { tapScriptsDir } from "../scripts-dir";
 
 const TAP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -197,9 +198,14 @@ export function cmdRemind(argv: string[], scripts?: string, env: NodeJS.ProcessE
   if (sub === "list") {
     if (args.length) fail(1, "usage_error", HELP, "unexpected list argument");
     // `remind.ts` reads its clock before every action, the CLI door included.
-    const text = queue(() => { currentTime(env); return listText(state, json, team); });
-    if (text === null) return 1;
-    process.stdout.write(text);
+    const listed = queue(() => { currentTime(env); return { text: listText(state, json, team), waits: !json && waiting(state) }; });
+    if (listed === null) return 1;
+    process.stdout.write(listed.text);
+    // "scheduled" is the queue's word, not a promise: say so when the runner is proven gone.
+    if (listed.waits && dispatcherLiveness(readLoose(armPath(ctx.bus.home)), Number(env.TAP_WATCH_NOW || Math.floor(Date.now() / 1000))).state === "dead") {
+      const watchRemedy = team ? `TAP_HOME=${ctx.bus.home} tap watch reminders --by <you>` : "tap watch reminders --by <you>";
+      process.stderr.write(`tap remind: the reminder runner is not running, so nothing here fires until it starts; start it with ${watchRemedy} (anything overdue then fires)\n`);
+    }
     return 0;
   }
 

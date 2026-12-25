@@ -488,33 +488,57 @@ export function readFrame(frame: string, command: string, expected: string, widt
 const CODEX_PAINTED_FIELD = /^(?:\x1b\[(?:0|39|49)m)*  \x1b\[38;(?:2;\d+;\d+;\d+|5;\d+)m\S/;
 const CODEX_STATUS = /^\s*[^\s·]+\s+(?:low|medium|high|xhigh|max|ultra|persistent)(?: fast)?\s+·\s+(?:Context\s+\d+% left|[^·\r\n]+\s+·\s+weekly\s+\d+% left)(\s+·.*|\s+Goal paused \(\/goal resume\)|…)?\s*$/;
 const CODEX_WARNING = /^\s*⚠\s+\d+\s+warnings?\s+·\s+f2 to view\s*$/;
+// Below the lower rule only. A status can wrap just before a separator, so a later row may start with one.
+const CODEX_FOOTER_FIELD = /^(?:\x1b\[(?:0|39|49)m)*  (?:· )?\x1b\[38;(?:2;\d+;\d+;\d+|5;\d+)m\S/;
+// Codex 0.179.0 right-aligns this row at `persistent` effort, with the turn's elapsed time or the warning count.
+const CODEX_PERSISTENT = /^∞ Persistent(?: \((?:\d+[dhms] ?)+\))?(?: · ⚠ \d+ warnings? · f2 to view)?$/;
 // A selected slash completion uses reverse video or a filled background.
 const CODEX_MENU_HIGHLIGHT = /\x1b\[(?:[01];)*(?:7|48;(?:2;\d+;\d+;\d+|5;\d+))(?:;[0-9;]+)?m/;
+
+function mixedWire(input: string, expected: string): boolean {
+  const actual = normalizeInputMatch(input);
+  const want = normalizeInputMatch(expected);
+  return actual.length > want.length && actual.includes(want);
+}
 
 /** Codex 0.177.3 paints matching horizontal rules around the composer.
  * The colored status row corroborates the lower rule. Keep every row inside,
  * including text resembling another rule, the status line or a queue hint. */
-function codexBorderedInput(frame: string, start: number): string | null {
+function codexBorderedInput(frame: string, start: number, expected: string): string | null {
   const rows = frame.split("\n");
   // A highlighted completion above the prompt leaves a reset on the top
   // edge. Ignore only those resets. The actual color and rule must agree.
   const edge = (row: string) => row.trimEnd().replace(/^(?:\x1b\[(?:0|39|49)m)+/, "");
-  const upper = edge(rows[start - 1] ?? "");
-  if (!upper || !/^\x1b\[38;(?:2;\d+;\d+;\d+|5;\d+)m─{10,}$/.test(upper)) return null;
+  const rule = /^\x1b\[38;(?:2;\d+;\d+;\d+|5;\d+)m─{10,}$/;
+  const ordinary = isOrdinarySentinel(expected);
+  // A pasted continuation can itself start with a prompt glyph. Look back
+  // to the nearest rule for a veto only, never to authorize an earlier prompt.
+  let first = start;
+  while (ordinary && first > 0 && !rule.test(edge(rows[first - 1]!))) first--;
+  const upper = edge(rows[first - 1] ?? "");
+  if (!rule.test(upper)) return null;
   const lower = rows.findLastIndex(row => edge(row) === upper);
-  if (lower <= start || !/^(?:\x1b\[(?:0|39|49)m)*  \x1b\[38;(?:2;\d+;\d+;\d+|5;\d+)m[^\x1b\n]+\x1b\[(?:0|39)m ·/.test(rows[lower + 1] ?? "")) return null;
-  // A bordered prompt higher in the transcript is not the active composer.
+  if (lower <= start) return null;
   const clean = (row: string) => withoutCodexPaint(Bun.stripANSI(row));
+  const input = rows.slice(first, lower).map(clean);
+  const prompt = promptLineRe("codex");
+  if (!prompt.test(input[0]!)) return null;
+  input[0] = input[0]!.replace(prompt, "");
+  const text = input.join("\n").trim();
+
+  // The borders can rule out a clean paste even when the footer is new.
+  // Keep the positive check below: an old box or a search can still show our exact wire.
+  if (ordinary && mixedWire(text, expectedInBox(expected, true))) return text;
+  if (first !== start) return null;
+  if (!/^(?:\x1b\[(?:0|39|49)m)*  \x1b\[38;(?:2;\d+;\d+;\d+|5;\d+)m[^\x1b\n]+\x1b\[(?:0|39)m ·/.test(rows[lower + 1] ?? "")) return null;
   const footer = rows.slice(lower + 1);
   while (footer.length && !clean(footer.at(-1)!).trim()) footer.pop();
   const tail = clean(footer.at(-1) ?? "").trim();
-  if (tail === "tab to queue message" || tail === "? for shortcuts" || CODEX_WARNING.test(tail)) footer.pop();
+  if (tail === "tab to queue message" || tail === "? for shortcuts" || CODEX_WARNING.test(tail) || CODEX_PERSISTENT.test(tail)) footer.pop();
   if (!footer.length || footer.length > 4) return null;
-  if (footer.length > 1 && (!footer.every(row => CODEX_PAINTED_FIELD.test(row))
+  if (footer.length > 1 && (!footer.every(row => CODEX_FOOTER_FIELD.test(row))
       || !CODEX_STATUS.test(footer.map(row => clean(row).trim()).join(" ")))) return null;
-  const input = rows.slice(start, lower).map(clean);
-  input[0] = input[0]!.replace(promptLineRe("codex"), "");
-  return input.join("\n").trim();
+  return text;
 }
 
 function readFrameText(frame: string, command: string, expected: string, width: string, scrolledControl: boolean): FrameRead {
@@ -547,7 +571,7 @@ function readFrameText(frame: string, command: string, expected: string, width: 
     if (normalizeInputMatch(frame).includes(normalizeInputMatch(expected))) mode = "idle";
     return { state: "unobservable", mode, width, text: null };
   }
-  const bordered = isCodexCommand(command) ? codexBorderedInput(frame, start) : null;
+  const bordered = isCodexCommand(command) ? codexBorderedInput(frame, start, expected) : null;
   let actual: string;
   // The dim-placeholder check below reads the rows as painted (tap-8nmot).
   let dimProbe: string | null = null;
@@ -969,12 +993,8 @@ export function classifySubmitFrame(frame: string, command: string, expected: st
   // the composer itself is unreadable or unbounded (generic regions).
   const boundedRead = read.text !== null && (codexBox || splitComposer || isOpenCodeCommand(command)
     || command.startsWith("claude") || command.startsWith("cursor") || command === "agy");
-  if (boundedRead && result.state === "changed") {
-    const actual = normalizeInputMatch(read.text!);
-    const want = normalizeInputMatch(expectedInBox(expected, codexBox));
-    if (actual.includes(want) && actual.replace(want, "").length > 0) {
-      return { ...result, state: "changed", fused: true, ...(codexBox && { held: "mixed_input" as const }) };
-    }
+  if (boundedRead && result.state === "changed" && mixedWire(read.text!, expectedInBox(expected, codexBox))) {
+    return { ...result, state: "changed", fused: true, ...(codexBox && { held: "mixed_input" as const }) };
   }
   // A Claude delivered-but-unconsumed message parks as an indented prompt row
   // above the active box's fence while the live composer holds newer input or

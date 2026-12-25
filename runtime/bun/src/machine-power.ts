@@ -12,6 +12,8 @@ import { atomicWrite } from "./fsatomic";
 import { validToken } from "./ids";
 import { globalRegistryPath, loadGlobalRegistry } from "./index-home";
 import { chooseDown, confirmDown, diagnoseDown, renderDown, type DownMode, type DownRow, type Target } from "./machine-down-preview";
+import { Notices } from "./launcher/catalog-notices";
+import { PhaseProgress } from "./progress";
 import { InvocationError } from "./launcher/invocation";
 import { callerHasTty, callerOwnsForegroundTty, promptYesNo } from "./launcher/prompt";
 import { ensureTmuxServer } from "./launcher/tmux-bootstrap";
@@ -83,9 +85,10 @@ function select(team: string): Selection {
   return s;
 }
 
-function collectDown(socket: string, blocked: (target: Target, error: unknown) => void): Plan[] {
+function collectDown(socket: string, blocked: (target: Target, error: unknown) => void, progress?: PhaseProgress): Plan[] {
   // Index, server and caller are shared evidence. Local refusals below must not
   // hide the independently checkable targets in the rest of the fleet.
+  progress?.update("Scanning TAP teams and live panes…");
   const index = loadGlobalRegistry();
   if (index.marker !== "live") refuse("no readable machine index", "tap teams");
   const snapshot = seatSnapshot(), caller = observeCallerIdentity(process.env, true);
@@ -96,6 +99,7 @@ function collectDown(socket: string, blocked: (target: Target, error: unknown) =
   const plans: Plan[] = [], claimed = new Set<string>(), duplicate = new Set<string>();
   for (const [team, entry] of Object.entries(index.doc!.teams as Record<string, Seat>)) {
     if (entry?.state === "historical") continue;
+    progress?.update(`Scanning TAP teams · ${team}`);
     let selection: Selection, rows: Record<string, Seat>;
     try {
       selection = select(team);
@@ -113,6 +117,7 @@ function collectDown(socket: string, blocked: (target: Target, error: unknown) =
           continue;
         }
         if (!snapshot.panes.some(p => p.id === row.pane_id) || (row.server_epoch && row.server_epoch !== snapshot.epoch)) continue;
+        progress?.update(`Scanning TAP teams · ${team}/${handle}`);
         const proof = captureRegisteredProcess(team, handle, row);
         if (!proof) continue;
         if (claimed.has(proof.crewPane)) {
@@ -165,7 +170,10 @@ async function resume(plan: Plan, dryRun: boolean, scripts: string, signal: Abor
     return "already_live";
   }
   if (dryRun) {
-    await validateSeatUp(s, pin.handle, row, doc, upEnv(s), scripts);
+    // Down only checks whether a later launch is possible. Keep launcher
+    // notices on the launch path, while validation failures still block down.
+    const notices = plan.proof ? new Notices(() => {}) : undefined;
+    await validateSeatUp(s, pin.handle, row, doc, upEnv(s), scripts, notices);
     return "would_resume";
   }
   await resumeSelectedSeat(s, pin.handle, row, upEnv(s), signal, scripts, "machine");
@@ -216,14 +224,16 @@ type DownEntry = DownRow & { plan?: Plan };
 // Resolve the normal and explicit stop choices against ONE census. A key
 // can narrow that set but never authorizes a seat that arrived after preview.
 async function inspectDown(socket: string, saved: ReturnType<typeof pendingList>, considerLoss: boolean,
-  scripts: string, signal: AbortSignal): Promise<DownEntry[]> {
+  scripts: string, signal: AbortSignal, progress?: PhaseProgress): Promise<DownEntry[]> {
   const entries: DownEntry[] = [];
   const blocked = (pin: Target, error: unknown) => {
     signal.throwIfAborted();
     const action = error instanceof TapError || error instanceof SelectorError ? error.action : undefined;
     entries.push({ pin, kind: "protected", reason: detail(error), action });
   };
-  for (const plan of collectDown(socket, blocked)) {
+  const candidates = collectDown(socket, blocked, progress);
+  for (const [index, plan] of candidates.entries()) {
+    progress?.update(`Checking resume settings ${index + 1}/${candidates.length} · ${name(plan.pin)}`, index === 0);
     signal.throwIfAborted();
     const { pin, extraPanes } = plan;
     try {
@@ -311,7 +321,12 @@ async function runPower(verb: Verb, argv: string[], scripts: string): Promise<nu
       if (verb === "down") {
         let diagnosis = "";
         for (;;) {
-          const entries = await inspectDown(socket, { pending, stopOnly, stopping }, terminal || mode === "kill", scripts, signal);
+          const progress = terminal && process.env.NO_COLOR === undefined ? new PhaseProgress() : undefined;
+          let entries: DownEntry[];
+          try {
+            if (terminal && !progress) process.stderr.write("Scanning TAP teams and checking resume settings…\n");
+            entries = await inspectDown(socket, { pending, stopOnly, stopping }, terminal || mode === "kill", scripts, signal, progress);
+          } finally { progress?.stop(null); }
           if (terminal && entries.length) process.stdout.write(renderDown(entries, mode, dryRun));
           if (diagnosis) process.stdout.write("\n" + diagnosis);
           if (interactive && mode === "default" && entries.some(entry => entry.kind !== "ready")) {

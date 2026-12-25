@@ -171,6 +171,20 @@ test("a clean composer requeues the seat's stranded copy-mode park and presses n
   });
 }, 20000);
 
+// The drain holds a copy-mode park past its deadline without escalating it; the same nudge still
+// recovers it, whether the person has left copy mode or nobody is there to leave it.
+test.each([["left", ""], ["unattended", "send-keys -t %301 -X cancel\n"]] as const)("a nudge recovers a held copy-mode park past its deadline (%s)", (mode, keys) => {
+  withoutDeliverer(() => {
+    const { f, bus, id } = copyModePark(true);
+    if (mode === "unattended") writeFileSync(join(f.root, "state/mode"), "1");
+    const result = f.run();
+    expect({ status: result.status, stderr: result.stderr }).toMatchObject({ status: 0 });
+    expect(result.stdout).toContain(`requeued copy-mode park ${id} (the pane has left copy mode)`);
+    expect(f.effects()).toBe(keys);
+    for (const dir of ["spool", "receipts", "payloads"]) expect(existsSync(join(bus, dir, `${id}.attempted`))).toBe(false);
+  });
+}, 20000);
+
 function withoutDeliverer(body: () => void): void {
   const prior = process.env.TAP_SPOOL_DISABLE_DELIVERER;
   process.env.TAP_SPOOL_DISABLE_DELIVERER = "1";
@@ -178,7 +192,7 @@ function withoutDeliverer(body: () => void): void {
   finally { if (prior === undefined) delete process.env.TAP_SPOOL_DISABLE_DELIVERER; else process.env.TAP_SPOOL_DISABLE_DELIVERER = prior; }
 }
 
-function copyModePark() {
+function copyModePark(held = false) {
   const f = fixture("empty");
   const bus = join(f.root, "bus"), registry = join(bus, "registry.json");
   const doc = JSON.parse(readFileSync(registry, "utf8"));
@@ -189,7 +203,7 @@ function copyModePark() {
   writeFileSync(join(bus, "spool", `${id}.md`), `---\nid: ${id}\nfrom: alice\nto: peer\nto_team: testteam\nrecipient_instance: i-peer\nkind: discuss\n---\nparked\n`);
   writeFileSync(join(bus, "spool", `${id}.meta.json`), JSON.stringify({ id, target: "peer", reason: "copy-mode", reason_class: "safety_gate",
     first_spooled_epoch: 1, hold_until_epoch: 1, deadline_epoch: 301, waiter_lifetime: "window", pane: "testteam/peer:0.0", pane_id: "%301",
-    to_team: "testteam", target_registry: registry, attempts: 0, attempt_fence: 1, escalated_at: "2026-10-01T09:00:00Z" }));
+    to_team: "testteam", target_registry: registry, attempts: 0, attempt_fence: 1, ...(held ? {} : { escalated_at: "2026-10-01T09:00:00Z" }) }));
   return { f, bus, id };
 }
 

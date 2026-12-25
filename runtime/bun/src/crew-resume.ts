@@ -123,7 +123,7 @@ async function createPane(ctx: ResolvedContext, handle: string, row: Row, owner:
   effect();
   const result = await launchTmux(target.create
     ? ["new-session", "-d", "-s", target.session, "-n", handle, "-c", stableSpawnCwd(process.env), "-P", "-F", "#{pane_id}", "sleep 600"]
-    : ["new-window", "-d", "-t", `=${target.session}`, "-n", handle, "-c", stableSpawnCwd(process.env), "-P", "-F", "#{pane_id}", "sleep 600"], process.env, signal, true, 5000);
+    : ["new-window", "-d", "-t", `=${target.session}:`, "-n", handle, "-c", stableSpawnCwd(process.env), "-P", "-F", "#{pane_id}", "sleep 600"], process.env, signal, true, 5000);
   if (result.code || !/^%\d+$/.test(result.stdout.trim())) fail("crew_start_unverified", `crew window creation failed or is unverified: ${result.stderr.trim()}; inspect before retrying`);
   if (target.create) {
     const marked = await launchTmux(["set-option", "-t", target.session, "@tap_crew_owner", target.ownerKey!], process.env, signal, true, 3000);

@@ -1,12 +1,17 @@
-# Set up TAP for a human
+# TAP installation runbook
 
-You are setting up TAP for a human on this machine. Install a verified release
-archive or use a permanent clone, configure the chosen harnesses, and verify an
-actual reply before reporting success. Start in the folder where the human wants
-to work. Inside Git, TAP enrolls the repository root. Outside Git, it enrolls
-the starting folder. Keep the TAP clone outside the project. This is the
-installation runbook; the [configuration wizard](../skills/setup/SKILL.md)
-owns the configuration step below.
+> **Evaluating TAP?** Read [Is TAP for me?](IS-TAP-FOR-ME.md) first.
+> Compare the current workflow with a concrete example. Explain what TAP
+> would save and what setup would cost, or recommend skipping it.
+> Wait for an installation request before making changes.
+
+Install a verified release archive or use a permanent clone. Configure
+the chosen CLIs with the [configuration wizard](../skills/setup/SKILL.md)
+and verify an actual reply before reporting success.
+
+Start in the project folder. Inside Git, TAP enrolls the repository root.
+Outside Git, it enrolls the starting folder. Keep the TAP clone outside
+the project.
 
 TAP is beta software; expect bugs. Tell the human before you start. Direct bug reports and
 feature requests to [GitHub Issues](https://github.com/TedYav/tap/issues), with ted@tedyav.com
@@ -85,7 +90,7 @@ a separate Bun, or run Git ancestry checks to verify this route.
 
 ### Permanent clone
 
-Choose a permanent TAP path without spaces or shell punctuation so the harness can run TAP’s hooks. Project folders can still contain spaces. If TAP is already installed, uninstall from the original location before moving the clone.
+Choose a permanent TAP path without spaces or shell punctuation so the harness can run TAP’s hooks. If TAP is already installed, uninstall from the original location before moving the clone.
 
 If you came from the web setup instructions, use the permanent clone already
 verified there. Otherwise check that Git is installed as described under
@@ -242,6 +247,13 @@ For a clone, after the requirements are installed, preview harness wiring:
 "${tap_root:?set tap_root to the verified installation path}/install.sh" --report
 ```
 
+Check which profiles the human wants to use before installing. By default TAP
+checks `~/.codex` and `~/.claude` even when the native CLI uses a different
+profile. To target that profile, set `TAP_CODEX_HOME` or `TAP_CLAUDE_HOME`
+to its absolute directory for the report, installation and later syncs.
+Project trust uses the native `CODEX_HOME` or `CLAUDE_CONFIG_DIR`, so confirm
+the intended profile there too before granting folder trust.
+
 The installer links into the permanent clone or the archive's stable `current`
 path. Before installing, check whether the harness settings are symlinks.
 TAP skips session and shell hooks in symlinked Claude settings, Cursor hooks
@@ -326,10 +338,10 @@ This export affects the current shell only. Show the human the line to add to
 their shell startup file for future terminals; do not edit it yourself. The
 setup writer can write its own managed shell block when the human accepts its
 shell-integration question or explicitly selects `shellIntegration` in answers. Without new presets, the
-block provides PATH setup and Zsh completion; with presets it also adds one alias per selected preset. It adds
-the `export PATH` line only when the install bin directory is not already on
-the wizard's PATH; if it was, the block carries no PATH line, so confirm the new
-terminal finds `tap`.
+block provides PATH setup and Zsh completion; with presets it also adds one alias per selected preset. A new
+block always sets PATH, and does nothing in a terminal that already has the
+install bin directory. A block from an earlier install may lack that line, so
+confirm a new terminal finds `tap`.
 
 ### Walk the human through configuration
 
@@ -442,11 +454,25 @@ clone. Record the new ancestry line. A refusal stops setup; `STALE` or
 `origin/main` is confirmed as an ancestor of the executing HEAD for this route.
 
 From the recorded starting folder, run `tap init --yes --dry-run --json`.
+Read stderr too. TAP can initialize a team whose full root path contains
+whitespace or `]`, but messages and replies from that team will fail.
+If the preview warns about the message path, stop before applying setup.
+For a first exchange, choose a separate project with a suitable full path,
+such as `~/tap-demo` if its parent path also works. Leave existing teams in
+place. A different `--team` name does not change the path. Spaces in a
+subdirectory below a usable team root or in a quoted body filename are fine.
+
 Check that it succeeded. Record the returned `team.root` as `team_root`,
 including for the by-hand path. The `changes` list shows the exact paths TAP
 would write. The `folder_trust_grants` list shows the harnesses, configuration
 paths and settings for trust in the starting folder. Use those values in the
 question below. If they choose a different folder, preview again from there.
+
+If `team_root` resolves to the home directory, pause before applying the
+preview. Other folders under it can end up on the same team. Recommend a
+separate project repository and repeat the preview there. Proceed at home
+only if the human explicitly wants that scope, for example for a dotfiles
+repository. Check the folder-trust paths separately.
 
 If Codex will run in auto mode and the starting folder is below `team_root`,
 explain that sending a reply can fail. TAP stores messages at the root, which

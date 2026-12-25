@@ -14,6 +14,20 @@ function fixture() {
   return { root, env, path };
 }
 
+test("the first debug setting seeds only a missing machine config with the current version", () => {
+  for (const [previous, version] of [[undefined, 3], ["", undefined], ["# my settings\n", undefined], ["version = 2\n", 2]] as const) {
+    const f = fixture();
+    try {
+      if (previous !== undefined) writeFileSync(f.path, previous);
+      writeDebugConfig({ fidelity: "precise" }, f.env);
+      const text = readFileSync(f.path, "utf8");
+      expect((Bun.TOML.parse(text) as { version?: number }).version).toBe(version);
+      expect(text.startsWith(previous ?? "version = 3\n")).toBe(true);
+      expect(debugConfig(f.env).fidelity).toBe("precise");
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }
+});
+
 test("debug defaults keep automatic recording off and separate capture from fidelity", () => {
   const f = fixture();
   try {

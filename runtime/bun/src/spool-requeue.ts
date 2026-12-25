@@ -1,19 +1,19 @@
 // tap-w85su: `tap nudge <peer>` recovers a copy-mode park that outlived the copy mode.
 //
-// A copy-mode park is a safety_gate refusal. Its waiter redelivers within the busy
-// deadline, but past it the deadline escalates the entry and the drain skips
-// escalated rows for good, so a person who has long since left copy mode still sees
-// the note parked ("No further recipient attempt"). doctor's stuck_spool finding
-// already names `tap nudge` as the recovery; this is that step.
+// A copy-mode park is a safety_gate refusal. Past its deadline the drain holds it for
+// its waiter, which delivers once the pane is ready. Two cases still need this step: the
+// waiter died with no watch armed, or the entry is escalated (parked by an older version),
+// which the drain never retries. doctor's stuck_spool finding names `tap nudge`.
 //
-// Requeue is the only effect: it un-escalates the entry and hands it back to the
-// ordinary deliverer, so every pane effect still goes through the courier's own
-// gates (input protection, authorization, attempt license). It is a custody
-// mutation, not a delivery: the deliverer's outcome is the delivery result.
+// Requeue is the only effect: it un-escalates an escalated entry, leaves a held one's
+// metadata alone, and hands either to the ordinary deliverer, so every pane effect
+// still goes through the courier's own gates (input protection, authorization, attempt
+// license). It is a custody mutation, not a delivery: the deliverer's outcome is the
+// delivery result.
 //
 // Eligibility is positive on every leg and anything unreadable holds (partner review
 // review, after resend's no-effect proof in verbs/resend.ts):
-//   - the park: reason copy-mode, class safety_gate, escalated, payload present;
+//   - the park: reason copy-mode, class safety_gate, escalated or past its deadline, payload present;
 //   - no possible effect: zero recorded attempts behind a modern pre-attempt
 //     fence, and no attempt, delivery, read, settlement or resend evidence. A
 //     copy-mode park after a cancel that did not take carries `.attempted` and so
@@ -87,9 +87,9 @@ export function requeueCopyModeParks(input: RequeueInput): RequeueResult {
     const token = reownAfterRepark(spoolDir, row.id, "60", undefined, env);
     const deliverer = token === null ? "running"
       : (input.spawn ?? spawnDeliverer)({ scriptsDir: input.scriptsDir, home: input.home, spoolDir, id: row.id, reownToken: token, env }) ? "started" : "failed";
-    // With no deliverer nothing drains the entry, and an unescalated park is not
-    // this recovery's either: put the escalation back so the next nudge retries.
-    if (deliverer === "failed") { result.held.push({ id: row.id, why: reEscalate(spoolDir, row.id, env) }); continue; }
+    // With no deliverer nothing drains the entry, and a fresh deadline hides it from
+    // this recovery: put the escalation back so the next nudge retries.
+    if (deliverer === "failed") { result.held.push({ id: row.id, why: reEscalate(spoolDir, row.id, epochNow(input), env) }); continue; }
     result.requeued.push({ id: row.id, deliverer });
   }
   return result;
@@ -107,18 +107,23 @@ export function copyModeCancelLicense(input: RequeueInput): string[] {
     if (row.incomplete || !input.paneId || row.pane_id !== input.paneId) return false;
     let meta: unknown;
     try { meta = parseJsonPreserving(pyReadUtf8(metaPath(spoolDir, row.id))); } catch { return false; }
-    return isDict(meta) && isEscalatedCopyModePark(meta, row.id) && !recipientProof(input, spoolDir, row.id, meta)
+    return isDict(meta) && isOverdueCopyModePark(meta, row.id, epochNow(input)) && !recipientProof(input, spoolDir, row.id, meta)
       && !noEffectProof(input.home, spoolDir, row.id, meta);
   }).map(row => row.id);
 }
 
 function copyModeParks(spoolDir: string, input: RequeueInput) {
   return listEntries(spoolDir, input.target, input.registry)
-    .filter(row => row.reason === "copy-mode" && row.reason_class === "safety_gate" && row.escalated_at !== "");
+    .filter(row => row.reason === "copy-mode" && row.reason_class === "safety_gate"
+      && (row.escalated_at !== "" || pastDeadline(row.deadline_epoch, epochNow(input))));
 }
 
-function isEscalatedCopyModePark(meta: Record<string, unknown>, id: string): boolean {
-  return meta.id === id && meta.reason === "copy-mode" && meta.reason_class === "safety_gate" && pyTruthy(meta.escalated_at);
+const epochNow = (input: RequeueInput) => Math.floor((input.now ?? (() => Date.now() / 1000))());
+const pastDeadline = (deadline: unknown, now: number) => typeof deadline === "number" && deadline > 0 && now >= deadline;
+
+function isOverdueCopyModePark(meta: Record<string, unknown>, id: string, now: number): boolean {
+  return meta.id === id && meta.reason === "copy-mode" && meta.reason_class === "safety_gate"
+    && (pyTruthy(meta.escalated_at) || pastDeadline(meta.deadline_epoch, now));
 }
 
 /** "" when the entry was requeued; otherwise the leg that held it. */
@@ -151,7 +156,7 @@ function underMetaLock(input: RequeueInput, spoolDir: string, id: string, env: N
     let meta: unknown;
     try { meta = parseJsonPreserving(pyReadUtf8(path)); } catch { return "metadata is unreadable"; }
     if (!isDict(meta)) return "metadata is unreadable";
-    if (!isEscalatedCopyModePark(meta, id)) return "entry changed before requeue";
+    if (!isOverdueCopyModePark(meta, id, epochNow(input))) return "entry changed before requeue";
     const mode = input.observeMode();
     if (mode.status !== "normal") return mode.status === "copy-mode" ? "pane is still in copy mode" : `copy mode is unreadable (${mode.status})`;
     // The proofs come last, immediately before the write, so evidence that lands
@@ -160,7 +165,9 @@ function underMetaLock(input: RequeueInput, spoolDir: string, id: string, env: N
     if (recipient) return recipient;
     const effect = noEffectProof(input.home, spoolDir, id, meta);
     if (effect) return effect;
-    const now = Math.floor((input.now ?? (() => Date.now() / 1000))());
+    // A held park is still the drain's: it needs a deliverer, not a new schedule.
+    if (!pyTruthy(meta.escalated_at)) return "";
+    const now = epochNow(input);
     delete meta.escalated_at;
     delete meta.human_escalated_at;
     meta.hold_until_epoch = now;
@@ -177,8 +184,9 @@ function underMetaLock(input: RequeueInput, spoolDir: string, id: string, env: N
   }
 }
 
-/** Restores `escalated_at` after a deliverer that could not start; reports which way it went. */
-function reEscalate(spoolDir: string, id: string, env: NodeJS.ProcessEnv): string {
+/** Restores `escalated_at` after a deliverer that could not start; reports which way it went.
+ *  A park still past its deadline was held, never requeued, and is left as it was. */
+function reEscalate(spoolDir: string, id: string, now: number, env: NodeJS.ProcessEnv): string {
   const path = metaPath(spoolDir, id);
   const lock = acquirePathLock(`${path}.lock`, METADATA_LOCK_TIMEOUT_MS, env);
   if (!lock) return "the deliverer could not start, and the metadata lock is busy; inspect with tap show";
@@ -186,6 +194,7 @@ function reEscalate(spoolDir: string, id: string, env: NodeJS.ProcessEnv): strin
     const meta = parseJsonPreserving(pyReadUtf8(path));
     if (!isDict(meta)) return "the deliverer could not start, and the metadata is unreadable; inspect with tap show";
     if (!pyTruthy(meta.escalated_at)) {
+      if (pastDeadline(meta.deadline_epoch, now)) return "the deliverer could not start; the park stays held for the next nudge";
       meta.escalated_at = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
       const tmp = `${path}.tmp`;
       writeFileSync(tmp, metaBytes(meta as Record<string, never>).replace(/\n$/, ""));

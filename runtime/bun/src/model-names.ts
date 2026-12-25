@@ -2,8 +2,15 @@
 // column routes through here; JSON keeps the raw strings. A model this table
 // does not know displays its full raw string, so a new id is never hidden or guessed.
 const VERSION = "(\\d+(?:\\.\\d+)*)";
-const EFFORT_WORD = "low|medium|high|xhigh|max";
+export const EFFORT_LABELS: readonly string[] = ["low", "medium", "high", "xhigh", "max"];
+const EFFORT_WORD = EFFORT_LABELS.join("|");
 const EFFORT_SUFFIX = new RegExp(`-(${EFFORT_WORD})$`, "i");
+
+/** The effort encoded in a model id such as gemini-4-argon-high. */
+export function modelEffort(model: string | null | undefined): string | null {
+  return EFFORT_SUFFIX.exec(model ?? "")?.[1]?.toLowerCase() ?? null;
+}
+
 /** 256-color ramp from cool to hot. True ANSI dark blue is close to invisible on a dark terminal, so low is a mid blue. */
 const EFFORT_COLOR: Record<string, number> = { low: 27, medium: 39, high: 40, xhigh: 208, max: 196 };
 /** Each rule reads the id after any `provider/` prefix and `[1m]` context suffix. */
@@ -46,11 +53,11 @@ export function modelCell(seat: SeatModel, color: boolean): string {
   const { observedModel, observedEffort, launchModel, launchEffort } = seat;
   if (observedModel) {
     const model = prettyModelName(observedModel);
-    const effort = observedEffort || (model !== observedModel ? EFFORT_SUFFIX.exec(observedModel)?.[1]?.toLowerCase() : undefined);
+    const effort = observedEffort || (model !== observedModel ? modelEffort(observedModel) : undefined);
     return model + (effort ? `@${effortWord(effort, color)}` : "");
   }
   if (!launchModel && !launchEffort) return "?";
   // Some ids carry their effort, which the short name drops: `gemini-4-argon-high`.
-  const effort = launchEffort || EFFORT_SUFFIX.exec(launchModel ?? "")?.[1]?.toLowerCase();
+  const effort = launchEffort || modelEffort(launchModel);
   return `${launchModel ? prettyModelName(launchModel) : "?"}@${effort ? effortWord(effort, color) : "?"}`;
 }

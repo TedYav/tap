@@ -6,8 +6,9 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
-  classifySubmitFrame, composerHoldsExactly, composerMatches, enterReady, readComposerFrame, readFrame, sentinelSubmitDecision,
+  classifySubmitFrame, composerHoldsExactly, composerMatches, enterReady, readComposerFrame, readFrame, sentinelSubmitDecision, visibleSentinel,
 } from "../src/submit-frame";
+import { parseNudgeWire } from "../src/nudge-wire";
 import { classifyPane } from "../src/pane-state";
 
 const frame = readFileSync(new URL("./fixtures/codex-status-footer/idle-staged-default.txt", import.meta.url), "utf8");
@@ -181,6 +182,35 @@ test("only proven Codex borders distinguish a mixed wire from unknown chrome", (
   expect(classifySubmitFrame("› " + wire + "\n  unrecognized footer", "codex", wire, "100", true).state).toBe("staged");
 });
 
+test("new Codex footer text cannot hide an edit inside the two painted rules", () => {
+  const edge = "\x1b[38;5;243m" + "─".repeat(64);
+  const status = "  \x1b[38;5;123mmodel high\x1b[39m · Context 97% left";
+  const note = wire.replace("]]", ' preview="⠋ work"]]');
+  for (const footer of [status + "\n  new hint", "  another status", ""]) {
+    const page = (input: string) => [edge, "› " + input, edge, footer].join("\n");
+    for (const [text, draft] of [
+      [wire, wire + "x"], [wire, "x" + wire], [note, note + "\n  ? for shortcuts"],
+      [wire, "my note\n  › " + wire], [wire, wire + "\n  › extra"],
+    ] as const) {
+      expect(classifySubmitFrame(page(draft), "codex", text, "64", true))
+        .toMatchObject({ state: "changed", held: "mixed_input", fused: true });
+      expect(sentinelSubmitDecision(page(draft), "codex", text, true).action).toBe("withhold");
+      expect(classifySubmitFrame(page(draft), "codex", text, "64", true, true).state).toBe("changed");
+    }
+    // The rules can veto extra input. They cannot establish who owns Enter.
+    expect(classifySubmitFrame(page(wire), "codex", wire, "64", true, true).state).not.toBe("staged");
+    expect(classifySubmitFrame(page("/compact"), "codex", "/compact").state).not.toBe("staged");
+    expect(composerHoldsExactly(page(wire), "codex", wire)).toBe(false);
+    expect(classifySubmitFrame(page(wire), "codex", wire, "64", true).state).toBe("staged");
+  }
+  const closed = [edge, "› my note", edge].join("\n");
+  const current = closed + "\n› " + wire + "\n  new hint";
+  expect(classifySubmitFrame(current, "codex", wire, "64", true).state).toBe("staged");
+  const dialog = readFileSync(new URL("./fixtures/agent-state/codex/hook-trust.txt", import.meta.url), "utf8");
+  const covered = [edge, "› " + wire, edge, status, "  new hint", dialog].join("\n");
+  expect(classifySubmitFrame(covered, "codex", wire, "64", true).held).toBe("approval");
+});
+
 test("a bordered Codex preview quoting spinner paint can land but a new edit still withholds Enter", () => {
   const note = wire.replace("]]", ' preview="⠋ Codex is working"]]');
   const edge = "\x1b[38;5;243m" + "─".repeat(132);
@@ -192,3 +222,47 @@ test("a bordered Codex preview quoting spinner paint can land but a new edit sti
   expect(classifySubmitFrame(view(note + "e"), "codex", note, "132", true)).toMatchObject({ state: "changed", fused: true });
   expect(classifySubmitFrame(view(note.replace("working", "typing")), "codex", note, "132", true).state).not.toBe("staged");
 });
+
+// Two real Codex 0.179.0 screens at `persistent` effort, each holding a staged nudge (see the fixture README).
+// Unlike an ask or note, a nudge is compared exactly: any footer row read as input withholds its Enter.
+for (const name of ["activity-and-warnings", "wrapped-separator"]) {
+  const screen = readFileSync(new URL(`./fixtures/codex-persistent-footer/${name}.ansi`, import.meta.url), "utf8");
+  const rows = screen.split("\n");
+  const nudge = visibleSentinel(screen, "codex")!;
+  /** The same screen with other text in the box. */
+  const holding = (text: string) => [rows[0], `\x1b[1m\x1b[39m›\x1b[0m ${text}`, ...rows.slice(3)].join("\n");
+  const submits = (page: string, text: string, auto = false) => classifySubmitFrame(page, "codex", text, "96", true, auto).state;
+
+  test(`bordered Codex reads only the box above a ${name} footer`, () => {
+    expect(parseNudgeWire(nudge)).not.toBeNull();
+    expect(submits(screen, nudge)).toBe("staged");
+    expect(composerHoldsExactly(screen, "codex", nudge)).toBe(true);
+    // An auto seat compares ordinary mail exactly too, and every seat compares /compact exactly.
+    expect(submits(holding(wire), wire, true)).toBe("staged");
+    expect(enter(holding(wire), "auto")).toBe("ready");
+    expect(submits(holding("/compact"), "/compact")).toBe("staged");
+    // A draft is read, and so backed up, without the footer.
+    expect(classifyPane(holding("sample draft"), "codex", false)).toMatchObject({ kind: "draft", text: "sample draft" });
+  });
+
+  test(`text beside the message in the box still withholds Enter above a ${name} footer`, () => {
+    // The last rows are copies of the footer itself: inside the box they are typed text.
+    for (const extra of ["and one more thing", "  ∞ Persistent (1m 27s)", rows.at(-2)!, rows.at(-3)!]) {
+      const mixed = [...rows.slice(0, 3), extra, ...rows.slice(3)].join("\n");
+      expect(submits(mixed, nudge), extra).toBe("changed");
+      expect(composerHoldsExactly(mixed, "codex", nudge), extra).toBe(false);
+      expect(submits(holding(`${wire}\n${extra}`), wire, true), extra).toBe("changed");
+      // A bypass seat needs the box's own bounds to notice the extra text.
+      expect(classifySubmitFrame(holding(`${wire}\n${extra}`), "codex", wire, "96", true), extra).toMatchObject({ state: "changed", held: "mixed_input" });
+      expect(enter(holding(`${wire}\n${extra}`), "bypass"), extra).toBe("withhold");
+    }
+  });
+
+  test(`an unknown row in a ${name} footer is not guessed to be chrome`, () => {
+    const last = rows.at(-2)!, wrapped = rows.at(-3)!;
+    for (const [row, other] of [[last, "  some future row"], [last, last.replace("∞ Persistent", "∞ Persistent typed words")],
+      [wrapped, "  · typed words"]] as const) {
+      expect(composerHoldsExactly(screen.replace(row, other), "codex", nudge), other).toBe(false);
+    }
+  });
+}

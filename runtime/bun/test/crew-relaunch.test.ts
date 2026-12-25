@@ -355,3 +355,30 @@ test.each([undefined, "replaced-parent"])("relaunch refuses a missing or stale d
     expect(readFileSync(ctx.registryPath, "utf8")).toBe(unchanged);
   } finally { writeFileSync(ctx.registryPath, before); }
 });
+
+test("--context reaches a live claude crew as one last --autocompact, with the variable unset and the row saved", async () => {
+  const { ctx } = fixture();
+  const before = readFileSync(ctx.registryPath, "utf8"), dump = join(fixtureRoot!, "claude-dump"), claude = join(fixtureRoot!, "bin", "claude");
+  writeFileSync(claude, `#!/bin/sh\nprintf '%s\\n' "window=\${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}" "percent=\${CLAUDE_AUTOCOMPACT_PCT_OVERRIDE-unset}" "$@" > "${dump}"\nexec sleep 600\n`);
+  chmodSync(claude, 0o755);
+  try {
+    const doc = JSON.parse(before);
+    Object.assign(doc.seats["crew-a"], { harness: "claude", model: "opus", permissions: "auto", passthrough: ["--autocompact", "300k"],
+      harness_env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "500000" }, harness_env_set: ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], harness_unset_env: [], harness_tail: ["--verbose"] });
+    writeFileSync(ctx.registryPath, JSON.stringify(doc));
+    const member: Member = { team: "Demo", handle: "crew-a", root: ctx.root, row: seats(ctx)["crew-a"]!, team_doc: {} };
+    const output: string[] = [];
+    const code = await relaunch(parseOptions(["Demo/crew-a", "--context", "850k"]), {
+      context: () => ({ team: "Demo", caller_pane: "", caller: { state: "outside", detail: "fixture" } }),
+      load: loadGlobalRegistry, states: readRelaunchStates, classify: () => [classified(member)],
+      prepare: value => value, run: async () => ({ code: 0 }), color: false, crew: crewMember, write: text => { output.push(text); },
+    });
+    expect(code, output.join("")).toBe(0);
+    const lines = readFileSync(dump, "utf8").trimEnd().split("\n");
+    expect(lines.slice(0, 2)).toEqual(["window=unset", "percent=95"]);
+    expect(lines.slice(-3)).toEqual(["--verbose", "--autocompact", "850000"]);
+    expect(lines.filter(line => line === "--autocompact")).toHaveLength(2);
+    expect(seats(ctx)["crew-a"]).toMatchObject({ harness_env: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "95" }, harness_env_set: ["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"],
+      harness_unset_env: ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], harness_tail: ["--verbose", "--autocompact", "850000"] });
+  } finally { writeFileSync(ctx.registryPath, before); }
+}, 20000);

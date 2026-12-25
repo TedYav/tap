@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readlinkSync, rmSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { describe, expect, spyOn, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { scanEntries } from "../src/install-manifest";
 
 // The oracle was captured ONCE from python3 (install.sh heredocs parsed
 // verbatim + scripts/codex_hook_config.py) — this file never runs python3.
@@ -11,8 +12,8 @@ import { spawnSync } from "node:child_process";
 // Python actually did. Ephemeral mkdtemp paths are normalized away. Six
 // cases embed foreign-runtime wording in stderr (python tracebacks, errno
 // phrasing, python JSON-parser messages); those pin the exit, the file
-// bytes and the WARNING/line prefix up to the path, while every other case
-// compares output byte for byte.
+// bytes and the WARNING/line prefix up to the path. The fixture note lists
+// intentional output changes since capture, including the Codex fork matcher.
 
 const ORACLE = (JSON.parse(readFileSync(new URL("./fixtures/install-hooks-oracle.json", import.meta.url), "utf8")) as {
   cases: Record<string, { exit: number; stdout: string; stderr: string; inputs: Record<string, string>; files: Record<string, string> }>;
@@ -184,8 +185,28 @@ function prefixThroughPath(text: string): string {
   return colon === -1 ? text : text.slice(0, colon + 1);
 }
 
+// Intentional departures from the legacy Python oracle: Cursor hooks.json now
+// preserves malformed, invalid UTF-8/BOM, non-object-root, and non-object-hooks
+// files with an actionable warning and exit 0 instead of silently overwriting
+// user hooks or aborting install.sh. The original oracle inputs remain intact
+// in fixtures/install-hooks-oracle.json and are verified under their new
+// preservation contract below.
+const CURSOR_MALFORMED_ORACLE_CASES = new Set([
+  "cursor-bom",
+  "cursor-nonutf8",
+  "cursor-root-nonobject",
+  "cursor-hooks-list",
+]);
+
+// Claude settings.json follows the same rule. Python aborted the whole installer
+// on these inputs, so one typo there left every later harness unwired.
+const CLAUDE_MALFORMED_ORACLE_CASES = new Set(
+  Object.keys(ORACLE).filter(name => MODES[name] === "claude" && ORACLE[name]!.exit !== 0),
+);
+
 describe("install-hooks oracle parity (fixture captured once from python3)", () => {
   for (const [name, expected] of Object.entries(ORACLE)) {
+    if (CURSOR_MALFORMED_ORACLE_CASES.has(name) || CLAUDE_MALFORMED_ORACLE_CASES.has(name)) continue;
     const flags = FLAGS[name] ?? {};
     const mode = MODES[name]!;
     test(name, () => {
@@ -344,16 +365,54 @@ describe("codex-config: Codex tables appended inside TAP's fence", () => {
     return `model = "x"${nl}` + b.replace(`${END}${nl}`, TRUST.replaceAll("\n", nl) + `${END}${nl}`);
   };
 
+  const current = 'matcher = "startup|resume|clear|compact|fork"';
+  for (const legacy of ["startup|resume", "startup|resume|clear|compact"]) {
+    test(`upgrade ${legacy} for fork once and request only SessionStart review`, () => {
+      const fresh = reconcileCli("").file;
+      expect(fresh).toContain(current);
+      const old = fresh.replace(current, `matcher = "${legacy}"`) + TRUST;
+      const first = reconcileCli(old);
+      expect(first.status).toBe(0);
+      expect(first.file).toBe(fresh + TRUST);
+      expect(first.stdout).toContain("If Codex asks at startup, choose Review hooks. Verify the TAP commands for SessionStart before granting trust.\n");
+      const second = reconcileCli(first.file);
+      expect(second.status).toBe(0);
+      expect(second.file).toBe(first.file);
+      expect(second.stdout).toBe("install: Codex hooks already wired in config.toml\n");
+    });
+  }
+
+  test("a custom SessionStart matcher is never adopted during the fork upgrade", () => {
+    const before = block().replace(/^matcher = .*$/m, 'matcher = "startup|resume|clear|compact|custom"');
+    const result = reconcileCli(before);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("lines TAP does not own");
+    expect(result.file).toBe(before);
+  });
+
   test("trust then sync: only the end marker moves, and a second run is byte-identical", () => {
     const first = reconcileCli(trusted());
     expect(first.status).toBe(0);
     expect(first.file).toBe(`model = "x"\n${block()}`.replace(`${END}\n`, `${END}\n${TRUST}`));
     expect(first.stdout).toContain("install: moved the TAP end marker in @/config.toml above the tables Codex added at lines 19-25; their bytes are unchanged");
-    expect(first.stdout).not.toContain("trust the new");
+    expect(first.stdout).not.toContain("Review hooks");
     const second = reconcileCli(first.file);
     expect(second.status).toBe(0);
     expect(second.file).toBe(first.file);
     expect(second.stdout).toBe("install: Codex hooks already wired in config.toml\n");
+  });
+
+  test("subsequent sync preserves explicit user features.hooks = false alongside fence trust", () => {
+    const withDisabled = `[features]\nhooks = false\n\n[hooks]\n\n` + block().replace(`${END}\n`, `${TRUST}${END}\n`);
+    const first = reconcileCli(withDisabled);
+    expect(first.status).toBe(0);
+    const parsed = Bun.TOML.parse(first.file) as any;
+    expect(parsed.features.hooks).toBe(false);
+    expect(parsed.projects["/Users/dev/work/Example-Org/tap"].trust_level).toBe("trusted");
+    expect(first.file).toContain("[features]\nhooks = false\n");
+    const second = reconcileCli(first.file);
+    expect(second.status).toBe(0);
+    expect(second.file).toBe(first.file);
   });
 
   test("CRLF files and an end marker without a final newline keep their bytes", () => {
@@ -388,7 +447,7 @@ describe("codex-config: Codex tables appended inside TAP's fence", () => {
     expect(r.status).toBe(0);
     expect(r.file).toBe(block().replace(`${END}\n`, `${END}\n${TRUST}`));
     expect(r.stdout).toContain("install: replaced TAP's Codex hooks that pointed at /Users/dev/work/old-tap/hooks\n");
-    expect(r.stdout).toContain("trust the new SessionStart and PreToolUse hooks\n");
+    expect(r.stdout).toContain("Verify the TAP commands for SessionStart and PreToolUse before granting trust.\n");
   });
 
   test("the trust note names only the hook that changed", () => {
@@ -396,6 +455,208 @@ describe("codex-config: Codex tables appended inside TAP's fence", () => {
     const r = reconcileCli(sessionOnly);
     expect(r.status).toBe(0);
     expect(r.file).toBe(block());
-    expect(r.stdout).toBe(`install: wired Codex PreToolUse hook into @/config.toml\ninstall: NOTE — open /hooks in Codex to review and trust the new PreToolUse hook\n`);
+    expect(r.stdout).toBe(`install: wired Codex PreToolUse hook into @/config.toml\ninstall: NOTE — If Codex asks at startup, choose Review hooks. Verify the TAP commands for PreToolUse before granting trust.\n`);
+  });
+});
+
+describe("claude hooks leave a malformed settings.json alone and let the install continue", () => {
+  function runClaude(path: string) {
+    return spawnSync(process.execPath, [CLI, "claude", path, ADVISORY, GUARD], { encoding: "utf8" });
+  }
+  const inputs: [string, Buffer][] = [
+    ...[...CLAUDE_MALFORMED_ORACLE_CASES].map((name): [string, Buffer] => [name, b64(ORACLE[name]!.inputs["settings.json"]!)]),
+    ["trailing comma", Buffer.from('{\n  "theme": "dark",\n}\n')],
+    ["comment", Buffer.from('{\n  // mine\n  "theme": "dark"\n}\n')],
+    ["empty file", Buffer.from("")],
+    ["valid JSON, wrong shape", Buffer.from('{"hooks":{"SessionStart":false}}\n')],
+  ];
+  test("the oracle still supplies the malformed inputs", () => {
+    expect(CLAUDE_MALFORMED_ORACLE_CASES.has("claude-corrupt")).toBe(true);
+    expect(CLAUDE_MALFORMED_ORACLE_CASES.has("claude-bom")).toBe(true);
+    expect(CLAUDE_MALFORMED_ORACLE_CASES.size).toBe(10);
+  });
+  for (const [label, input] of inputs) {
+    test(`${label}: reports a refused file, keeps the bytes and names the file to repair`, () => {
+      const dir = mkdtempSync(join(tmpdir(), "claude-preserve-"));
+      try {
+        const path = join(dir, "settings.json");
+        writeFileSync(path, input);
+        const r = runClaude(path);
+        expect(r.status, r.stderr).toBe(3);
+        expect(readFileSync(path) as Buffer).toEqual(input);
+        expect(readdirSync(dir)).toEqual(["settings.json"]);
+        const prefix = `install: WARNING: skipped Claude hooks — ${path}: `;
+        const suffix = `; next: repair ${path} and rerun ./install.sh\n`;
+        expect(r.stderr.startsWith(prefix)).toBe(true);
+        expect(r.stderr.endsWith(suffix)).toBe(true);
+        const reason = r.stderr.slice(prefix.length, -suffix.length);
+        expect(reason).not.toBe("");
+        expect(reason).not.toContain(path);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+  }
+  test("a rerun after the repair wires the hooks and keeps the user's settings", () => {
+    const dir = mkdtempSync(join(tmpdir(), "claude-repair-"));
+    try {
+      const path = join(dir, "settings.json");
+      writeFileSync(path, '{"theme": "dark",}');
+      expect(runClaude(path).status).toBe(3);
+      writeFileSync(path, '{"theme": "dark"}');
+      const r = runClaude(path);
+      expect(r.status).toBe(0);
+      expect(r.stderr).toBe("");
+      const settings = JSON.parse(readFileSync(path, "utf8"));
+      expect(settings.theme).toBe("dark");
+      expect(settings.hooks.SessionStart[0].hooks[0].command).toBe(ADVISORY);
+      expect(settings.hooks.PreToolUse[0].hooks[0].command).toBe(GUARD);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("cursor hooks preserve malformed files and unrelated hooks", () => {
+  function runCursor(bytes: Buffer | string) {
+    const dir = mkdtempSync(join(tmpdir(), "cursor-preserve-"));
+    try {
+      const path = join(dir, "hooks.json");
+      writeFileSync(path, bytes);
+      const r = spawnSync(process.execPath, [CLI, ...TARGET.cursor(dir)], { encoding: "buffer" });
+      return {
+        status: r.status ?? -1,
+        stdout: r.stdout.toString("utf8"),
+        stderr: r.stderr.toString("utf8"),
+        after: readFileSync(path) as Buffer,
+        entries: readdirSync(dir).sort(),
+        path,
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  for (const name of [...CURSOR_MALFORMED_ORACLE_CASES]) {
+    test(`legacy oracle input ${name}: preserves bytes and warns instead of wiping or crashing`, () => {
+      const input = b64(ORACLE[name]!.inputs["hooks.json"]!);
+      const r = runCursor(input);
+      expect(r.status).toBe(0);
+      expect(r.after).toEqual(input);
+      expect(r.entries).toEqual(["hooks.json"]);
+      expect(r.stdout).toBe("");
+      expect(r.stderr).toContain(`install: WARNING: skipped Cursor hooks — ${r.path}:`);
+      expect(r.stderr).toContain(`next: repair ${r.path} and rerun ./install.sh`);
+    });
+  }
+
+  for (const [label, raw, detail] of [
+    ["trailing comma with personal hook", '{"version": 1, "hooks": {"beforeShellExecution": [{"command": "/user/important-guard.sh"},]}}\n', ""],
+    ["truncated JSON", '{"version": 1, "hooks": {', ""],
+    ["empty file", "", ""],
+    ["null root", "null\n", "JSON object"],
+    ["string root", '"personal"\n', "JSON object"],
+    ["number root", "42\n", "JSON object"],
+    ["boolean root", "true\n", "JSON object"],
+    ["null hooks value", '{"version": 1, "hooks": null}\n', "hooks must be a JSON object"],
+    ["string hooks value", '{"version": 1, "hooks": "/user/hook.sh"}\n', "hooks must be a JSON object"],
+    ["number hooks value", '{"version": 1, "hooks": 7}\n', "hooks must be a JSON object"],
+    ["object sessionStart", '{"version": 1, "hooks": {"sessionStart": {"command": "/user/start.sh"}, "beforeShellExecution": [{"command": "/user/guard.sh"}]}}\n', "hooks.sessionStart must be a JSON array"],
+    ["null sessionStart", '{"version": 1, "hooks": {"sessionStart": null}}\n', "hooks.sessionStart must be a JSON array"],
+    ["string sessionStart", '{"version": 1, "hooks": {"sessionStart": "/user/start.sh"}}\n', "hooks.sessionStart must be a JSON array"],
+    ["object beforeShellExecution", '{"version": 1, "hooks": {"sessionStart": [{"command": "/user/start.sh"}], "beforeShellExecution": {"command": "/user/guard.sh"}}}\n', "hooks.beforeShellExecution must be a JSON array"],
+    ["wired sessionStart with object beforeShellExecution", `{"version": 1, "hooks": {"sessionStart": [{"command": "bash ${CURSOR_HOOK}"}], "beforeShellExecution": {"command": "/user/guard.sh"}}}\n`, "hooks.beforeShellExecution must be a JSON array"],
+    ["null beforeShellExecution", '{"version": 1, "hooks": {"beforeShellExecution": null}}\n', "hooks.beforeShellExecution must be a JSON array"],
+    ["string beforeShellExecution", '{"version": 1, "hooks": {"beforeShellExecution": "/user/guard.sh"}}\n', "hooks.beforeShellExecution must be a JSON array"],
+  ] as const) {
+    test(`${label}: preserves exact bytes, exits 0, and warns with repair path`, () => {
+      const input = Buffer.from(raw, "utf8");
+      const r = runCursor(input);
+      expect(r.status).toBe(0);
+      expect(r.after).toEqual(input);
+      expect(r.entries).toEqual(["hooks.json"]);
+      expect(r.stdout).toBe("");
+      expect(r.stderr).toContain(`install: WARNING: skipped Cursor hooks — ${r.path}:`);
+      if (detail) expect(r.stderr).toContain(detail);
+      expect(r.stderr).toContain(`next: repair ${r.path} and rerun ./install.sh`);
+    });
+  }
+
+  test("clean, edited, and unrelated user hooks stay preserved and converge after repair", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cursor-control-"));
+    try {
+      const path = join(dir, "hooks.json");
+      const broken = '{"version": 1, "custom": "keep", "hooks": {"afterFileEdit": [{"command": "/user/format.sh"}], "sessionStart": [{"command": "/user/start.sh"}], "beforeShellExecution": [{"command": "/user/important-guard.sh"},]}}\n';
+      writeFileSync(path, broken);
+      const first = spawnSync(process.execPath, [CLI, ...TARGET.cursor(dir)], { encoding: "utf8" });
+      expect(first.status).toBe(0);
+      expect(readFileSync(path, "utf8")).toBe(broken);
+      expect(first.stderr).toContain(`install: WARNING: skipped Cursor hooks — ${path}:`);
+
+      // Repair the trailing comma; rerun wires TAP cleanly while preserving all user data.
+      const repaired = broken.replace("},]", "}]");
+      writeFileSync(path, repaired);
+      const second = spawnSync(process.execPath, [CLI, ...TARGET.cursor(dir)], { encoding: "utf8" });
+      expect(second.status).toBe(0);
+      expect(second.stderr).toBe("");
+      expect(second.stdout).toContain(`install: wired Cursor sessionStart and tmux guard hooks into ${path}`);
+      const wired = JSON.parse(readFileSync(path, "utf8")) as {
+        version: number; custom: string;
+        hooks: { afterFileEdit: Array<{ command: string }>; sessionStart: Array<{ command: string }>; beforeShellExecution: Array<{ command: string }> };
+      };
+      expect(wired.custom).toBe("keep");
+      expect(wired.hooks.afterFileEdit).toEqual([{ command: "/user/format.sh" }]);
+      expect(wired.hooks.sessionStart).toEqual([{ command: "/user/start.sh" }, { command: `bash ${CURSOR_HOOK}` }]);
+      expect(wired.hooks.beforeShellExecution).toEqual([{ command: "/user/important-guard.sh" }, { command: GUARD }]);
+
+      // Rerun after user edits an unrelated entry stays idempotent and keeps user edits.
+      const edited = readFileSync(path, "utf8").replace("/user/important-guard.sh", "/user/edited-guard.sh");
+      writeFileSync(path, edited);
+      const third = spawnSync(process.execPath, [CLI, ...TARGET.cursor(dir)], { encoding: "utf8" });
+      expect(third.status).toBe(0);
+      expect(third.stderr).toBe("");
+      expect(readFileSync(path, "utf8")).toBe(edited);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("manifest scanner skips malformed Cursor hooks without breaking other surfaces", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cursor-manifest-scan-"));
+    try {
+      const binDir = join(dir, "bin"), cursorHome = join(dir, "cursor"), indexHome = join(dir, "index");
+      for (const p of [binDir, cursorHome, indexHome]) mkdirSync(p, { recursive: true });
+      const binTap = join(binDir, "tap");
+      symlinkSync(join(REPO, "bin/tap"), binTap);
+      const targets: Record<string, string> = {
+        BIN_DIR: binDir, CLAUDE_HOME: join(dir, "claude"), CODEX_HOME: join(dir, "codex"),
+        HERMES_HOME: join(dir, "hermes"), CURSOR_HOME: cursorHome, OPENCODE_HOME: join(dir, "opencode"),
+        GEMINI_HOME: join(dir, "gemini"), CURSOR_AGENT_HOME: join(dir, "cursor-agent"),
+        AGENTS_HOME: join(dir, "agents"), INDEX_HOME: indexHome,
+      };
+      const cursorPath = join(cursorHome, "hooks.json");
+      // Unreadable files warn once, naming the cause; readable files of the wrong shape stay quiet.
+      const cases: [payload: Buffer, cause: string | null][] = [
+        [Buffer.from('{"version": 1, "hooks": {"beforeShellExecution": [,]}}', "utf8"), "SyntaxError"],
+        [b64(ORACLE["cursor-bom"]!.inputs["hooks.json"]!), "SyntaxError"],
+        [b64(ORACLE["cursor-nonutf8"]!.inputs["hooks.json"]!), "ERR_ENCODING_INVALID_ENCODED_DATA"],
+        [Buffer.from("[]", "utf8"), null],
+        [Buffer.from('{"version": 1, "hooks": []}', "utf8"), null],
+        [Buffer.from('{"version": 1, "hooks": {"beforeShellExecution": {"command": "/user/guard.sh"}}}', "utf8"), null],
+      ];
+      for (const [payload, cause] of cases) {
+        writeFileSync(cursorPath, payload);
+        // The scan warns on this process's stderr. Uncaptured, "manifest skipped" reads as an undeclared skip in the suite log.
+        const stderr = spyOn(process.stderr, "write").mockImplementation(() => true);
+        let entries: ReturnType<typeof scanEntries>, warnings: string[];
+        try {
+          entries = scanEntries(REPO, targets, false);
+          warnings = stderr.mock.calls.map(call => String(call[0]));
+        } finally { stderr.mockRestore(); }
+        expect(warnings).toEqual(cause === null ? [] : [`install: WARNING: manifest skipped ${cursorPath}: ${cause}; other surfaces still recorded\n`]);
+        expect(entries.some(e => e.kind === "symlink" && e.path === binTap)).toBe(true);
+        expect(entries.some(e => e.path === cursorPath)).toBe(false);
+        const actual: Buffer = readFileSync(cursorPath);
+        expect(actual).toEqual(payload);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

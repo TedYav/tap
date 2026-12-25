@@ -50,7 +50,7 @@ import { RESET_HELD_LOCK_WAIT_MS, withResetCustody, withResetCustodyAsync, type 
 import { loadCurrentRegistry, loadRegistry, seatMap } from "./registry";
 import { teamRegistryFileRefusal } from "./register-authority";
 import { pendingReprobe } from "./submit-phase";
-import { graceCanReprobe } from "./spool-grace";
+import { graceCanReprobe, heldCopyModePark } from "./spool-grace";
 import { claimAcquire, claimRelease, metaField, metaPath, payloadPath, removeEntryAsync } from "./spool-sidecar";
 import { markLegacyNoBinding } from "./spool-state";
 import { METADATA_LOCK_TIMEOUT_MS, isDict, metaBytes, parseJsonPreserving, pyReadUtf8, pyStrip, pyTruthy } from "./spool-publication";
@@ -157,6 +157,18 @@ export function isDone(ctx: DeadlineContext, id: string): boolean {
 export function graceAttempted(ctx: DeadlineContext, id: string): boolean {
   return exists(currentAttemptMarker(ctx.home, ctx.spoolDir, id))
     && metaField(ctx.spoolDir, id, "waiter_lifetime") === "grace-window";
+}
+
+/** An attempt that may have typed. Unless lstat says ENOENT, an unreadable marker counts as one. */
+function possibleAttempt(ctx: DeadlineContext, id: string): boolean {
+  try { lstatSync(currentAttemptMarker(ctx.home, ctx.spoolDir, id)); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+}
+
+/** `heldCopyModePark` on the entry as it is now; unreadable metadata is not held. */
+export function copyModeHeld(ctx: DeadlineContext, id: string): boolean {
+  try { return heldCopyModePark(JSON.parse(readFileSync(metaPath(ctx.spoolDir, id), "utf8")), possibleAttempt(ctx, id)); }
+  catch { return false; }
 }
 
 /**
@@ -680,7 +692,7 @@ export function alertHuman(ctx: DeadlineContext, id: string, target: string, det
 export type DeadlineVerdict =
   | "not-due"             // no deadline, or `now` before it — the caller's ordinary path continues
   | "claim-held"          // another drain holds the entry; nothing done
-  | "held-present"        // readiness-gate/window park whose recipient is demonstrably there: silent hold
+  | "held-present"        // readiness-gate/window/copy-mode park whose recipient is demonstrably there: hold
   | "grace-disposed"      // a grace park with a possible attempt: disposition ran (its own failure is an event)
   | "reprobe-unreadable"  // the grace reprobe question could not be answered (metadata unreadable)
   | "reprobe-eligible"    // a refused pre-effect grace park keeps its waiter (never the watcher's queued probe)
@@ -740,9 +752,11 @@ function entryFiles(ctx: DeadlineContext, id: string): boolean {
  *  2. A grace park with a possible attempt is disposed (never retried).
  *  3. A refused, pre-effect grace park keeps its waiter while the recipient is
  *     ready or busy — a deadline is not evidence that it cannot deliver. The
- *     watcher's own queued probe is the exception to holds 1 and 3: its probe_timeout
+ *     watcher's own queued probe is the exception to holds 1, 3 and 4: its probe_timeout
  *     is a bounded alert obligation, so it falls through to the alert and the mark.
- *  4. Otherwise RE-CHECK SETTLEMENT INSIDE THE CRITICAL SECTION (P5), mark
+ *  4. A copy-mode park with no possible attempt is held too, without `escalated_at`: it
+ *     delivers when the person leaves scroll mode. A watched team's human is alerted once.
+ *  5. Otherwise RE-CHECK SETTLEMENT INSIDE THE CRITICAL SECTION (P5), mark
  *     escalated, alert the human when the watcher is present, and — for the two
  *     classes whose deadline this lane MINTED (readiness-gate, autosettle-hold) —
  *     wake the sender; ONLY a confirmed wake terminalizes (promote + drop retry
@@ -775,13 +789,15 @@ export async function disposeAtDeadline(ctx: DeadlineContext, row: DeadlineRow, 
     let meta: unknown;
     try { meta = JSON.parse(readFileSync(metaPath(ctx.spoolDir, row.id), "utf8")); } catch { return "reprobe-unreadable"; }
     if (!isDict(meta)) return "reprobe-unreadable";
-    // `spool-grace.ts`: `possible = True` unless lstat says ENOENT — an unreadable
-    // marker is conservatively a possible effect.
-    let possible = true;
-    try { lstatSync(currentAttemptMarker(ctx.home, ctx.spoolDir, row.id)); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") possible = false; }
+    const possible = possibleAttempt(ctx, row.id);
     if (!watcherProbe && graceCanReprobe(meta, possible, envOf(ctx)) && (ready === "ready" || ready === "busy" || ready.startsWith("busy:"))) return "reprobe-eligible";
     if (isDone(ctx, row.id) || !entryFiles(ctx, row.id)) return "escalate-declined";
+    if (!watcherProbe && heldCopyModePark(meta, possible) && recipientIsPresent(ready)) {
+      // Nobody may be at a pane left scrolled, so a watched team's human still hears once.
+      if (ctx.alert.mode === "tick" && !pyTruthy(meta.human_escalated_at)
+        && alertHuman(ctx, row.id, row.target, `reason=${row.reason} ready=${ready}`) === 0) markEscalated(ctx, row.id, "human_escalated_at");
+      return "held-present";
+    }
     if (watcherProbe) {
       // Alert BEFORE the mark: escalated rows leave the drain, so a failed publication
       // must leave the probe unmarked for the next tick. Under the claim, an absent
@@ -793,7 +809,8 @@ export async function disposeAtDeadline(ctx: DeadlineContext, row: DeadlineRow, 
       if (!markEscalated(ctx, row.id)) return "escalate-declined";
       // The watcher's hook still fires when defined — TWO addressees are fine; ZERO
       // was the defect (tap-13c8). Its result was never read at this site.
-      if (ctx.alert.mode !== "none") alertHuman(ctx, row.id, row.target, `reason=${row.reason} ready=${ready}`);
+      // A copy-mode park may have alerted while it was held; the same deadline is not told twice.
+      if (ctx.alert.mode !== "none" && !pyTruthy(meta.human_escalated_at)) alertHuman(ctx, row.id, row.target, `reason=${row.reason} ready=${ready}`);
       if (!possible && !row.deadlineSource && recipientIsPresent(ready)) notifyStoppedDraft(ctx, row, meta);
     }
     if (row.deadlineSource !== "readiness-gate" && row.deadlineSource !== "autosettle-hold") return "escalated";

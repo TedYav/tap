@@ -24,7 +24,7 @@ import { copyModeCancelLicense, requeueCopyModeParks, type RequeueInput, type Re
 import { cancelUnattendedCopyMode, type CopyParkCancel } from "../recovery/copy-park-cancel";
 import { recoveryCli } from "../recovery/cli";
 import { recoveryCliArgv } from "../courier-argv";
-import { escalateRecovery, recoveryEffect, REAL_RECOVERY_IO } from "../recovery/effect";
+import { escalateRecovery, recoveryEffect, REAL_RECOVERY_IO, stagedEnterAllowed } from "../recovery/effect";
 import { readRun } from "../recovery/state";
 import { authorizePaneEffect, REAL_EFFECTS, submitStagedLocked, type BoundRecipient, type PaneEffects, type SubmitAuthority, type SubmitResult } from "../courier";
 import { recordPhase, type SubmitPhase } from "../submit-phase";
@@ -41,7 +41,7 @@ import { busForRoot } from "./admin";
 import { resolveSelection } from "../team-selection";
 import { TOKEN_RE } from "../remote-target";
 import { cmdNudgeFanout, isFanoutArgv } from "./nudge-fanout";
-import { FirstKeySelection, PreKeyRefusal, previewLadder, runLadder, type ComposerRead, type LadderIO } from "./nudge-ladder";
+import { FirstKeySelection, PreKeyRefusal, previewLadder, runLadder, STAGED_NOT_ALONE, type ComposerRead, type LadderIO } from "./nudge-ladder";
 import { nudgeDoorbellText, nudgeMessageRefusal, parseNudgeWire, renderNudgeWire } from "../nudge-wire";
 import { createRun, updateRun } from "../recovery/state";
 import { targetRow } from "../recovery/cli";
@@ -103,16 +103,10 @@ function digestRecordIdentity(bus: string, id: string): { to: string; toTeam: st
   return { to: doc.to, toTeam: doc.to_team, from: doc.from, members, indexPath: path };
 }
 
-// Port of the deleted lib.sh `tap_refuse_if_terminal`/`tap_refuse_if_cancelled` gates: residency is not
-// liveness, absence is its own class (never identity_mismatch), and receipt paths use the regular-file
-// predicate so a directory/FIFO is not a receipt and a FIFO is never opened (which would hang).
-function terminalityRefusal(bus: string, id: string, digest = false): TapError | null {
-  // A digest never gets its own .done: the recipient's digestView records
-  // observation as `.read`, so an observed digest is already consumed.
-  const settled = isRegularFile(`${bus}/receipts/${id}.done`) ? ".done" : digest && isRegularFile(`${bus}/receipts/${id}.read`) ? ".read" : null;
-  if (settled) {
-    return new TapError(1, "already_settled", `tap show ${id}`, `'${id}' is already settled (${settled} exists on ${bus}); it must not be re-submitted`);
-  }
+// A cancelled or withdrawn message is never re-submitted, even though its payload stays on the bus.
+// A read or settled one is: its line left in the box blocks later mail, and `tap read` reports it settled (tap-ufv3w).
+// The regular-file predicate means a directory/FIFO is not a receipt and a FIFO is never opened (which would hang).
+function cancellationRefusal(bus: string, id: string): TapError | null {
   const cancelPath = `${bus}/receipts/${id}.cancelled`;
   if (!isRegularFile(cancelPath)) return null;
   let doc: Record<string, unknown> = {}; try { doc = JSON.parse(readFileSync(cancelPath, "utf8")) as Record<string, unknown>; } catch {}
@@ -204,7 +198,8 @@ function submitRecorded(input: { runId: string; pane: string; paneId: string; pa
     process.stderr.write(`tap: pane '${input.pane}' gone during submit verification -> human-relay\n`);
     return 3;
   }
-  process.stderr.write(`tap: ${result.detail} -> submit-unverified\n`);
+  const why = enterCount === 0 && result.detail.startsWith("changed,") ? `Enter withheld: ${STAGED_NOT_ALONE} (${result.detail})` : result.detail;
+  process.stderr.write(`tap: ${why} -> submit-unverified\n`);
   return 5;
 }
 
@@ -474,9 +469,10 @@ function nudge(argv: string[], scriptsDir: string, families: ReadonlySet<string>
   const allowPalette = policy.source === "config" && policy.mode === "aggressive" && !boundary && !parentRun;
   if (dryRun) {
     const staged = sentinelInputTail(frame, paneCmd) ?? "";
+    const expected = (anchoredSentinelInput(staged) ? visibleSentinel(frame, paneCmd) : null) ?? (typedWireTail(staged, typedForLadder()) ? staged : null);
     const lines = previewLadder({ harness: paneCmd, interrupt, wire, label: toLabel || pane, deliver: deliver && ladderHandle !== "", allowPalette },
       frame, composerRead(pane, paneCmd),
-      anchoredSentinelInput(staged) && visibleSentinel(frame, paneCmd) !== null || typedWireTail(staged, typedForLadder()));
+      expected !== null, expected !== null && !stagedEnterAllowed({ nudgeExpected: expected, target: { harness: paneCmd } }, frame));
     out(`tap nudge: dry run plan for ${toLabel || pane} (${pane}); nothing sent\n${lines.map(line => `  ${line}\n`).join("")}`);
     return 0;
   }
@@ -620,7 +616,7 @@ function nudge(argv: string[], scriptsDir: string, families: ReadonlySet<string>
       digest = isRegularFile(payloadPath) ? null : digestRecordIdentity(bus, id);
       if (digest !== null) {
         // tap-8nmot: the digest index corroborates the recipient instead of a
-        // payload envelope; terminality below rides the digest's own receipt.
+        // payload envelope.
         sentinelTo = digest.to;
         sentinelToTeam = digest.toTeam;
       } else {
@@ -631,7 +627,7 @@ function nudge(argv: string[], scriptsDir: string, families: ReadonlySet<string>
         sentinelTo = envelopeField(payload, "to") ?? "";
         sentinelToTeam = envelopeField(payload, "to_team") ?? "";
       }
-      const refusal = terminalityRefusal(bus, id, digest !== null); if (refusal) throw refusal;
+      const refusal = cancellationRefusal(bus, id); if (refusal) throw refusal;
       if (sentinelTo === "") throw new TapError(1, "identity_mismatch", `tap show ${id}`, `payload '${payloadPath}' carries no to: — it cannot corroborate the argv target`);
       if (sentinelToTeam !== "") sentinelTo = `${sentinelToTeam}/${sentinelTo}`;
     }
@@ -664,7 +660,7 @@ function nudge(argv: string[], scriptsDir: string, families: ReadonlySet<string>
     }
     const identity = boundPaneIdentityState(sel2.registryLocation, sentinelHandle, sentinelBinding.pane, sentinelBinding.paneId);
     if (identity !== "match") throw drift(`(${identity})`);
-    const effectBus = bus || ctx.bus.home; const lateRefusal = terminalityRefusal(effectBus, id, digest !== null); if (lateRefusal) throw lateRefusal;
+    const effectBus = bus || ctx.bus.home; const lateRefusal = cancellationRefusal(effectBus, id); if (lateRefusal) throw lateRefusal;
     return runRecordedNudge({ policy, registry: sel2.registryLocation, handle: sentinelHandle, team: sentinelTeam, pane, paneId: sentinelBinding.paneId,
       paneCmd, id, expected, effectBus, recipientBus: busForRoot(sel2.rootReal), scriptsDir, families, toLabel, drift,
       repainted: repaintedByHeal && paneCmd === "opencode", digest, boundary, selection });
@@ -693,7 +689,7 @@ function nudge(argv: string[], scriptsDir: string, families: ReadonlySet<string>
     const tailDrift = (when: string): TapError => new TapError(1, "identity_mismatch", `run 'tap register ${handle} --pane <tmux-target>' from team '${team}'`, `recipient identity drifted ${when}`);
     const identity = boundPaneIdentityState(registryLocation, handle, bound.pane, bound.paneId);
     if (identity !== "match") throw tailDrift(`(${identity})`);
-    process.stderr.write(`tap nudge: composer of ${toLabel || pane} shows the scrolled tail of a TAP wire the courier typed; submitting it\n`);
+    process.stderr.write(`tap nudge: composer of ${toLabel || pane} ${parseNudgeWire(tail) ? "holds a complete TAP nudge" : "shows the scrolled tail of a TAP wire the courier typed"}\n`);
     return runRecordedNudge({ policy, registry: registryLocation, handle, team, pane, paneId: bound.paneId, paneCmd, id: SCROLLED_TAIL_SLOT,
       expected: tail, effectBus: ctx.bus.home, recipientBus: busForRoot(rootReal), scriptsDir, families, toLabel, drift: tailDrift,
       repainted: repaintedByHeal && paneCmd === "opencode", boundary, selection });

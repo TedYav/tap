@@ -6,13 +6,14 @@ import { physicalSocketPath } from "./tmux";
 import { childBusEnv } from "./panelock";
 import { sameOpenCodeService, type OpenCodeCaller, type OpenCodeService } from "./opencode-shared";
 
-export type SharedSeatMatch = { kind: "refused"; reason: string } | {
+/** `launching`: some shared seat is between reservation and activation, so the same question may soon match. */
+export type SharedSeatMatch = { kind: "refused"; reason: string; launching?: boolean } | {
   kind: "matched"; team: string; root: string; registry: string; handle: string; row: Seat;
 };
 export interface SharedPane { paneId: string; session: string; serverEpoch: string }
 type SharedRoot = Pick<Extract<OpenCodeCaller, { kind: "verified" }>, "rootSessionId" | "service">;
 type PaneObserver = (target: string, env: NodeJS.ProcessEnv, socket: string) => SharedPane | null;
-export type VerifiedSharedSeat = { kind: "refused"; reason: string } | {
+export type VerifiedSharedSeat = { kind: "refused"; reason: string; launching?: boolean } | {
   kind: "verified"; match: Extract<SharedSeatMatch, { kind: "matched" }>; env: NodeJS.ProcessEnv; pane: SharedPane;
 };
 export function verifySharedSeat(proof: Extract<OpenCodeCaller, { kind: "verified" }>, env: NodeJS.ProcessEnv,
@@ -54,6 +55,7 @@ function verifyMatchedSharedSeat(proof: SharedRoot, match: Extract<SharedSeatMat
   return { kind: "verified", match: final, env: pinned, pane };
 }
 export function matchingSharedSeat(proof: SharedRoot, env: NodeJS.ProcessEnv): SharedSeatMatch {
+  let launching = false;
   const refused = (reason: string): SharedSeatMatch => ({ kind: "refused", reason });
   const index = loadGlobalRegistry(env.TAP_INDEX_HOME);
   if (index.marker !== "live" || !index.doc) return refused("index_unverified");
@@ -72,14 +74,18 @@ export function matchingSharedSeat(proof: SharedRoot, env: NodeJS.ProcessEnv): S
       seats = seatMap(loadCurrentRegistry(registry));
     } catch { return refused("index_unverified"); }
     for (const [handle, row] of Object.entries(seats)) {
+      // Not isLaunchReservation: an in-pane replacement has no launch_id, and its
+      // row names the old session until the new one is verified.
+      if (row.harness === "opencode" && row.opencode_server_mode === "shared" &&
+        (row.status === "pending" || row.status_reason === "launching")) launching = true;
       if (row.harness === "opencode" && row.harness_session_id === proof.rootSessionId && (row.status ?? "active") === "active")
         matches.push({ kind: "matched", team, root, registry, handle, row });
     }
   }
-  if (matches.length !== 1) return refused(matches.length ? "session_ambiguous" : "session_unregistered");
+  if (matches.length !== 1) return matches.length ? refused("session_ambiguous") : { kind: "refused", reason: "session_unregistered", launching };
   const match = matches[0]!, row = match.row;
   if (row.status_reason === "launching" || row.delivery !== "pane" || row.opencode_server_mode !== "shared" ||
-    !["instance", "pane", "pane_id", "session", "server_epoch", "server_socket"].every(key => typeof row[key] === "string" && row[key] !== "")) return refused("seat_inactive");
+    !["instance", "pane", "pane_id", "session", "server_epoch", "server_socket"].every(key => typeof row[key] === "string" && row[key] !== "")) return { kind: "refused", reason: "seat_inactive", launching };
   const service = row.opencode_service;
   if (!service || typeof service !== "object" || Array.isArray(service) ||
     !sameOpenCodeService(proof.service, service as OpenCodeService)) return refused("service_generation");

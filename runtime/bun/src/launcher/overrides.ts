@@ -1,11 +1,13 @@
 import { environment, refuse } from "./catalog";
+import { withWindow } from "../claude-window-args";
 import { withoutConfigKeys } from "./config-args";
 
 /**
  * `argv` is a typed tail and only appends. `config` is generated config: its `keys` replace their stored
- * assignments, and its `argv` goes before the first `--` so a native separator never makes it positional.
+ * assignments, and its `argv` goes before the first `--` so a native separator never makes it positional. Its
+ * `window` is written into the stored tail's `--autocompact` values in place; with none, the flag joins that `argv`.
  */
-export interface Overrides { env?: string[]; unset_env?: string[]; argv?: string[]; config?: { keys: string[]; argv: string[] } }
+export interface Overrides { env?: string[]; unset_env?: string[]; argv?: string[]; config?: { keys: string[]; argv: string[]; window?: string } }
 export interface OverrideRecipe {
   harness_env?: Record<string, string>;
   harness_unset_env?: string[];
@@ -24,8 +26,10 @@ export function parseEnvAssignments(values: string[] = []): Record<string, strin
 
 /** The composed tail, and how many trailing tokens of it this invocation supplied (typed or generated). */
 export function composeTail(stored: readonly string[], overrides: Overrides): { tail: string[]; fresh: number } {
-  const kept = withoutConfigKeys(stored, overrides.config?.keys ?? []);
-  const typed = overrides.argv ?? [], generated = overrides.config?.argv ?? [];
+  const { keys = [], argv = [], window } = overrides.config ?? {};
+  const unkeyed = withoutConfigKeys(stored, keys), resized = window === undefined ? null : withWindow(unkeyed, window);
+  const kept = resized ?? unkeyed, typed = overrides.argv ?? [];
+  const generated = window === undefined || resized ? argv : [...argv, "--autocompact", window];
   const joined = [...kept, ...typed], cut = joined.indexOf("--");
   const tail = cut < 0 ? [...joined, ...generated] : [...joined.slice(0, cut), ...generated, ...joined.slice(cut)];
   // Generated options placed inside the stored part replay with it; anywhere later they belong to this invocation.

@@ -10,7 +10,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync
 import { dirname, isAbsolute, join } from "node:path";
 import { atomicWrite } from "../fsatomic";
 import { acquireNoFollowLock, DELIVERY_NOW_WINDOW_DEFAULT, DELIVERY_POLITE_WINDOW_DEFAULT } from "../digest-window";
-import { parseAdvancedSettings } from "../config-file";
+import { INITIAL_CONFIG, parseAdvancedSettings } from "../config-file";
 
 const KEY_SEGMENT = /^[A-Za-z0-9_-]+$/;
 /** Root segments whose readers are known, with when a new value reaches them.
@@ -605,7 +605,8 @@ export function cmdConfig(argv: string[], env: NodeJS.ProcessEnv = process.env):
           return 1;
         }
       }
-      const source = text ?? "";
+      // An explicit version write must still see (unset) and create the file.
+      const source = text ?? (key === "version" ? "" : INITIAL_CONFIG);
       const original = source ? parseDoc(source) : {};
       if (source && !original) {
         process.stderr.write(`tap config: ${path} fails to parse; refusing to edit it\n`);

@@ -146,6 +146,7 @@ function deepEqual(a: unknown, b: unknown): boolean {
 }
 
 export const CODEX_BEGIN = "# tap-managed:begin Codex SessionStart";
+export const CODEX_SESSION_START_MATCHER = 'matcher = "startup|resume|clear|compact|fork"';
 /** The managed shell block is named by its job; blocks written under the earlier name stay recognized and are never renamed in place. */
 export const SHELL_BLOCK_BEGIN = "# >>> tap shell integration >>>", SHELL_BLOCK_END = "# <<< tap shell integration <<<";
 export const LEGACY_SHELL_BLOCK_BEGIN = "# >>> tap aliases >>>", LEGACY_SHELL_BLOCK_END = "# <<< tap aliases <<<";
@@ -242,8 +243,7 @@ export function agyIdentityHookSpec(hook: string) {
 }
 
 /**
- * Byte-faithful twin of `codex_hook_config.hook_block`: each line (markers
- * included) terminated with `newline`, so `Buffer.from(hookBlock(...))` is the
+ * Each line (markers included) ends with `newline`, so `Buffer.from(hookBlock(...))` is the
  * fence bytes and a consumer that wants the in-file shape strips the trailing
  * newline (`block()` here does exactly the Python's `.decode().rstrip("\n")`).
  * `json.dumps` of a path is ensure_ascii with short escapes — `pyJsonString`
@@ -252,7 +252,7 @@ export function agyIdentityHookSpec(hook: string) {
 export function hookBlock(hook: string, guard: string, newline = "\n"): string {
   return [
     CODEX_BEGIN,
-    `[[hooks.SessionStart]]`, `matcher = "startup|resume|clear|compact"`, ``,
+    `[[hooks.SessionStart]]`, CODEX_SESSION_START_MATCHER, ``,
     `[[hooks.SessionStart.hooks]]`, `type = "command"`,
     `command = ${pyJsonString(hook)}`, ``,
     `[[hooks.PreToolUse]]`, `matcher = "^Bash$"`, ``,

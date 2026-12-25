@@ -47,7 +47,7 @@ PY
 run_install() {
   PATH="$WORK/bin:$PATH" TAP_INSTALL_BIN="$WORK/bin" \
   TAP_CLAUDE_HOME="$CLAUDE_HOME" \
-  TAP_CODEX_HOME="$WORK/no-codex" \
+  TAP_CODEX_HOME="${CODEX_HOME_FOR_TEST:-$WORK/no-codex}" \
   TAP_HERMES_HOME="$WORK/no-hermes" \
   TAP_CURSOR_HOME="$WORK/no-cursor" \
   TAP_OPENCODE_HOME="$WORK/no-opencode" \
@@ -137,6 +137,23 @@ cp "$CLAUDE_HOME/settings.json" "$WORK/settings.before-second-install.json"
 run_install
 cmp -s "$WORK/settings.before-second-install.json" "$CLAUDE_HOME/settings.json" \
   || { echo "claude-shell-body-hook-install: second install changed settings.json" >&2; exit 1; }
+
+# One typo in settings.json must not stop the harnesses after Claude. The file
+# stays as the user left it, and the warning names it.
+cp "$CLAUDE_HOME/settings.json" "$WORK/settings.valid.json"
+printf '{\n  "theme": "dark",\n}\n' >"$CLAUDE_HOME/settings.json"
+cp "$CLAUDE_HOME/settings.json" "$WORK/settings.typo.json"
+mkdir -p "$WORK/codex"
+: >"$WORK/codex/config.toml"
+CODEX_HOME_FOR_TEST="$WORK/codex" run_install 2>"$WORK/install.typo.err" \
+  || { echo "claude-shell-body-hook-install: a typo in settings.json stopped the install" >&2; exit 1; }
+cmp -s "$WORK/settings.typo.json" "$CLAUDE_HOME/settings.json" \
+  || { echo "claude-shell-body-hook-install: the install rewrote a settings.json it could not parse" >&2; exit 1; }
+grep -qF "next: repair $CLAUDE_HOME/settings.json and rerun ./install.sh" "$WORK/install.typo.err" \
+  || { echo "claude-shell-body-hook-install: no warning names the settings.json to repair" >&2; exit 1; }
+grep -q 'tap-codex-session-start.sh' "$WORK/codex/config.toml" \
+  || { echo "claude-shell-body-hook-install: Codex was not wired after the settings.json typo" >&2; exit 1; }
+cp "$WORK/settings.valid.json" "$CLAUDE_HOME/settings.json"
 
 guard="$ROOT/hooks/tap-shell-body-guard.ts"
 denial="$(printf '%s\n' '{"tool_name":"Bash","tool_input":{"command":"tap send peer -m \"literal `date`\""}}' | "$guard")"

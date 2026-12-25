@@ -220,7 +220,7 @@ test("dry-run prints the managed block exactly as the write lands it; aliases co
   expect(note).toContain("  alias opus='tap_launch opus'");expect(note).toContain("  alias fable='tap_launch fable'");
   // The preview carries every line the write will land: markers, PATH, both completion lines, the helper, the aliases.
   const previewed=previewedBlock(note,"The block, exactly as it would be written:\n",SHELL_BEGIN,SHELL_END);
-  expect(previewed.split("\n")).toEqual([SHELL_BEGIN,`export PATH='${f.env.TAP_INSTALL_BIN}':"$PATH"`,`fpath=('${join(f.env.TAP_INSTALL_BIN,"../share/zsh/site-functions")}' $fpath)`,COMPDEF_LINE,HELPER_LINE,"alias fable='tap_launch fable'","alias opus='tap_launch opus'",SHELL_END]);
+  expect(previewed.split("\n")).toEqual([SHELL_BEGIN,`case ":$PATH:" in *:'${f.env.TAP_INSTALL_BIN}':*) ;; *) export PATH='${f.env.TAP_INSTALL_BIN}':"$PATH" ;; esac`,`fpath=('${join(f.env.TAP_INSTALL_BIN,"../share/zsh/site-functions")}' $fpath)`,COMPDEF_LINE,HELPER_LINE,"alias fable='tap_launch fable'","alias opus='tap_launch opus'",SHELL_END]);
   expect(existsSync(rc)).toBe(false);expect(readFileSync(f.config,"utf8")).toBe(saved);
   expect(f.run(again).exitCode).toBe(0);
   const block=readFileSync(rc,"utf8");
@@ -244,17 +244,30 @@ test("the shell-block preview names only the parts the write will put in the blo
     expect(result.exitCode).toBe(0);
     return {note:receipt(result).notes.join("\n"),f};
   };
-  // Bash gets no completion lines; the install bin is not yet on PATH.
+  // Bash gets no completion lines.
   const bash=preview(f=>{f.env.SHELL="/bin/bash";});
   expect(bash.note).toContain(`Would add the managed TAP shell block (PATH and the tap_launch helper) to ${join(bash.f.home,".bashrc")}`);
   expect(bash.note).not.toContain("completion");
-  // Zsh with the install bin already on PATH gets no PATH line.
+  // The setup guide exports PATH before setup runs, so a bin already on PATH proves nothing about the next terminal.
   const onPath=preview(f=>{f.env.PATH=f.env.TAP_INSTALL_BIN+":"+f.env.PATH;});
-  expect(onPath.note).toContain(`Would add the managed TAP shell block (completion and the tap_launch helper) to ${join(onPath.f.home,".zshrc")}`);
-  // Both: only the helper remains.
-  const neither=preview(f=>{f.env.SHELL="/bin/bash";f.env.PATH=f.env.TAP_INSTALL_BIN+":"+f.env.PATH;});
-  expect(neither.note).toContain("Would add the managed TAP shell block (the tap_launch helper) to");
+  expect(onPath.note).toContain(`Would add the managed TAP shell block (PATH, completion and the tap_launch helper) to ${join(onPath.f.home,".zshrc")}`);
 });
+
+for (const [shell, startup] of [["bash", ".bashrc"], ["zsh", ".zshrc"]] as const) {
+  const program=Bun.which(shell);
+  if(!program)continue;
+  test(`a new ${shell} terminal finds tap after setup ran with a temporary PATH`,()=>{
+    const f=fixture(),bin=f.env.TAP_INSTALL_BIN!,rc=join(f.home,startup);
+    mkdirSync(bin,{recursive:true});writeFileSync(join(bin,"tap"),"#!/bin/sh\n",{mode:0o755});
+    f.env.SHELL=program;f.env.PATH=`${bin}:${f.env.PATH}`;
+    expect(f.run({harnesses:{claude:{presets:["opus"],permissions:"auto"}},write:"apply",shellIntegration:true}).exitCode).toBe(0);
+    const open=(path:string,script:string)=>Bun.spawnSync([program,...(shell==="zsh"?["-f"]:["--norc"]),"-c",script,"_",rc],{env:{HOME:f.home,PATH:path},stdin:"ignore",timeout:5000}).stdout.toString().trim();
+    expect(open("/usr/bin:/bin",'. "$1" >/dev/null 2>&1; command -v tap')).toBe(join(bin,"tap"));
+    // Sourcing it again, or with the folder already on PATH, adds nothing.
+    expect(open("/usr/bin:/bin",'. "$1" >/dev/null 2>&1; . "$1" >/dev/null 2>&1; echo "$PATH"')).toBe(`${bin}:/usr/bin:/bin`);
+    expect(open(`/usr/bin:${bin}:/bin`,'. "$1" >/dev/null 2>&1; echo "$PATH"')).toBe(`/usr/bin:${bin}:/bin`);
+  },15_000);
+}
 
 test("the first managed block leaves an alias the person already defined alone",()=>{
   const f=fixture(),rc=join(f.home,".zshrc"),mine="alias opus='printf user-owned'\n";

@@ -271,13 +271,43 @@ def arm_linked_settings(scope, repo, env):
         assert path.with_suffix('.saved-link').read_text() == files[path]
 
 
+def arm_malformed_claude_settings(scope, repo, env):
+    # A current Claude, so the permission observer would be added; the second file
+    # also holds a retired roster entry, so the roster cleanup would remove it.
+    (scope / 'harness-bin/claude').write_text('#!/bin/sh\n[ "$1" != --version ] || echo "99.0.0 (Claude Code)"\nexit 0\n')
+    settings = pathlib.Path(env['TAP_CLAUDE_HOME']) / 'settings.json'; settings.parent.mkdir(parents=True)
+    roster = '"UserPromptSubmit":[{"hooks":[{"type":"command","command":"TAP_HOOK_MODE=roster old"}]}]'
+    for body, reason in (
+        ('[]\n', 'claude settings must be a JSON object'),
+        ('{"hooks":{"SessionStart":false,' + roster + '}}\n', 'claude settings SessionStart must be a JSON array'),
+    ):
+        settings.write_text(body)
+        result = run_install(env, repo)
+        assert_common(result, {})
+        assert settings.read_bytes() == body.encode(), 'a refused settings.json changed'
+        warnings = [line for line in result.stderr.splitlines() if 'WARNING' in line and str(settings) in line]
+        assert warnings == [f'install: WARNING: skipped Claude hooks — {settings}: {reason}; '
+                            f'next: repair {settings} and rerun ./install.sh'], result.stderr[-2500:]
+    # Control: the same two steps do edit a file TAP can read.
+    settings.write_text('{"hooks":{' + roster + '}}\n')
+    result = run_install(env, repo)
+    assert_common(result, {})
+    assert 'tap-claude-permission.sh' in settings.read_text(), settings.read_text()
+    assert 'TAP_HOOK_MODE=roster' not in settings.read_text(), settings.read_text()
+
+
 def arm_logic_bug_still_stops(scope, repo, env):
+    # The user's file is fine here; the fault is the installer's own.
+    writer = repo / 'runtime/bun/src/install-hooks.ts'
+    door = 'function wireClaudeHooks(path: string, hookCmd: string, guardCmd: string): number {\n'
+    source = writer.read_text()
+    assert source.count(door) == 1, 'the fault no longer has a place to go'
+    writer.write_text(source.replace(door, door + '  throw new TypeError("injected installer bug");\n'))
     claude = pathlib.Path(env['TAP_CLAUDE_HOME']); claude.mkdir(parents=True)
-    (claude / 'settings.json').write_text('[]\n')
+    (claude / 'settings.json').write_text('{}\n')
     result = run_install(env, repo)
     assert result.returncode != 0, (result.returncode, result.stdout[-1500:], result.stderr[-1500:])
-    assert result.stderr.strip(), 'a type-confused settings.json must fail loudly, not silently'
-    assert 'must be a JSON object' in result.stderr, result.stderr[-1500:]
+    assert 'injected installer bug' in result.stderr, result.stderr[-1500:]
     assert 'links installed; shell setup required' not in result.stderr, result.stderr[-1500:]
 
 
@@ -294,7 +324,8 @@ def arm_concise_inventory(scope, repo, env):
     assert 'install: linked Hermes skill' not in result.stdout, result.stdout
     assert 'install: skipped OpenCode' not in result.stdout, result.stdout
     assert 'linked ingest contract' not in result.stdout, result.stdout
-    assert 'open /hooks in Codex to review and trust' in result.stdout, result.stdout
+    assert 'If Codex asks at startup, choose Review hooks.' in result.stdout, result.stdout
+    assert 'Verify the TAP commands for SessionStart and PreToolUse before granting trust.' in result.stdout, result.stdout
     assert 'interactive machine setup skipped' in result.stdout, result.stdout
     assert 'not on PATH' in result.stderr, result.stderr
     verbose = run_install(env, repo, '--verbose')
@@ -316,6 +347,7 @@ with tempfile.TemporaryDirectory() as tmp:
     arm_codex_cyclic_symlink(*fresh(w, 'codex-cyclic-symlink'))
     arm_linked_settings(*fresh(w, 'linked-settings'))
     arm_skill_classification(*fresh(w, 'skill-classification'))
+    arm_malformed_claude_settings(*fresh(w, 'malformed-claude-settings'))
     arm_logic_bug_still_stops(*fresh(w, 'logic-bug-still-stops'))
-print('install-first-run-hardening: OSError skips warn and continue; read skips never rewrite; logic bugs still stop')
+print('install-first-run-hardening: OSError skips warn and continue; read skips never rewrite; malformed Claude settings warn and continue; logic bugs still stop')
 PY

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { crewRecipeWithOverrides } from "../src/launcher/crew-invocation";
-import { expandSugar, parseContextSize, parsePonytailMode, PONYTAIL_MODES, refuseSugarConflicts, withSugar } from "../src/launcher/launch-sugar";
+import { describeSugar, expandSugar, parseContextSize, parsePonytailMode, PONYTAIL_MODES, refuseSugarConflicts, withSugar } from "../src/launcher/launch-sugar";
 import { applyOverrides, composeTail } from "../src/launcher/overrides";
 import { assignments } from "../src/launcher/config-args";
 
@@ -31,18 +31,30 @@ test("--ponytail is a closed, exact value set", () => {
   expect(refusal(() => parsePonytailMode("purple")).detail).toBe("--ponytail must be one of off, lite, full, ultra; got 'purple'");
 });
 
-test("claude expands --context to the window and the fixed 95 percent override", () => {
-  expect(expandSugar("claude", { context: 850000 })).toEqual({ env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "850000", CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "95" }, tail: [], replace_config: [] });
+test("claude expands --context to the flag's size, the fixed 95 percent override and an unset of the variable", () => {
+  expect(expandSugar("claude", { context: 850000 })).toEqual({ env: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "95" }, unset_env: ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"],
+    tail: [], replace_config: [], window: "850000" });
+});
+
+test("claude refuses a --context under the 100k its flag accepts", () => {
+  for (const context of [1, 1000, 99999]) expect(refusal(() => expandSugar("claude", { context }))).toMatchObject({ errorClass: "launch_arg_invalid",
+    detail: `claude's auto-compact window is at least 100k tokens; got --context ${context}` });
+  expect(expandSugar("claude", { context: 100000 }).window).toBe("100000");
+});
+
+test("a dry run lists what each expansion sets and unsets", () => {
+  expect(describeSugar(expandSugar("claude", { context: 850000 }))).toBe("would apply CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=95 --autocompact 850000; would unset CLAUDE_CODE_AUTO_COMPACT_WINDOW");
+  expect(describeSugar(expandSugar("claude", { ponytail: "off" }))).toBe("would apply PONYTAIL_DEFAULT_MODE=off");
 });
 
 test.each([[850000, 807500], [333333, 316666], [1, 0], [Number.MAX_SAFE_INTEGER, 8556839292003941]])("codex compacts %d at %d by integer math", (size, limit) => {
-  expect(expandSugar("codex", { context: size })).toEqual({ env: {},
+  expect(expandSugar("codex", { context: size })).toEqual({ env: {}, unset_env: [],
     tail: ["-c", `model_context_window=${size}`, "-c", `model_auto_compact_token_limit=${limit}`],
     replace_config: ["model_context_window", "model_auto_compact_token_limit"] });
 });
 
 test.each(["claude", "codex"])("%s expands --ponytail to its env key and replaces no config", harness => {
-  expect(expandSugar(harness, { ponytail: "lite" })).toEqual({ env: { PONYTAIL_DEFAULT_MODE: "lite" }, tail: [], replace_config: [] });
+  expect(expandSugar(harness, { ponytail: "lite" })).toEqual({ env: { PONYTAIL_DEFAULT_MODE: "lite" }, unset_env: [], tail: [], replace_config: [] });
 });
 
 test("both flags combine in one expansion", () => {
@@ -61,6 +73,9 @@ test.each([
   ["--context", { context: 1 }, { argv: ["-c", "model_context_window=2"] }, "model_context_window"],
   ["--context", { context: 1 }, { argv: ["--config", "model_auto_compact_token_limit=2"] }, "model_auto_compact_token_limit"],
   ["--context", { context: 1 }, { argv: ["--config=model_context_window=2"] }, "model_context_window"],
+  ["--context", { context: 1 }, { argv: ["--autocompact", "700k"] }, "--autocompact"],
+  ["--context", { context: 1 }, { argv: ["--verbose", "--autocompact=700k"] }, "--autocompact"],
+  ["--context", { context: 1 }, { argv: ["--autocompact"] }, "--autocompact"],
   ["--ponytail", { ponytail: "off" as const }, { env: ["PONYTAIL_DEFAULT_MODE=full"] }, "PONYTAIL_DEFAULT_MODE"],
   ["--ponytail", { ponytail: "off" as const }, { unset_env: ["PONYTAIL_DEFAULT_MODE"] }, "PONYTAIL_DEFAULT_MODE"],
 ])("%s conflict %#", (flag, sugar, overrides, key) => {
@@ -69,7 +84,11 @@ test.each([
 
 test("unrelated explicit settings do not conflict", () => {
   expect(() => refuseSugarConflicts({ context: 1, ponytail: "off" }, { env: ["OTHER=1"], unset_env: ["ALSO"], argv: ["-c", "service_tier=fast", "--verbose"] })).not.toThrow();
+  // Not the option: text after a native --, or a free-text option's own value.
+  for (const argv of [["--", "--autocompact", "700k"], ["--append-system-prompt", "--autocompact=700k"], ["--name", "--autocompact"]])
+    expect(() => refuseSugarConflicts({ context: 1 }, { argv })).not.toThrow();
   // --ponytail alone leaves the context keys free, and the reverse.
+  expect(() => refuseSugarConflicts({ ponytail: "off" }, { argv: ["--autocompact", "700k"] })).not.toThrow();
   expect(() => refuseSugarConflicts({ ponytail: "off" }, { env: ["CLAUDE_CODE_AUTO_COMPACT_WINDOW=2"] })).not.toThrow();
   expect(() => refuseSugarConflicts({ context: 1 }, { env: ["PONYTAIL_DEFAULT_MODE=full"] })).not.toThrow();
 });
@@ -119,6 +138,51 @@ test.each([
 test("assignments after a native -- are positional text: they neither conflict nor get replaced", () => {
   expect(() => refuseSugarConflicts({ context: 1 }, { argv: ["--", "-c", "model_context_window=2"] })).not.toThrow();
   expect(composeTail(["--", "-cmodel_context_window=1"], sugar()).tail).toEqual([...GENERATED, "--", "-cmodel_context_window=1"]);
+});
+
+const resize = (argv?: string[]) => withSugar(argv ? { argv } : undefined, expandSugar("claude", { context: 850000 }));
+const FLAG = ["--autocompact", "850000"];
+
+test.each([
+  // [stored tail, typed tail, composed tail, tokens this invocation supplied]
+  [[], [], FLAG, 2],
+  [["--verbose"], ["--chrome"], ["--verbose", "--chrome", ...FLAG], 3],
+  // Every stored copy is rewritten where it stands, in its own spelling, and nothing is added.
+  [["--autocompact", "500k"], [], FLAG, 0],
+  [["--autocompact=500k", "--chrome"], ["--verbose"], ["--autocompact=850000", "--chrome", "--verbose"], 1],
+  [["--autocompact", "300k", "--autocompact=auto"], [], [...FLAG, "--autocompact=850000"], 0],
+  // The flag still ends a tool list, so the token after it stays outside the list.
+  [["--allowedTools", "Bash", "--autocompact", "500k", "text"], [], ["--allowedTools", "Bash", ...FLAG, "text"], 0],
+  // Before a stored or typed native --, where Claude still reads options.
+  [["--verbose", "--", "text"], [], ["--verbose", ...FLAG, "--", "text"], 0],
+  [["--chrome"], ["--", "text"], ["--chrome", ...FLAG, "--", "text"], 4],
+  // Not copies: text after a native --, and a free-text option's own value.
+  [["--", "--autocompact", "500k"], [], [...FLAG, "--", "--autocompact", "500k"], 0],
+  [["--append-system-prompt", "--autocompact=500k"], [], ["--append-system-prompt", "--autocompact=500k", ...FLAG], 2],
+  [["--name", "--autocompact=300k", "--autocompact", "500k"], [], ["--name", "--autocompact=300k", ...FLAG], 0],
+  [["-n", "--autocompact", "500k"], [], ["-n", "--autocompact", "500k", ...FLAG], 2],
+  // A copy without a value never takes the next option, or a typed token, as its size.
+  [["--autocompact", "--verbose"], [], ["--autocompact", "--verbose", ...FLAG], 2],
+  [["--autocompact"], ["text"], ["--autocompact", "text", ...FLAG], 3],
+] as [string[], string[], string[], number][])("--context on claude: stored %j + typed %j", (stored, typed, tail, fresh) => {
+  expect(composeTail(stored, resize(typed))).toEqual({ tail, fresh });
+  // Repeating it adds no token.
+  expect(composeTail(tail, resize()).tail).toHaveLength(tail.length);
+});
+
+test("--context on claude moves a row from the variable to the flag, and a relaunch without it leaves the tail alone", () => {
+  const row = { harness_env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "500000", KEEP: "1" }, harness_unset_env: [], harness_tail: ["--verbose"] };
+  const resized = applyOverrides(row, resize());
+  expect(resized).toEqual({ harness_env: { KEEP: "1", CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "95" }, harness_unset_env: ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], harness_tail: ["--verbose", ...FLAG] });
+  // No shape of the flag refuses or changes when --context is absent.
+  for (const stored of [["--autocompact"], ["--autocompact", "300k", "--autocompact", "500k"], ["--autocompact=junk"]])
+    expect(applyOverrides({ harness_tail: stored }, { argv: ["--autocompact", "700k"] }).harness_tail).toEqual([...stored, "--autocompact", "700k"]);
+});
+
+test("a claude crew recipe takes the flag, the percent and the unset", () => {
+  const row = { harness_env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "500000" }, harness_unset_env: [], harness_env_set: ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], harness_tail: ["--autocompact", "300k"] };
+  expect(crewRecipeWithOverrides(row, resize())).toEqual({ harness_env: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "95" }, harness_unset_env: ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"],
+    harness_env_set: ["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], harness_tail: FLAG });
 });
 
 const SPELLINGS: [string, string[]][] = [

@@ -143,6 +143,18 @@ describe("a fused Claude band (human draft plus our wire) runs the chain too", (
   const req = () => ({ directory: dir, handle: "bob", payloadId: "payload-1", pane: "team/bob:0.0", paneId: "%7" });
   const body = () => readFileSync(join(dir, readdirSync(dir)[0]!), "utf8");
 
+  for (const row of [0, 3]) test(`keep every proven row when an image label is on row ${row + 1}`, () => {
+    const lines = [...human];
+    lines[row] = "see [Image #1]";
+    const fx = scrollingComposer([...lines.slice(0, -1), `${lines.at(-1)} ${WIRE}`]);
+    const verdict = clobberBand("%7", "claude", undefined, fx, req(), WIRE);
+    expect(verdict.kind).toBe("cleared");
+    expect(inputBackupBody(body())).toBe(lines.join("\n") + " ");
+    expect(inputBackupIncomplete(body())).toBe(true);
+    expect(body()).toContain("uncaptured_content: collapsed-paste");
+    expect("incomplete" in verdict && verdict.incomplete).toBe(true);
+  });
+
   test("the whole draft is proven, our wire comes out, and the backup is complete", () => {
     const fx = scrollingComposer([...human.slice(0, -1), `${human.at(-1)} ${WIRE}`]);
     const verdict = clobberBand("%7", "claude", undefined, fx, req(), WIRE);

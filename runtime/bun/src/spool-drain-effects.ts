@@ -36,7 +36,7 @@ import { RESET_HELD_LOCK_WAIT_MS, withResetCustody } from "./reset";
 import { assertSentinelRouting, renderSentinel } from "./sentinel";
 import { senderIndexEvidence, spoolRecipientBusHome } from "./remote-target";
 import { reownAfterRepark } from "./spool-reown";
-import { urgentDraftPolicy } from "./spool-grace";
+import { heldCopyModePark, urgentDraftPolicy } from "./spool-grace";
 import { clearReparkPending, markReparkPendingOutcome, retryAfterDraftClear, stagedIdleHoldOutcome } from "./spool-repark";
 import { pendingReprobe, stagedIdleEvidence } from "./submit-phase";
 import { stagedIdleWindowSeconds } from "./spool-publication";
@@ -260,7 +260,8 @@ function singleEffectCustody(ctx: DrainContext, id: string, b: SpoolBinding, for
     afterClear = isDraftRetry(meta);
     const policy = urgentDraftPolicy(meta, ctx.env);
     if (policy === "unreadable") return 1;
-    expiredWait = policy === "wait" && Date.now() / 1000 >= Number(meta.draft_deadline_epoch ?? meta.deadline_epoch);
+    expiredWait = policy === "wait" && Date.now() / 1000 >= Number(meta.draft_deadline_epoch ?? meta.deadline_epoch)
+      || heldCopyModePark(meta, false) && Date.now() / 1000 >= Number(meta.deadline_epoch);
   } catch { /* unreadable metadata: the ordinary authority refuses safely */ }
   // A retry row whose own license is spent (a kill or a refusal after admission) can
   // never ring again. It retires with an `unknown` outcome — the attempt may have rung —
@@ -364,7 +365,7 @@ function singleEffectCustody(ctx: DrainContext, id: string, b: SpoolBinding, for
       const fromTeam = from.includes("/") ? from.split("/", 1)[0]! : "";
       const toTeam = to.includes("/") ? to.split("/", 1)[0]! : "";
       authority.sender = from;
-      // A forgotten draft can outlive the work the sender wanted to interrupt.
+      // A forgotten draft or a scrolled pane can outlive the work the sender wanted to interrupt.
       // Preserve the original envelope and wire urgency, but let a new turn run.
       // A staged wire can only finish its idle Enter, even after its reason changes.
       const urgent = !retry && !idleStagedReason && !expiredWait && field("urgency") === "urgent";

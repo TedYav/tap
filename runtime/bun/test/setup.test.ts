@@ -103,6 +103,8 @@ test("check mode follows hard-linked targets and dangling links without write va
   expect(readdirSync(g.cwd)).toEqual(["AGENTS.md"]);
 });
 
+const trackerAside = /\((?:ruling |removed )?tap-[a-z0-9]+\)/;
+
 test("non-TTY setup skips both offers and --yes creates then preserves config", () => {
   const f = fixture(true, "project");
   const skipped = run(f, []);
@@ -115,11 +117,17 @@ test("non-TTY setup skips both offers and --yes creates then preserves config", 
   expect(first.code).toBe(0); expect(first.out).toContain("wrote .tap/config");
   expect(first.out + first.err).not.toContain("folder trusted:");
   expect(existsSync(join(f.home, ".claude.json"))).toBe(false);
-  const path = join(f.cwd, ".tap/config"); writeFileSync(path, "operator config\n");
+  const path = join(f.cwd, ".tap/config");
+  expect(readFileSync(path, "utf8")).toBe("# Reserved for future TAP project defaults. No options are active yet.\n");
+  expect(first.out).not.toMatch(trackerAside);
+  for (const stale of ["v0.3", "TAP primary checkout", "./install.sh", "scripts/tap.sh", "tap register", "held for the digest"]) {
+    expect(first.out).not.toContain(stale);
+  }
+  writeFileSync(path, "operator config\n");
   const next = run(f, ["-y"]);
   expect(next.code).toBe(0); expect(next.out).toContain("kept existing .tap/config");
   expect(readFileSync(path, "utf8")).toBe("operator config\n");
-  expect(next.out).toEndWith('tap setup: ready\ntap setup: quickstart (or prefix with `bash scripts/tap.sh` if tap is not yet on PATH):\n  tap register\n  tap send <peer> -m "hello"             # a note: settle-only, held for the digest\n  tap send <peer> --ask -m "a question"  # an answer is wanted\n');
+  expect(next.out).toEndWith("tap setup: ready\nTry an installed agent from this project. For example, with Claude Code installed, run\n  tap launch claude helper\nThen run tap team in this project to check who joined.\n");
 });
 
 test("non-TTY setup outside git surfaces init's consent refusal", () => {
@@ -167,10 +175,16 @@ test("user diagnostics remain read-only and malformed shapes abort before repo c
   writeFileSync(path, raw);
   const result = run(f, ["--yes"]);
   expect(result.code).toBe(0); expect(result.out).toContain("user-level hook already wired"); expect(result.out).toContain("STALE prompt-time roster line still wired");
+  expect(result.out).toContain("rerun your TAP installer");
+  expect(result.out).not.toMatch(trackerAside);
+  for (const leak of ["TAP primary checkout", "./install.sh"]) expect(result.out).not.toContain(leak);
   expect(readFileSync(path, "utf8")).toBe(raw);
   writeFileSync(path, "{");
   const absent = run(f, ["--yes"]);
   expect(absent.code).toBe(0); expect(absent.out).toContain("user-level hook not wired"); expect(absent.out).toContain("prompt-time roster line correctly absent");
+  expect(absent.out).toContain("rerun your TAP installer");
+  expect(absent.out).not.toMatch(trackerAside);
+  for (const leak of ["TAP primary checkout", "./install.sh"]) expect(absent.out).not.toContain(leak);
   mkdirSync(join(f.cwd, ".claude")); const local = join(f.cwd, ".claude/settings.json");
   const localRaw = JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ command: retired }] }] } }); writeFileSync(local, localRaw);
   for (const malformed of ['{"hooks":{"SessionStart":[1]}}', '{"hooks":null}', '[]', Buffer.from([255])]) {
@@ -221,7 +235,8 @@ test("repo cleanup removes only the exact hook and preserves metadata and wide n
   const command = JSON.stringify(retired), other = JSON.stringify(retired + " --keep");
   writeFileSync(path, `{"wide":9007199254740993,"float":1.0,"text":"é","hooks":{"SessionStart":[{"hooks":[{"command":${command}},{"command":${other}}]},{"matcher":"keep","hooks":[{"command":${command}}]},{"hooks":[{"command":${command}}]},7],"Other":[]}}`);
   const result = run(f, ["--yes"]);
-  expect(result.code).toBe(0); expect(result.out).toContain("stripped retired repo-level TAP advisory");
+  expect(result.code).toBe(0); expect(result.out).toContain("tap setup: stripped retired repo-level TAP advisory\n");
+  expect(result.out).not.toMatch(trackerAside);
   const expected = '{\n  "float": 1.0,\n  "hooks": {\n    "Other": [],\n    "SessionStart": [\n      {\n        "hooks": [\n          {\n            "command": "\\\"$CLAUDE_PROJECT_DIR\\\"/hooks/tap-advisory.sh --keep"\n          }\n        ]\n      },\n      {\n        "matcher": "keep"\n      },\n      7\n    ]\n  },\n  "text": "\\u00e9",\n  "wide": 9007199254740993\n}\n';
   expect(readFileSync(path, "utf8")).toBe(expected);
   const before = statSync(path).ino;

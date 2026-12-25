@@ -1,7 +1,7 @@
 import { closeSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { configDirectory, debugConfigFromTable, hasUtf8Bom, readSecureBytes, refuse, type DebugConfig } from "./config-file";
+import { configDirectory, debugConfigFromTable, hasUtf8Bom, INITIAL_CONFIG, readSecureBytes, refuse, type DebugConfig } from "./config-file";
 import { acquireNoFollowLock } from "./digest-window";
 import { collectDifferences, editTomlKey } from "./verbs/config";
 import { atomicWrite } from "./fsatomic";
@@ -14,7 +14,7 @@ export function writeDebugConfig(changes: Partial<DebugConfig>, env = process.en
     mkdirSync(dirname(path), { recursive: true });
     const lock = acquireNoFollowLock(path + ".lock", 2500);
     try {
-      let source = "";
+      let source = INITIAL_CONFIG;
       try {
         const bytes = readSecureBytes(path).bytes;
         if (hasUtf8Bom(bytes)) throw new Error("a leading UTF-8 BOM is not valid TOML");

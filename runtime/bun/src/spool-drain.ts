@@ -6,12 +6,12 @@ import { basename, join } from "node:path";
 import { cleanupPark, MAX_PARK_NOTICES_PER_PASS, parkCleanupDue, parkedIds } from "./spool-expiry";
 import { appendRegistryEventOrWarn } from "./events";
 import { validId } from "./ids";
-import { digestDraftPlan, injectionBehavior } from "./injection-behavior";
+import { digestDraftPlan, draftClobberDue, injectionBehavior } from "./injection-behavior";
 import { DEFAULT_AGENT_FAMILIES, harnessFamily } from "./observe";
 import { acquireObligationLock, type PaneLock } from "./panelock";
 import { markResetGenerationReused, RESET_HELD_LOCK_WAIT_MS } from "./reset";
 import {
-  disposeAtDeadline, disposeGraceDue, disposeSenderGone, disposeUnrouted, graceAttempted, isDone, underDrainCustody,
+  copyModeHeld, disposeAtDeadline, disposeGraceDue, disposeSenderGone, disposeUnrouted, graceAttempted, isDone, underDrainCustody,
   notifySenderOnEscalate, recipientIsPresent, reconcileSettled, registryMatchesTeam,
   type DeadlineContext, type DeadlineRow,
 } from "./spool-deadline";
@@ -224,6 +224,15 @@ function atLeast(a: string, b: string): boolean {
 function inWindow(row: DeadlineRow, now: string): boolean {
   return !!row.holdUntilEpoch && before(now, row.holdUntilEpoch)
     && (!row.firstEpoch || row.firstEpoch === "0" || atLeast(now, row.firstEpoch));
+}
+/** A draft left behind after scroll mode follows the ordinary draft setting, as a digest does. Only the
+ *  pane's own expired draft clock makes the message due; its park deadline never does. */
+function copyModeDraftDue(ctx: DrainContext, row: DeadlineRow, ready: string): boolean {
+  if (ready !== "busy:pending") return false;
+  const env = ctx.env ?? process.env, shared = protectedMessageDeadline(ctx.home, row.id, row.paneId, env);
+  if (!shared) return false;
+  try { return draftClobberDue({ draft_deadline_epoch: shared }, ctx.now, injectionBehavior(env)); }
+  catch { return false; }
 }
 function phaseADue(row: DeadlineRow, now: string): boolean {
   return !row.holdUntilEpoch || !before(now, row.holdUntilEpoch)
@@ -474,7 +483,8 @@ export async function drainOnce(ctx: DrainContext, effects: DrainEffects,
     let deadlinePassed = !!effectiveDeadline && atLeast(now, effectiveDeadline);
     if (row.policy === "autosettle" && !deadlinePassed && sharedDeadline === null) continue;
     if (inWindow(row, now) && !deadlinePassed && sharedDeadline === null) continue;
-    const heldSlot = row.deadlineSource === "readiness-gate" && deadlinePassed;
+    const scrolled = !ownedProbe && copyModeHeld(ctx, id);
+    const heldSlot = (row.deadlineSource === "readiness-gate" || scrolled) && deadlinePassed;
     if (cap === null || (seen >= cap && !ownedProbe)) {
       // An unparseable cap stays fail-closed (Phase B ends before any entry, probe
       // included); a spent budget holds open only for the awaited probe.
@@ -534,11 +544,15 @@ export async function drainOnce(ctx: DrainContext, effects: DrainEffects,
       bestEffort("spool-state", id, () => noteBusyProbe(ctx.spoolDir, id, ready, helperNow()));
       if (deadlinePassed && harnessFamily(await effects.harness(row.pane), DEFAULT_AGENT_FAMILIES) !== "hermes") {
         // Hermes bare input interrupts its turn; its queue uses a /queue prefix.
-        // A busy look there must never accumulate force authority.
-        bestEffort("spool-state", id, () => noteLiveProbe(ctx.spoolDir, id, ready, env.TAP_SPOOL_PROBE_LOCK_TIMEOUT || "0.5", helperNow(), env));
-        force = atLeast(liveProbes(ctx.spoolDir, id), env.TAP_SPOOL_FORCE_PROBES || "3");
+        // A busy look there must never accumulate force authority. Nor may one at a
+        // scrolled pane: it would be spent on whatever the person left in the composer.
+        if (scrolled) due = copyModeDraftDue(ctx, row, ready);
+        else {
+          bestEffort("spool-state", id, () => noteLiveProbe(ctx.spoolDir, id, ready, env.TAP_SPOOL_PROBE_LOCK_TIMEOUT || "0.5", helperNow(), env));
+          force = atLeast(liveProbes(ctx.spoolDir, id), env.TAP_SPOOL_FORCE_PROBES || "3");
+        }
       }
-      due = deadlinePassed && row.reasonClass === "busy";
+      due ||= deadlinePassed && row.reasonClass === "busy";
     }
     let delivered = false, rc = 0;
     if (row.policy !== "autosettle" && (ready === "ready" || ready === "recover:codex-update" || ready === "recover:feedback-card" || due || force || reprobe || idleStaged)) {
@@ -555,7 +569,8 @@ export async function drainOnce(ctx: DrainContext, effects: DrainEffects,
         reprobe = ready === "busy:pending" && pendingReprobe(ctx.home, id);
         idleStaged = row.reason === "staged-idle" && stagedIdleSubmitEligible(ctx.home, id, ctx.env);
         if (["busy:queued", "busy:decision-unavailable", "busy:recovery", "busy:operator-wait"].includes(ready)) continue;
-        due = ready !== "busy:clearing" && (ready === "busy" || ready.startsWith("busy:")) && deadlinePassed && row.reasonClass === "busy";
+        due = scrolled ? due && copyModeDraftDue(ctx, row, ready)
+          : ready !== "busy:clearing" && (ready === "busy" || ready.startsWith("busy:")) && deadlinePassed && row.reasonClass === "busy";
         if (["busy:modal", "busy:clearing", "gone", "unsafe"].includes(ready)) force = false;
         if (ready === "ready" || ready === "recover:codex-update" || ready === "recover:feedback-card" || due || force || reprobe || idleStaged) {
           bestEffort("spool-sidecar", id, () => bumpAttempts(ctx.spoolDir, id));

@@ -163,7 +163,7 @@ async function underCustody<T>(scope: ClearScope, operation: string, body: (doc:
 export interface ClearTargetIdentity { paneId: string; epoch: string | null; generation: Observation }
 
 export const RELAUNCH_IDENTITY_FIELDS = ["harness", "pane_id", "harness_session_id", "launch_workdir"] as const;
-export interface RelaunchExpectation { identity: Row; resume: string | null }
+export interface RelaunchExpectation { identity: Row; resume: string | null; onTranscriptLookup?: () => void }
 export function relaunchIdentity(row: Row): Row {
   return Object.fromEntries(RELAUNCH_IDENTITY_FIELDS.map(field => [field, row[field] ?? null]));
 }
@@ -183,7 +183,7 @@ export function checkRelaunchExpectation(scope: ClearScope, handle: string, row:
   }
   if (fresh && expect.resume) {
     try {
-      assertUniqueHarnessSessionIdentity([], { ...fresh, harness_session_id: expect.resume }, "tap session relaunch", { ...scope, handle });
+      assertUniqueHarnessSessionIdentity([], { ...fresh, harness_session_id: expect.resume }, "tap session relaunch", { ...scope, handle, onTranscriptLookup: expect.onTranscriptLookup });
     } catch (error) {
       if (error instanceof InvocationError) throw new ClearRefusal(refusal("duplicate_resume_identity",
         "repair the duplicate native identity before relaunching", error.message));

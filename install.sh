@@ -72,11 +72,14 @@ Usage: ./install.sh [--sync] [--setup] [--verbose] [--report]
              then exit without writing anything. Example: ./install.sh --report
              Every install prints the harness lines before it writes any harness
              home or link (a --sync prints them after updating the checkout).
-             A harness home is wired only when its command is on PATH
-             or its hooks file already exists. Per harness the report says
+             A harness needs an existing home and either a command on PATH
+             or evidence of an installation there. Per harness the report says
              one of: will wire, already wired, present but not wired (with the
              reason), absent. After installing a missing harness, run
              ./install.sh --sync once to wire it.
+
+             For a custom profile, set TAP_CODEX_HOME or TAP_CLAUDE_HOME
+             to its absolute path for both the report and the install.
 
              A warning about the hook command path means installation will
              stop before wiring. Use a TAP path without spaces or shell punctuation.
@@ -362,6 +365,21 @@ tap_claude_permission_outcome() {
   esac
   return "$rc"
 }
+
+# A native CLI's current profile may differ from the install target. Check
+# before the target loop assigns CODEX_HOME, including before a sync re-exec.
+tap_install_profile_note() {
+  local native="$1" override="$2" leaf="$3"
+  local active="${!native:-}"
+  [ -z "${!override:-}" ] && [ -n "$active" ] || return 0
+  if [ "$active" = "$HOME/$leaf" ] || [ "$active" -ef "$HOME/$leaf" ]; then return 0; fi
+  printf 'install: %s points elsewhere. TAP checks ~/%s. To use the active profile, set %s to its absolute path for both --report and installation.\n' \
+    "$native" "$leaf" "$override" >&2
+}
+if [ "${TAP_INSTALL_SYNC_REEXEC:-0}" != 1 ]; then
+  tap_install_profile_note CODEX_HOME TAP_CODEX_HOME .codex
+  tap_install_profile_note CLAUDE_CONFIG_DIR TAP_CLAUDE_HOME .claude
+fi
 
 # One source of truth drives both default resolution and the all-targets-
 # redirected exception. Each entry is shell variable:environment variable:default;
@@ -1303,19 +1321,39 @@ while :; do
     fi
     break
   fi
+  # A failed mkdir can also mean a file is in the way or HOME is read-only.
+  # Do not tell the operator to delete a lock we never observed.
+  _home_lock_obstruction=""
+  if [ ! -d "$HOME/.tap" ] && { [ -e "$HOME/.tap" ] || [ -L "$HOME/.tap" ]; }; then
+    _home_lock_obstruction="$HOME/.tap"
+  elif [ -L "$_home_lock_held_dir" ] || { [ -e "$_home_lock_held_dir" ] && [ ! -d "$_home_lock_held_dir" ]; }; then
+    _home_lock_obstruction="$_home_lock_held_dir"
+  fi
+  if [ -n "$_home_lock_obstruction" ]; then
+    echo "install: REFUSED — a file or link blocks the home install lock at $_home_lock_obstruction" >&2
+    echo "install: next: check that path is unused and back it up before moving it aside and rerunning ./install.sh" >&2
+    exit 1
+  fi
   _home_lock_holder_pid="$(sed -n 's/^pid=\([0-9][0-9]*\)$/\1/p' "$_home_lock_held_dir/owner" 2>/dev/null | head -n 1 || true)"
   if [ -n "$_home_lock_holder_pid" ]; then
     _home_lock_holder="pid $_home_lock_holder_pid"
   elif [ -d "$_home_lock_held_dir" ]; then
     _home_lock_holder="an owner that has not written its record"
-  elif [ -e "$_home_lock_held_dir" ]; then
-    _home_lock_holder="a path that is not a lock directory"
   else
-    _home_lock_holder="nothing (mkdir cannot create it)"
+    # A competing installer may have just released its lock. Give it the
+    # usual bounded retry, without inventing a holder.
+    _home_lock_holder=""
   fi
   # The bound is checked on every iteration before any retry shortcut, so no
   # reclaim outcome — including a persistent failure — can loop unbounded.
-  if [ $((SECONDS - _home_lock_start)) -ge "$_home_lock_wait" ]; then
+  _home_elapsed=$((SECONDS - _home_lock_start))
+  if [ -z "$_home_lock_holder" ] && { [ ! -d "$HOME/.tap" ] || [ ! -w "$HOME/.tap" ] || [ ! -x "$HOME/.tap" ] \
+      || [ "$_home_elapsed" -ge "$_home_lock_wait" ]; }; then
+    echo "install: REFUSED — cannot create the home install lock $_home_lock_held_dir" >&2
+    echo "install: next: check free space and permissions to create directories under $HOME and $HOME/.tap, then rerun ./install.sh" >&2
+    exit 1
+  fi
+  if [ "$_home_elapsed" -ge "$_home_lock_wait" ]; then
     echo "install: REFUSED — another install ($_home_lock_holder) is installing into $HOME" >&2
     case "$_home_lock_holder" in
       "pid "*)
@@ -1336,7 +1374,7 @@ while :; do
   fi
   if [ "$_home_lock_announced" = 0 ]; then
     _home_lock_announced=1
-    echo "install: waiting up to ${_home_lock_wait}s for the home install lock held by $_home_lock_holder ($_home_lock_held_dir)" >&2
+    echo "install: waiting up to ${_home_lock_wait}s for the home install lock${_home_lock_holder:+ held by $_home_lock_holder} ($_home_lock_held_dir)" >&2
   fi
   sleep 1
 done
@@ -1492,33 +1530,42 @@ tap_install_record
 # --- Claude: user-level skills (discovered globally by every session) ----------
 link_user_skills Claude "$CLAUDE_HOME"
 if tap_install_harness_wired claude; then
+  claude_settings_refused=0
   # Claude hooks: the SessionStart advisory self-silences outside TAP projects;
   # the PreToolUse guard blocks shell-expanded inline TAP bodies. Merged
   # idempotently; opt out with TAP_INSTALL_HOOK=0.
   if [ "${TAP_INSTALL_HOOK:-1}" = 1 ]; then
-    tap_bun "$REPO/runtime/bun/src/install-hooks.ts" claude "$CLAUDE_HOME/settings.json" "$REPO/hooks/tap-advisory.sh" "$TAP_SHELL_BODY_GUARD"
+    claude_hooks_rc=0
+    tap_bun "$REPO/runtime/bun/src/install-hooks.ts" claude "$CLAUDE_HOME/settings.json" "$REPO/hooks/tap-advisory.sh" "$TAP_SHELL_BODY_GUARD" || claude_hooks_rc=$?
+    case "$claude_hooks_rc" in
+      0) ;;
+      3) claude_settings_refused=1 ;; # warned; the file stays exactly as the user left it
+      *) exit "$claude_hooks_rc" ;;
+    esac
   fi
-  # PermissionRequest observer: records what a seat's open approval or question is
-  # for and never answers it. The version gate runs both ways on every install and
-  # --sync, and the removal is not behind TAP_INSTALL_HOOK: an entry an older Claude
-  # does not know stops each start on a dialog.
-  claude_permission_rc=0
-  claude_permission_note="$(tap_claude_permission_outcome)" || claude_permission_rc=$?
-  if [ "$claude_permission_rc" = 0 ]; then
-    if [ "${TAP_INSTALL_HOOK:-1}" = 1 ]; then
-      tap_bun "$REPO/runtime/bun/src/install-hooks.ts" claude-permission "$CLAUDE_HOME/settings.json" "$REPO/hooks/tap-claude-permission.sh" wire
+  if [ "$claude_settings_refused" = 0 ]; then
+    # PermissionRequest observer: records what a seat's open approval or question is
+    # for and never answers it. The version gate runs both ways on every install and
+    # --sync, and the removal is not behind TAP_INSTALL_HOOK: an entry an older Claude
+    # does not know stops each start on a dialog.
+    claude_permission_rc=0
+    claude_permission_note="$(tap_claude_permission_outcome)" || claude_permission_rc=$?
+    if [ "$claude_permission_rc" = 0 ]; then
+      if [ "${TAP_INSTALL_HOOK:-1}" = 1 ]; then
+        tap_bun "$REPO/runtime/bun/src/install-hooks.ts" claude-permission "$CLAUDE_HOME/settings.json" "$REPO/hooks/tap-claude-permission.sh" wire
+      fi
+    else
+      if [ "${TAP_INSTALL_HOOK:-1}" = 1 ]; then echo "install: note: permission-request observer $claude_permission_note"; fi
+      tap_bun "$REPO/runtime/bun/src/install-hooks.ts" claude-permission "$CLAUDE_HOME/settings.json" "$REPO/hooks/tap-claude-permission.sh" unwire
     fi
-  else
-    if [ "${TAP_INSTALL_HOOK:-1}" = 1 ]; then echo "install: note: permission-request observer $claude_permission_note"; fi
-    tap_bun "$REPO/runtime/bun/src/install-hooks.ts" claude-permission "$CLAUDE_HOME/settings.json" "$REPO/hooks/tap-claude-permission.sh" unwire
-  fi
-  # Retired UserPromptSubmit roster line (tap-hx4r): runs unconditionally, not
-  # gated on TAP_INSTALL_HOOK, so an existing stale registration is cleaned up
-  # even on a run that opts out of installing NEW hooks (tap-pkoq precedent —
-  # "stop adding" leaves every already-installed seat still spammed until
-  # something actively removes it).
-  if [ ! -L "$CLAUDE_HOME/settings.json" ] && [ -f "$CLAUDE_HOME/settings.json" ]; then
-    tap_bun "$REPO/runtime/bun/src/install-roster-hook-cleanup.ts" claude "$CLAUDE_HOME/settings.json"
+    # Retired UserPromptSubmit roster line (tap-hx4r): runs unconditionally, not
+    # gated on TAP_INSTALL_HOOK, so an existing stale registration is cleaned up
+    # even on a run that opts out of installing NEW hooks (tap-pkoq precedent —
+    # "stop adding" leaves every already-installed seat still spammed until
+    # something actively removes it).
+    if [ ! -L "$CLAUDE_HOME/settings.json" ] && [ -f "$CLAUDE_HOME/settings.json" ]; then
+      tap_bun "$REPO/runtime/bun/src/install-roster-hook-cleanup.ts" claude "$CLAUDE_HOME/settings.json"
+    fi
   fi
 fi
 

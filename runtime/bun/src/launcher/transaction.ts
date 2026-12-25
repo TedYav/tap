@@ -536,10 +536,10 @@ export async function resumeSelectedSeat(selection: Selection, handle: string, e
  * identity's uniqueness across the enrolled registries. A preview therefore refuses exactly where
  * the real run does, with the same class and recovery. `registry` is the caller's already-locked document. */
 export async function validateSeatUp(selection: Selection, handle: string, expected: Row, registry: Row,
-  env: NodeJS.ProcessEnv = process.env, scriptDir?: string): Promise<void> {
+  env: NodeJS.ProcessEnv = process.env, scriptDir?: string, notices?: Notices): Promise<void> {
   const record = seatUpRecord(selection, handle, expected);
   await launchTransaction({ kind: "seat-up", record, root: selection.rootReal, expected_row: expected, dry_run: true, validate_only: true, json: env.TAP_JSON === "1",
-    expected_team: selection.team, expected_registry: selection.registryLocationReal, script_dir: scriptDir }, env);
+    expected_team: selection.team, expected_registry: selection.registryLocationReal, script_dir: scriptDir }, env, undefined, notices);
   assertUniqueResume(record, selection, registry);
 }
 

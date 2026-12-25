@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { execFile, spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
-import { table } from "../config-file";
+import { INITIAL_CONFIG, table } from "../config-file";
 import { pyReadUtf8 } from "../spool-publication";
 import { lookupHelp } from "../help";
 import { TapError } from "../context";
@@ -139,7 +139,7 @@ function setupSnapshot(): SetupSnapshot {
   try {
     const config = join(configDir(),"config.toml");
     const original = regularText(config,"config");
-    const source = original ?? "version = 3\n";
+    const source = original ?? INITIAL_CONFIG;
     let previous: Record<string,any>;
     try { previous = Bun.TOML.parse(source); }
     catch { throw new Error(`config: cannot parse ${config}; repair it before setup`); }
@@ -312,7 +312,8 @@ const shellStartupFile = (shell: string) => join(home(),shell.endsWith("bash") ?
 /** The parts a fresh managed block carries: the write emits them and the preview names them. */
 function freshBlockParts(shell: string) {
   const binDir = installBinDir();
-  const pathLine = (process.env.PATH || "").split(":").includes(binDir) ? [] : [`export PATH=${quote(binDir)}:"$PATH"`];
+  // The guard runs in each new terminal. Setup's own PATH proves nothing about those: an installer often exports it just for this run.
+  const pathLine = `case ":$PATH:" in *:${quote(binDir)}:*) ;; *) export PATH=${quote(binDir)}:"$PATH" ;; esac`;
   const completion = shell.endsWith("zsh") ? zshCompletionLines(binDir) : [];
   return { pathLine, completion };
 }
@@ -325,7 +326,7 @@ function shellBlockMarkers(original: string): readonly [string, string] | undefi
 }
 
 type ShellPlan =
-  | { kind: "fresh"; path: string; block: string; pathLine: string[]; completion: string[]; aliases: string[] }
+  | { kind: "fresh"; path: string; block: string; completion: string[]; aliases: string[] }
   | { kind: "upgrade"; path: string; owned: Entry; content: string; block: string; prunedPath: boolean; completionAdded: boolean; completionPresent: boolean; aliases: string[] }
   | { kind: "preserve"; path: string };
 
@@ -340,7 +341,7 @@ function planShellChange(shell: string, names: string[], original: string, manif
   if (!markers) {
     const {pathLine,completion} = freshBlockParts(shell);
     const aliases = missingAliases(names,original);
-    return { kind:"fresh", path, block:[SHELL_BLOCK_BEGIN,...pathLine,...completion,TAP_LAUNCH_HELPER,...aliases,SHELL_BLOCK_END].join("\n"), pathLine, completion, aliases };
+    return { kind:"fresh", path, block:[SHELL_BLOCK_BEGIN,pathLine,...completion,TAP_LAUNCH_HELPER,...aliases,SHELL_BLOCK_END].join("\n"), completion, aliases };
   }
   const [begin,end] = markers;
   const owned = !symlink && manifest ? ownedShellBlock(path,original,manifest,markers) : undefined;
@@ -375,8 +376,7 @@ function describeShellChange(names: string[]): string {
   // Every shell write records its block, so an unreadable manifest refuses here, before any effect.
   const plan = planShellChange(shell,names,original,readManifest(),false);
   if (plan.kind === "fresh") {
-    const parts = [...(plan.pathLine.length ? ["PATH"] : []), ...(plan.completion.length ? ["completion"] : []), "the tap_launch helper"];
-    const held = parts.length > 1 ? `${parts.slice(0,-1).join(", ")} and ${parts.at(-1)}` : parts[0];
+    const held = plan.completion.length ? "PATH, completion and the tap_launch helper" : "PATH and the tap_launch helper";
     return [`Would add the managed TAP shell block (${held}) to ${path}, with ${aliasPreview(plan.aliases,names)}`, "The block, exactly as it would be written:", plan.block].join("\n");
   }
   if (plan.kind === "upgrade") {
@@ -417,7 +417,7 @@ function applyShellIntegration(names: string[], log: Log) {
     record(entry);
     atomic(path,original+(original.endsWith("\n") || !original ? "" : "\n")+plan.block+"\n");
     if (created) record({...entry,identity:installPathIdentity(path),created_containers:{created_file:true}});
-    const wrote = [...(plan.pathLine.length ? ["PATH"] : []), ...(plan.completion.length ? ["zsh completion"] : []),
+    const wrote = ["PATH", ...(plan.completion.length ? ["zsh completion"] : []),
       ...(plan.aliases.length ? [`${plan.aliases.length} preset alias${plan.aliases.length === 1 ? "" : "es"}`] : []), "tap_launch helper"];
     log(`Wrote the TAP shell block to ${path}: ${wrote.join(", ")}`);
     return;

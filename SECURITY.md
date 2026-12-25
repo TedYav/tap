@@ -21,8 +21,9 @@ and delivering them by injecting keystrokes into each other's terminal panes thr
   travel only between processes on the machine that share the bus directory.
 
 TAP trusts the local user. It assumes every process running as your user is allowed to be there.
-A register-time scope check anchors each bus to one worktree or folder, and cross-worktree relay
-is an explicit opt-in that does not extend this trust. The
+A register-time scope check anchors each bus to one worktree or folder.
+Addressing a teammate as `team/handle` explicitly selects that team.
+Sending across worktrees still assumes the same trusted local user. The
 [protocol trust model](skills/tap/protocol/transport/trust-model.md) page owns the full statement.
 
 **TAP does not defend against Byzantine failures.** In plain English, TAP is not designed to
@@ -270,9 +271,9 @@ OS account can read or replace keys and configuration alike, so that design also
 accounts or isolated credential storage. That is not what TAP is, and it is not what TAP intends
 to become — if your threat model needs it, use a signed, pull-based transport instead.
 
-The [community features page](docs/COMMUNITY-FEATURES.md) lists held additions such as tunable
-security levels; it also states plainly that none of them would make TAP a secure messaging
-system.
+The [ideas for your fork](docs/COMMUNITY-FEATURES.md#things-to-build-in-a-fork)
+include stricter delivery rules and a project allowlist. They share the same
+local trust assumptions.
 
 ## Reporting a vulnerability
 

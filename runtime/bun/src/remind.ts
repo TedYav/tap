@@ -127,6 +127,11 @@ export function active(rows: Rows): boolean {
   return Object.values(rows).some(row => row.status === "scheduled");
 }
 
+/** Whether any reminder still waits on the runner, by the same locked-or-stale read the list makes. */
+export function waiting(state: string): boolean {
+  return active(readUnderLockOrStale(state, () => readRows(state)));
+}
+
 /** One human line per row; the `--json` form carries every field. */
 export function humanLine(id: string, row: ReminderRow, team = ""): string {
   const line = `${id}  ${row.owner}->${row.to}  ${row.status}  due=${row.due_at}  every=${row.every_seconds}s  message=${row.message_id ?? "-"}`;

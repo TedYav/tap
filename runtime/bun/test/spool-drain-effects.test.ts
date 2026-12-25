@@ -1,11 +1,12 @@
 import { type PaneEffects } from "../src/deliver";
 import { submitNotice } from "../src/notice-submit";
-import { inputBackupBody } from "../src/input-backup";
+import { inputBackupBody, inputBackupIncomplete } from "../src/input-backup";
 import { recoverDraft } from "../src/verbs/draft";
 import { draftEditSampler, updateInputProtection } from "../src/input-protection";
 import { classifyPane, toPaneBand } from "../src/pane-state";
 import { classifySubmitFrame } from "../src/submit-frame";
 import * as cues from "../src/spool-park-report";
+import * as tmux from "../src/tmux";
 import { installSpoolPane } from "./support/spool-pane";
 import { recordTypedWire } from "../src/typed-wire";
 import { afterEach, expect, spyOn, test } from "bun:test";
@@ -295,6 +296,26 @@ test(`urgent expiry rechecks a late ${late} after a refused attempt`, async () =
   expect(visits).toBe(2);
 });
 
+// An urgent message held at a scrolled pane can arrive hours later, during different work. It keeps
+// its urgent line but no longer interrupts. The first case is the control: inside its deadline it does.
+test.each([[9999999999, ["Escape"], "urgent agent-interrupt"], [1, [], "urgent"]] as const)("an urgent copy-mode park past its deadline arrives without an interrupt (deadline %i)", async (deadline_epoch, keys, tag) => {
+  const f = fixture();
+  f.park("a", "urgent");
+  const meta = join(f.ctx.spoolDir, "a.meta.json"), body = join(f.ctx.spoolDir, "a.md");
+  writeFileSync(meta, JSON.stringify({ ...JSON.parse(readFileSync(meta, "utf8")), reason: "copy-mode", reason_class: "safety_gate",
+    deadline_source: "", waiter_lifetime: "window", attempts: 0, attempt_fence: 1, deadline_epoch }));
+  writeFileSync(body, readFileSync(body, "utf8").replace("kind:", "urgency: urgent\nkind:"));
+  const pressed: string[] = [], sent: string[] = [];
+  const fx: PaneEffects = { ...f.fx, pressKeys: (_, names) => { pressed.push(...names); return true; },
+    injectText: (...args) => { sent.push(args[1]); return f.fx.injectText(...args); } };
+  // The interrupt reads the live screen for a dialog before its key; show it an idle composer.
+  const screen = spyOn(tmux, "capturePane").mockReturnValue({ code: 0, stdout: "› \n\n  gpt-6-astra medium · Context 99% left\n", stderr: "", rateLimited: false } as ReturnType<typeof tmux.capturePane>);
+  try { expect(await redeliver(f.ctx, "a", f.binding, {}, fx)).toBe(0); }
+  finally { screen.mockRestore(); }
+  expect({ pressed, sent }).toEqual({ pressed: [...keys], sent: [`[[TAP v0.23 ask a ${tag}]]`] });
+  expect(readFileSync(join(f.ctx.payloadsDir, "a.md"), "utf8")).toContain("urgency: urgent");
+});
+
 const composers = {
   claude: (text: string) => `${border}\n❯ ${text}\n${border}\n`,
   codex: (text: string) => `› ${text}\n\ngpt-6-astra high · Context 90% left · /tmp\n`,
@@ -357,6 +378,22 @@ for (const read of [1, 2]) test(`one spare clear on ${harness} before paste at r
   expect(existsSync(join(f.ctx.receiptsDir, "a.retries.jsonl"))).toBe(false);
   await f.drain();
   expect(f.calls()).toEqual(["a"]);
+});
+
+for (const [harness, label] of [
+  ["agy", "[Pasted text #1 +8 lines]"], ["opencode", "[Image 1]"],
+  ["claude", "[Image\n  #1]"],
+] as const) test(`the ${harness} drain never restores a rendered object as plain text`, async () => {
+  const f = afterEmpty(harness, 100, "");
+  const draft = `look at ${label} please`;
+  f.text(draft);
+  await f.drain();
+  expect(f.enters.filter(Boolean)).toEqual(["[[TAP v0.23 ask a]]"]);
+  expect(f.text()).toBe("");
+  const backups = join(f.ctx.home, "input-backups");
+  const raw = readFileSync(join(backups, readdirSync(backups)[0]!), "utf8");
+  expect(inputBackupBody(raw).replace(/\n +/g, "\n")).toBe(draft.replace(/\n +/g, "\n"));
+  expect(inputBackupIncomplete(raw)).toBe(true);
 });
 
 for (const residue of ["abc", "W", "WA", "S", "ST", "WAIT", "STOP", "a\nb"])
@@ -1355,10 +1392,11 @@ const deliveryNotices = (f: ReturnType<typeof fixture>) => readdirSync(f.ctx.pay
   .filter(name => /^kind: delivery-failed$/m.test(readFileSync(join(f.ctx.payloadsDir, name), "utf8")));
 
 for (const at of ["landing", "pre-enter", "after-enter"] as const)
-test(`bordered Codex mixed input at ${at} leaves the composer intact and tells the sender once`, async () => {
+for (const hint of ["", "\n  new footer hint"])
+test(`bordered Codex mixed input at ${at} with ${hint ? "new" : "known"} footer leaves the composer intact and tells the sender once`, async () => {
   const f = draftRace(100, 0, "codex");
   const edge = "\x1b[38;5;243m" + "─".repeat(100);
-  const screen = () => [edge, "› " + f.text(), edge, "  \x1b[38;5;123mmodel high\x1b[39m · Context 97% left"].join("\n");
+  const screen = () => [edge, "› " + f.text(), edge, "  \x1b[38;5;123mmodel high\x1b[39m · Context 97% left" + hint].join("\n");
   const edit = "human-extra";
   const index = at === "landing" ? 1 : at === "pre-enter" ? 2 : 3;
   let reads = 0;

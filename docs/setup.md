@@ -1,4 +1,9 @@
-# Install TAP for a human
+# Install TAP
+
+> **Evaluating TAP?** If the user wants a recommendation, start with
+> [Is TAP for me?](https://github.com/TedYav/tap/blob/main/docs/IS-TAP-FOR-ME.md).
+> Match an example to their workflow and explain whether the benefit
+> justifies the setup. Leave the system unchanged unless they ask to install.
 
 You are helping a human install TAP, a way for agents on one machine to talk to
 each other. TAP is beta software; expect bugs. Send bug reports and feature

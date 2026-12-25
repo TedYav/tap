@@ -8,8 +8,13 @@ Detailed selection, authority and launch rules. For everyday usage, run
 Attaches your terminal to the named seat's tmux session — `switch-client` when
 you are already inside tmux, `attach-session` when you are not.
 
-A bare handle means a seat on the team this directory resolves to. When that
-team has no such seat (or this directory is on no team), attach looks on every
+For a bare handle, an explicit `TAP_HOME` selects its enrolled team.
+For a stale path, unset it or use `tap attach team/handle`. Without this
+override, attach looks for the nearest enrolled team up to the current Git
+checkout's root. Outside Git it can find a team in a parent directory.
+The team name can differ from the directory name.
+
+When the local team has no such seat (or there is no local team), attach looks on every
 enrolled team: a handle held by exactly one team attaches directly and says
 which team it resolved to; one held by several teams is refused as
 error_class=ambiguous_handle, listing each `<team>/<handle>` to choose from. A

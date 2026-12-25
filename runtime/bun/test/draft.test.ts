@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { writeInputBackup } from "../src/pane/draft";
+import { draftHasPlaceholder, finalizeInputBackup, writeInputBackup } from "../src/pane/draft";
 import { copyDraft, recoverDraft, type DraftCopy } from "../src/verbs/draft";
 
 const dir = mkdtempSync(join(tmpdir(), "draft-verb-"));
@@ -49,6 +49,40 @@ test("incomplete paste and image snapshots never overwrite the clipboard", async
     const a = io(); expect(await recoverDraft([id!], incompleteDir, a)).toBe(2);
     expect(a.result.copied).toBe(""); expect(a.result.stderr).toContain("clipboard unchanged");
   }
+});
+
+for (const [paneCommand, label] of [
+  ["agy", "[Pasted text #12 +19 lines]"], ["agy", "[Image #3]"],
+  ["opencode", "[Image 1]"], ["opencode", "[PDF 2]"],
+  ["opencode", "[SVG: diagram 2.svg]"], ["opencode", "[Video 1]"],
+  ["claude", "[Image\n#1]"], ["codex", "[Pasted Con\ntent 2048 chars]"],
+] as const) test(`${paneCommand} draft with a rendered object ${JSON.stringify(label)} stays incomplete`, async () => {
+  const directory = mkdtempSync(join(dir, "label-"));
+  writeInputBackup({ directory, handle: "bob", payloadId: "label", pane: "%1", paneId: "%1",
+    paneCommand, inputHash: "hash", recoveryPolicy: "clobber", text: `see ${label}` });
+  const a = io();
+  expect(await recoverDraft(["label"], directory, a)).toBe(2);
+  expect(a.result.stdout).toContain(label);
+  expect(a.result.copied).toBe("");
+});
+
+test("draft label recognition follows a bound harness behind a wrapper and leaves ordinary brackets alone", () => {
+  expect(draftHasPlaceholder("node", "[Pasted text #2]", "/bin/agy")).toBe(true);
+  expect(draftHasPlaceholder("node", "[Image 1]", "opencode")).toBe(true);
+  for (const text of ["[Image]", "[Image of tree]", "[PDF 3a]", "Image 1"])
+    expect(draftHasPlaceholder("opencode", text)).toBe(false);
+  expect(draftHasPlaceholder("claude", "[Image 1]")).toBe(false);
+});
+
+test("an image revealed during a Claude clear keeps every recovered row but stays incomplete", async () => {
+  const directory = mkdtempSync(join(dir, "revealed-"));
+  const path = writeInputBackup({ directory, handle: "bob", payloadId: "tail", pane: "%1", paneId: "%1",
+    paneCommand: "claude", inputHash: "hash", recoveryPolicy: "clobber", text: "end", scrolledRowsUnproven: true });
+  finalizeInputBackup(path, "look at [Image #1]\nend");
+  const a = io();
+  expect(await recoverDraft(["tail"], directory, a)).toBe(2);
+  expect(a.result.stdout).toContain("look at [Image #1]\nend");
+  expect(a.result.copied).toBe("");
 });
 
 test("one truncated backup cannot block listing or recovery of another draft", async () => {

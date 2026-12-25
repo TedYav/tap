@@ -4,7 +4,7 @@ import { readStdinByte } from "../stdin-byte";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { Bus, BUS_AUTHORITY_MARKER } from "../bus";
-import { oldBusRefusal, resolveBus } from "../bushome";
+import { messagePathProblem, oldBusRefusal, resolveBus } from "../bushome";
 import { acquireRegistryLock } from "../panelock";
 import { enrollmentAtFromDoc, loadGlobalRegistry, globalRegistryPath } from "../index-home";
 import { ensureRepoCharter, repoCharterAppend, repoCharterLock, undoTapSignpost, undoTapIgnore } from "../first-run";
@@ -13,7 +13,7 @@ import { folderTrustTargets, folderTrustPath, folderTrustGrant, prepareFolderTru
 import { InitEffects, type InitChange } from "../init-receipt";
 import {
   bootstrapPostflipEnroll, bornLiveBootstrap, enrollTeam, enrollmentWouldChange, currentShapedStore, teamRegistryFileRefusal, legacyAgentsAxisStore, oldStoreAction, oldStoreEvidence, oldStoreRefusalText,
-  derivedTeamNotice, newEnrollmentRefusal, unownedInitStateRefusal, probeGitRoot, seatedBusRegistry, teamNameForRoot, teamOverrideRefusal, teamRegistryPath, unenrolledSeatsRefusal, writeEmptyTeamRegistry,
+  derivedTeamNotice, newEnrollmentRefusal, unownedInitStateRefusal, worktreeRootMismatchRefusal, probeGitRoot, seatedBusRegistry, teamNameForRoot, teamOverrideRefusal, teamRegistryPath, unenrolledSeatsRefusal, writeEmptyTeamRegistry,
 } from "../register-authority";
 
 export class InitRefusal extends Error {
@@ -154,6 +154,8 @@ export function initRoot(cwd: string, opts: InitOptions): InitOutcome {
         if(old)throw new InitRefusal(old.errorClass,old.action,old.detail);
         throw new InitRefusal("registry_invalid","tap doctor",`${loc} is not a valid current team registry`);
       }
+      const staleRoot=worktreeRootMismatchRefusal(enrolled.rootReal,loc,{enrolledTeam:enrolled.name,followLinks:true});
+      if(staleRoot)throw new InitRefusal(staleRoot.errorClass,staleRoot.action,staleRoot.detail);
     }
     if(enrolled.status==="ok")return {team:enrolled.name,root:enrolled.rootReal,bus:join(enrolled.rootReal,".tap/bus"),inGit,already:true};
     // Enrolled but its registry is gone: recreate it where the index says, under the enrolled name.
@@ -310,6 +312,14 @@ function trustEffects(effects: InitEffects, folder: string, targets: FolderTrust
   });
 }
 
+function homeTeamWarning(outcome: InitOutcome): string | undefined {
+  if (outcome.already || outcome.recreateRegistry || !process.env.HOME) return;
+  try {
+    if (realpathSync(process.env.HOME) !== outcome.root) return;
+  } catch { return; }
+  return `The team root is your home directory (${JSON.stringify(outcome.root)}). TAP can select this team in unrelated folders below it. To limit the scope, run tap init in the project's own Git repository.`;
+}
+
 export function cmdInit(argv: string[], initialize: typeof initRoot = initRoot): number {
   const known=["--json","--yes","--for-launch","--dry-run","--no-trust-folders","--no-instructions"];
   const opts: InitOptions={json:argv.includes("--json"),yes:argv.includes("--yes"),forLaunch:argv.includes("--for-launch"),dryRun:argv.includes("--dry-run"),noInstructions:argv.includes("--no-instructions"),team:""};
@@ -345,12 +355,16 @@ export function cmdInit(argv: string[], initialize: typeof initRoot = initRoot):
   try {
     // Resolve and validate against the same authority before inventorying paths.
     outcome = initialize(cwd, { ...opts, dryRun: true });
+    const problem = messagePathProblem(outcome.bus);
+    if (problem) console.error(`tap init: WARNING: ${problem.detail}. Next: ${problem.action}.`);
     effects = initializationEffects(outcome, opts);
   } catch (error) {
     const refusal = error instanceof InitRefusal ? error : new InitRefusal("init_preview_failed", "fix the reported path, then rerun tap init", (error as Error).message);
     failure(opts.json,refusal.errorClass,refusal.action,refusal.detail,empty);
     return 1;
   }
+  const scopeWarning = homeTeamWarning(outcome);
+  if (scopeWarning && !opts.dryRun) console.error(`tap init: WARNING: ${scopeWarning}`);
   const receipt = (): Receipt => {
     const changes = effects.changes(opts.dryRun);
     return { changes, undo: undoSteps(changes, outcome.root), dry_run: opts.dryRun };
@@ -404,7 +418,7 @@ export function cmdInit(argv: string[], initialize: typeof initRoot = initRoot):
   });
   const failed = folderTrust.filter(result=>result.status === "failed");
   const r = receipt();
-  const previewNote = opts.dryRun ? "Assumes acceptance of terminal offers and any outside-Git consent; --yes accepts them without a terminal. Use --no-instructions or --no-trust-folders to omit them. No locks are acquired; concurrent edits and later write/lock failures cannot be predicted." : undefined;
+  const previewNote = opts.dryRun ? [scopeWarning, "Assumes acceptance of terminal offers and any outside-Git consent; --yes accepts them without a terminal. Use --no-instructions or --no-trust-folders to omit them. No locks are acquired; concurrent edits and later write/lock failures cannot be predicted."].filter(Boolean).join(" ") : undefined;
   const notice = !outcome.already && outcome.derivedFrom ? derivedTeamNotice(outcome.team,outcome.derivedFrom) : "";
   if (notice) (opts.json ? console.error : console.log)(notice);
   const trustReceipt = opts.dryRun ? folderTrust.map(result => result.status === "trusted" ? { ...result, status: "would_trust" } : result) : folderTrust;

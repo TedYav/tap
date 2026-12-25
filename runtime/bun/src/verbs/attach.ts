@@ -1,14 +1,16 @@
 // `tap attach` (R11 U-A, from the deleted tap-attach.sh): one classifier for --next and positional; picker and accepted resume stay decision-free public children.
 import { spawnSync } from "node:child_process";
-import { readSync, statSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { readSync, realpathSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import { runPicker, type AttachPickerEffects, type AttachPickerQuery, type PickerIdentity, type PickerSelection } from "../attach-picker";
-import { requireResolvedBus, resolveBus } from "../bushome";
+import { requireResolvedBus, resolveBus, teamRootFromBus } from "../bushome";
 import { verbArgv } from "../courier-argv";
-import { noMachineIndexError, observeCallingPane, repoRoot, resolveContext, resolveSelf, spoolTeamName, TapError, type ResolvedContext } from "../context";
+import { noMachineIndexError, observeCallingPane, resolveContext, resolveSelf, spoolTeamName, TapError, type ResolvedContext } from "../context";
+import { probeGitRoot } from "../git-root";
+import { childBusEnv } from "../panelock";
 import { isNoMachineIndex } from "../selector";
-import { flipMarkerState, readIndexJson, resolveTeamMarkerAware } from "../index-home";
+import { enrollmentAtFromDoc, loadGlobalRegistry, resolveTeamFromDoc, resolveTeamMarkerAware } from "../index-home";
 import { validToken } from "../ids";
 import { TOKEN_RE } from "../remote-target";
 import { ServerUnresponsive, physicalSocketPath, serverEpochFromRaw, tmuxAttachClient, tmuxClientEffect, tmuxReadOnly } from "../tmux";
@@ -24,8 +26,8 @@ function isFile(p: string): boolean {
   try { return statSync(p).isFile(); } catch { return false; }
 }
 
-function gitRoot(dir: string): string {
-  return spawnSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { encoding: "utf8" }).stdout?.trim() ?? "";
+function realOrSelf(path: string): string {
+  try { return realpathSync(path); } catch { return path; }
 }
 
 function promptYes(): boolean {
@@ -93,6 +95,7 @@ export function cmdAttach(argv: string[], scriptsDir: string, pickerEffects?: At
       }
     }
     if (!["not_found", "unknown_team", "unanchored_bus"].includes(error.errorClass)) throw error;
+    if (error.errorClass === "unanchored_bus" && !syntax.team && process.env.TAP_TEAM_SELECT) throw error;
     let query: AttachPickerQuery;
     if (error.errorClass === "unknown_team" && syntax.team) query = { teamQuery: syntax.team, seatQuery: syntax.handle };
     else if (error.errorClass === "unanchored_bus") query = { teamQuery: syntax.team, seatQuery: syntax.handle };
@@ -220,6 +223,35 @@ type TargetResolution = {
   scope: "local" | "remote" | "historical_team" | "unreachable_team" | "invalid_flip" | "unknown_team" | "ambiguous_team" | "error", team: string, handle: string, root: string, registry: string, detail: string,
 };
 
+// Use the same index snapshot for directory enrollment and the final target.
+// A nested checkout stops the walk. If Git cannot tell, check only this directory.
+function resolveLocalEnrollment(cwd: string, env: NodeJS.ProcessEnv, doc: Record<string, unknown>, qualified: boolean) {
+  if (env.TAP_HOME) {
+    // Positional attach has always honored an explicit bus first. Its mirror
+    // and basename cannot prove that this is the team currently enrolled.
+    const home = requireResolvedBus(resolveBus(cwd, env));
+    const root = teamRootFromBus(home);
+    const at = enrollmentAtFromDoc(doc, root);
+    const canonical = realOrSelf(home) === realOrSelf(join(root, ".tap", "bus"));
+    const custom = at.status === "ok"
+      && realOrSelf(join(home, "registry.json")) === realOrSelf(at.registryLocation);
+    if (at.status !== "missing" && (canonical || custom)) return at;
+    if (qualified) return { status: "missing" } as const;
+    throw new TapError(1, "unreachable_team", "unset TAP_HOME or name the team with tap attach <team>/<handle>",
+      "TAP_HOME does not identify an enrolled team");
+  }
+  const start = realOrSelf(cwd);
+  const git = probeGitRoot(start);
+  const stop = git.kind === "repo" ? realOrSelf(git.top) : git.kind === "unobservable" ? start : undefined;
+  if (!qualified) requireResolvedBus(resolveBus(stop ?? start, env));
+  for (let dir = start;; dir = dirname(dir)) {
+    const at = enrollmentAtFromDoc(doc, dir);
+    if (at.status !== "missing") return at;
+    if (dir === stop || dirname(dir) === dir) break;
+  }
+  return { status: "missing" } as const;
+}
+
 // tap_resolve_team_target's scopes with attach's own refusal bytes (not
 // bindRemoteTeam's send-labeled actions); an absent marker refuses before any bus read.
 function resolveTeamTarget(original: string, env: NodeJS.ProcessEnv): TargetResolution {
@@ -231,44 +263,43 @@ function resolveTeamTarget(original: string, env: NodeJS.ProcessEnv): TargetReso
     if (!validToken(team) || !validToken(handle) || handle.includes(":")) throw new TapError(1, "usage_error", "tap help", `address '${target}' is not a valid <team>:<handle> token (${TOKEN_RE})`);
     target = `${team}/${handle}`;
   }
-  // No machine index: refuse before touching the ambient bus registry (F2b).
-  const marker = flipMarkerState(env.TAP_INDEX_HOME);
-  if (marker === "absent") throw noMachineIndexError();
-  if (marker === "invalid") throw new TapError(1, "invalid_flip", "tap doctor", "global-registry.json is present but unusable");
-  const busHome = requireResolvedBus(resolveBus(repoRoot(process.cwd()), env));
-  const senderRoot = gitRoot(dirname(busHome)) || repoRoot(process.cwd());
-  let localTeam = "";
-  try {
-    const teamField = (readIndexJson(join(busHome, "registry.json")) as { team?: { name?: unknown } }).team;
-    localTeam = typeof teamField?.name === "string" ? teamField.name.trim() : "";
-  } catch { localTeam = ""; }
-  if (!localTeam) localTeam = basename(senderRoot);
-  if (!validToken(localTeam)) throw new TapError(1, "usage_error", "tap help", `local team '${localTeam}' is not a valid token (${TOKEN_RE})`);
-  let team = localTeam, handle = target;
-  if (target.includes("/")) {
+  const qualified = target.includes("/");
+  let team = "", handle = target;
+  if (qualified) {
     team = target.slice(0, target.indexOf("/"));
     handle = target.slice(target.indexOf("/") + 1);
     if (!team || !handle || handle.includes("/")) throw new TapError(1, "usage_error", "tap help", `address '${target}' must be <team>/<handle> with one slash`);
     if (!validToken(team)) throw new TapError(1, "usage_error", "tap help", `team '${team}' is not a valid token (${TOKEN_RE})`);
     if (!validToken(handle)) throw new TapError(1, "usage_error", "tap help", `handle '${handle}' is not a valid token (${TOKEN_RE})`);
   }
-  // One guarded snapshot: the marker verdict and the team lookup read the SAME
-  // parsed document.
-  const resolved = resolveTeamMarkerAware(team, env.TAP_INDEX_HOME);
-  const localArm = team === localTeam;
-  if (resolved.marker === "invalid") return at("invalid_flip", { team, handle, detail: "global-registry.json is present but unreadable or wrong schema; repair migration (tap doctor) — refusing legacy fallback" });
-  if (resolved.marker === "live") {
-    if (resolved.status === "ok") {
-      if (!resolved.registryLocation || !isFile(resolved.registryLocation)) return at("unreachable_team", { team, handle, detail: `stored registry_location missing or unreadable for '${team}'` });
-      return at(localArm ? "local" : "remote", { team, handle, root: resolved.root, registry: resolved.registryLocation });
+  // One guarded snapshot: the marker verdict, local enrollment walk and team
+  // lookup read the SAME parsed document (no double-open TOCTOU).
+  const snap = loadGlobalRegistry(env.TAP_INDEX_HOME);
+  if (snap.marker === "absent") throw noMachineIndexError();
+  if (snap.marker === "invalid" || !snap.doc) throw new TapError(1, "invalid_flip", "tap doctor", "global-registry.json is present but unusable");
+  const local = resolveLocalEnrollment(process.cwd(), env, snap.doc, qualified);
+  if (local.status === "invalid") return at("invalid_flip", { team, handle, detail: "global-registry.json is present but unreadable or wrong schema; repair migration (tap doctor) — refusing legacy fallback" });
+  if (local.status === "ambiguous" && !qualified) throw new TapError(1, "ambiguous_team", "tap doctor",
+    "more than one team is enrolled at the same path");
+  const localTeam = local.status === "ok" || local.status === "unreachable" ? local.name : "";
+  if (!qualified) {
+    if (local.status === "missing") {
+      throw new TapError(1, "unanchored_bus", "tap init  OR  tap attach <team>/<handle>", `current directory (${process.cwd()}) is not in an enrolled TAP team`);
     }
-    if (localArm) return at("unreachable_team", { team, handle, detail: `local team '${team}' has no usable stored registry_location post-flip` });
-    if (resolved.status === "unreachable") return at("unreachable_team", { team, handle, detail: `registry_location unreachable for '${team}' (${resolved.registryLocation}); tap doctor` });
-    if (resolved.status === "historical") return at("historical_team", { team, handle, detail: `team '${team}' is historical (not delivery-addressable)` });
-    return at("unknown_team", { team, handle, detail: "<none>" });
+    if (!validToken(localTeam)) throw new TapError(1, "usage_error", "tap help", `local team '${localTeam}' is not a valid token (${TOKEN_RE})`);
+    team = localTeam;
   }
-  // Absent: no machine index, so no enrolled team to attach to (F2b).
-  throw noMachineIndexError();
+  const resolved = resolveTeamFromDoc(snap.doc, team);
+  const localArm = localTeam !== "" && team === localTeam;
+  if (resolved.status === "invalid") return at("invalid_flip", { team, handle, detail: "global-registry.json is present but unreadable or wrong schema; repair migration (tap doctor) — refusing legacy fallback" });
+  if (resolved.status === "ok") {
+    if (!resolved.registryLocation || !isFile(resolved.registryLocation)) return at("unreachable_team", { team, handle, detail: `stored registry_location missing or unreadable for '${team}'` });
+    return at(localArm ? "local" : "remote", { team, handle, root: resolved.root, registry: resolved.registryLocation });
+  }
+  if (localArm) return at("unreachable_team", { team, handle, detail: `local team '${team}' has no usable stored registry_location post-flip` });
+  if (resolved.status === "unreachable") return at("unreachable_team", { team, handle, detail: `registry_location unreachable for '${team}' (${resolved.registryLocation}); tap doctor` });
+  if (resolved.status === "historical") return at("historical_team", { team, handle, detail: `team '${team}' is historical (not delivery-addressable)` });
+  return at("unknown_team", { team, handle, detail: "<none>" });
 }
 
 /** Picker choices use an index-bound internal path, including from an unanchored cwd. */
@@ -361,7 +392,11 @@ function attachPositional(target: string, noResume: boolean, scriptsDir: string,
       process.stderr.write(`tap attach: '${target}' is on the roster but not active (${stateDetail}) — resume it first? [Y/n] `);
       if (promptYes()) {
         const [bun, ...resume] = verbArgv(scriptsDir, ["session", "resume", handle]);
-        return spawnSync(bun!, resume, { cwd: resolved.scope === "remote" ? root : undefined, stdio: "inherit" }).status ?? 1;
+        // Resume finds the registry by cwd and the reset fence by bus. Keep
+        // both on the selected team, including from a non-Git subdirectory.
+        const env = resolved.scope === "remote" && process.env.TAP_HOME
+          ? childBusEnv(join(root, ".tap", "bus")) : process.env;
+        return spawnSync(bun!, resume, { cwd: root, env, stdio: "inherit" }).status ?? 1;
       }
       process.stdout.write(`tap attach: left '${target}' as it was (${stateDetail}); nothing resumed\n`);
       return 0;

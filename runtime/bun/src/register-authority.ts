@@ -6,7 +6,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { atomicWrite } from "./fsatomic";
 import { validToken } from "./ids";
 import { flipMarkerState, globalRegistryPath, legacyTeamsPath, SCHEMA } from "./index-home";
@@ -546,9 +546,19 @@ function enrolledEntryForRoot(
   return { status: "ok", name: hit.name, entry: hit.entry, storedLoc: hit.storedLoc };
 }
 
+/** The step that gives `root` its own team. A registry already here declares the
+ *  taken name, and `tap init --team` refuses to contradict it. */
+function collisionAction(root: string): string {
+  const own = "tap init --team <other-name>";
+  return declaredTeamName(root) === "" ? own : `move ${dirname(teamRegistryPath(root))} aside, then run ${own}`;
+}
+
+/** The other folder still exists, so nothing here proves its team is unused:
+ *  retiring it is for the user who knows that it is. */
 function collisionDetail(key: string, oldRoot: string, root: string): string {
-  return `team '${key}' is already indexed at a different path (${oldRoot}, not ${root}) — run ` +
-    `'tap admin retire ${key}' to de-enroll the stale entry, or rename one team`;
+  const cost = declaredTeamName(root) === "" ? "" : ", which starts without this folder's current seats and mail";
+  return `team '${key}' is already indexed at a different path (${oldRoot}, not ${root}) — to give this folder its own team` +
+    `${cost}: ${collisionAction(root)}. Run 'tap admin retire ${key}' only if that project no longer uses TAP; it withdraws that team's unread mail`;
 }
 
 /** The live enroll arm of `tap_index_enroll_team`: alias keys and stored
@@ -706,6 +716,79 @@ export function writeEmptyTeamRegistry(path: string, name: string, root: string)
 
 export interface EnrollmentRefusal { errorClass: string; action: string; detail: string }
 
+export interface WorktreeRootMismatch {
+  registryPath: string;
+  recordedRoot: string | null;
+  expectedRoot: string;
+  malformed: boolean;
+}
+
+function sanitizeControlChars(value: string): string {
+  return JSON.stringify(value).replace(/[\u007f-\u009f\u2028\u2029]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+/**
+ * Detect when an existing current-shaped team registry binds `team.worktree_root`
+ * to a different physical root than `root` (or holds a malformed/relative value).
+ * Missing, non-regular, unreadable, or non-current registries return null so
+ * existing ownership/format refusals own them. Absent/empty `worktree_root`
+ * returns null, matching selector.ts. Symlink aliases resolving to the same
+ * physical directory as `root` match.
+ */
+export function worktreeRootMismatch(root: string, registryPath = teamRegistryPath(root), followLinks = false): WorktreeRootMismatch | null {
+  const canon = realOrSelf(root);
+  let stat;
+  try { stat = followLinks ? statSync(registryPath) : lstatSync(registryPath); } catch { return null; }
+  if (!stat.isFile()) return null;
+  const doc = readLossless(registryPath);
+  if (!doc || teamRegistryDefect(doc) !== null) return null;
+  const team = doc.get("team");
+  if (!isMap(team) || !team.has("worktree_root")) return null;
+  const raw = team.get("worktree_root");
+  if (raw === undefined || raw === "") return null;
+  if (typeof raw !== "string") return { registryPath, recordedRoot: null, expectedRoot: canon, malformed: true };
+  if (!isAbsolute(raw)) return { registryPath, recordedRoot: raw, expectedRoot: canon, malformed: true };
+  if (realOrSelf(raw) === canon) return null;
+  return { registryPath, recordedRoot: raw, expectedRoot: canon, malformed: false };
+}
+
+/** Refusal (and doctor finding payload) for a stale or malformed `team.worktree_root`. */
+export function worktreeRootMismatchRefusal(
+  root: string,
+  registryPath = teamRegistryPath(root),
+  opts: { enrolledTeam?: string; followLinks?: boolean } = {},
+): (EnrollmentRefusal & { mismatch: WorktreeRootMismatch }) | null {
+  const mismatch = worktreeRootMismatch(root, registryPath, opts.followLinks ?? false);
+  if (!mismatch) return null;
+  const canon = mismatch.expectedRoot;
+  const canonicalReg = teamRegistryPath(canon);
+  const stateTarget = realOrSelf(registryPath) === realOrSelf(canonicalReg) ? join(canon, ".tap") : registryPath;
+  const regLabel = sanitizeControlChars(registryPath);
+  const canonLabel = sanitizeControlChars(canon);
+  const targetLabel = sanitizeControlChars(stateTarget);
+  const teamPrefix = opts.enrolledTeam ? ` for team '${opts.enrolledTeam}'` : "";
+  const retirePrefix = opts.enrolledTeam
+    ? `confirm this team is unused and check pending mail before 'tap admin retire ${opts.enrolledTeam}' (withdraws inbound messages), then `
+    : "";
+  if (mismatch.malformed) {
+    const rawPart = mismatch.recordedRoot !== null ? ` (${sanitizeControlChars(mismatch.recordedRoot)})` : "";
+    return {
+      errorClass: "team_moved",
+      detail: `${regLabel}${teamPrefix} has malformed team.worktree_root${rawPart} for ${canonLabel}`,
+      action: `${retirePrefix}inspect and move ${targetLabel} aside to start a fresh team here, then rerun tap init`,
+      mismatch,
+    };
+  }
+  const recordedLabel = sanitizeControlChars(mismatch.recordedRoot!);
+  const restoreStep = opts.enrolledTeam ? `restore ${recordedLabel} (then run 'tap init' there)` : `restore ${recordedLabel}`;
+  return {
+    errorClass: "team_moved",
+    detail: `${regLabel}${teamPrefix} binds team.worktree_root to ${recordedLabel} but the project is at ${canonLabel}. TAP cannot relocate this team automatically`,
+    action: `${restoreStep}, or ${retirePrefix}inspect and move ${targetLabel} aside to start a fresh team here, then rerun tap init`,
+    mismatch,
+  };
+}
+
 /** Only for a root with no machine enrollment; existing teams retain their state. */
 export function unownedInitStateRefusal(root: string): EnrollmentRefusal | null {
   const paths: string[] = [], directory = join(root, ".tap"), bus = join(directory, "bus");
@@ -759,6 +842,11 @@ function isSymlink(p: string): boolean {
  *  ahead of every effect. */
 export function newEnrollmentRefusal(root: string, env: Env = process.env, opts: InitAuthorization = {}): EnrollmentRefusal | null {
   const canon = realOrSelf(root);
+  const invalidOverride = teamOverrideRefusal(opts.team ?? "");
+  if (invalidOverride) return invalidOverride;
+  const path = teamRegistryPath(canon);
+  const staleRoot = worktreeRootMismatchRefusal(canon, path);
+  if (staleRoot) return staleRoot;
   const chosen = teamNameForRoot(canon, opts.team);
   if (!chosen.ok) return chosen.refusal;
   const team = chosen.team;
@@ -769,7 +857,6 @@ export function newEnrollmentRefusal(root: string, env: Env = process.env, opts:
   if (!pre.ok) {
     return { errorClass: "temporary_root", action: "set TAP_INDEX_HOME to a sandbox index and retry", detail: `refusing system temporary root ${canon}` };
   }
-  const path = teamRegistryPath(canon);
   if (legacyAgentsAxisStore(path)) return { errorClass: "old_store", action: oldStoreAction("agents_axis"), detail: oldStoreRefusalText(path, "agents_axis") };
   if ((existsSync(path) || isSymlink(path)) && !currentShapedStore(path)) {
     return teamRegistryFileRefusal(path)
@@ -782,7 +869,7 @@ export function newEnrollmentRefusal(root: string, env: Env = process.env, opts:
     if (doc && teams && enrolledEntryForRoot(doc, canon).status === "missing") {
       const oldRoot = entryRoot(teams.get(team) ?? null);
       if (oldRoot && realOrSelf(oldRoot) !== canon && isDir(oldRoot)) {
-        return { errorClass: "name_collision", action: "tap doctor", detail: collisionDetail(team, oldRoot, canon) };
+        return { errorClass: "name_collision", action: collisionAction(canon), detail: collisionDetail(team, oldRoot, canon) };
       }
     }
   }

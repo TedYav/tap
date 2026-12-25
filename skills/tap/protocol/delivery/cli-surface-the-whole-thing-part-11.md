@@ -46,10 +46,14 @@ the only timeout TAP enforces; no harness-native timeout flag is forwarded.
 | --- | --- | --- | --- | --- |
 | Claude | `claude` | `--print --session-id <uuid>` (stdin) | `--model <tier>` | 900s outer |
 | Codex | `codex` | `exec --color never --json --output-last-message <private-file> -` (stdin) | `--model <tier>` before `-` | 900s outer |
-| OpenCode | `opencode` | `run --format json -- <prompt>` | `--model <tier>` | 900s outer |
+| OpenCode | `opencode` | `run --title "tap ask" --format json` (stdin) | `--model <tier>` | 900s outer |
 | Cursor | `cursor-agent` | `--print --mode ask --output-format json -- <prompt>` | `--model <tier>` | 900s outer |
 | Hermes | `hermes` | `--usage-file <private-file> --oneshot=<prompt>` | `--model <tier>` before `--oneshot=` | 900s outer |
 | Antigravity | `agy` | `--output-format json --print=<prompt>` | `--model <tier>` before `--print=` | 900s outer |
+
+OpenCode names an untitled session by sending its whole first message to a
+title model, which may differ from the requested one. `tap ask` therefore passes
+the fixed title `tap ask`, unless the preset supplies a `title`.
 
 `--ephemeral` opts out on Claude and Codex: Claude uses
 `--no-session-persistence` without an assigned id; Codex uses `--ephemeral`

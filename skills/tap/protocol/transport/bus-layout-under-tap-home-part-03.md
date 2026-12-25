@@ -6,9 +6,9 @@
 <!-- TAP_SOURCE_BYTES_BEGIN -->
 **Which forms it intercepts.** Only local command forms: `team`, `poll`, `outstanding`, `send`,
 `assign`, `peek`, `watch`, `goalie`, `escalate`, `remind`, `recap`, `refresh`, `compact`, `clear`,
-`attach`, `nudge`, `lane`, `draft`, `digest-window`, `teardown`, `restore`, `unregister`, `out`,
-`crew`, `session`, `register`, `in`. Every other verb — including `init`, `whoami`, `doctor`, `read`, `reply` and the
-global/help surface — passes through untouched. Within those verbs the preflight also declines to
+`nudge`, `lane`, `draft`, `digest-window`, `teardown`, `restore`, `unregister`, `out`,
+`crew`, `session`, `register`, `in`. Every other verb — including `init`, `whoami`, `doctor`, `read`, `reply`, `attach`
+(which looks a name up on every enrolled team) and the global/help surface — passes through untouched. Within those verbs the preflight also declines to
 act, leaving the command's own authority path in place, when the argv carries: a `help`, `-h` or
 `--help` token; any authority option (`--cwd`, `--machine`, `--dry-run`, `--team`, `--payload`,
 `--remote-registry`, `--cross-worktree`, `--reply-to`, `--in-reply-to`, bare or `=`-joined); an

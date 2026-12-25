@@ -935,6 +935,7 @@ test("--context and --ponytail parse in both spellings; the last repeat wins lik
 test("conflicts refuse at parse time for every harness, before the census", () => {
   for (const argv of [["--context", "1k", "--env", "CLAUDE_CODE_AUTO_COMPACT_WINDOW=2"], ["--context", "1k", "--unset-env", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"],
     ["--context", "1k", "--", "-c", "model_context_window=2"], ["--context", "1k", "--", "--config=model_auto_compact_token_limit=2"],
+    ["--context", "1k", "--", "--autocompact", "700k"], ["--context", "1k", "--", "--autocompact=700k"],
     ["--context", "1k", "--", "-cmodel_context_window=2"], ["--context", "1k", "--", "--config", "model_context_window=2"],
     ["--ponytail", "off", "--env", "PONYTAIL_DEFAULT_MODE=full"], ["--ponytail", "off", "--unset-env", "PONYTAIL_DEFAULT_MODE"]]) {
     expect(() => parseOptions(["tap/alice", ...argv])).toThrow("launch_arg_invalid: both --");
@@ -964,10 +965,19 @@ test("the batch form hands every member, crew included, the same expanded overri
     run: async (member: Member, options: Options) => { durable.push(options); return f.deps.run(member, options); },
     crew: async (member: Member, callerPane: string, options: Options) => { crew.push(options); return f.deps.crew(member, callerPane, options); } };
   expect(await relaunch(parseOptions(["--harness", "codex", "--team", "*", "--context", "850k", "--ponytail", "lite", "--env", "KEEP=1", "--", "--verbose"]), deps as unknown as typeof f.deps)).toBe(0);
-  const expected = { env: ["KEEP=1", "PONYTAIL_DEFAULT_MODE=lite"], argv: ["--verbose"],
+  const expected = { env: ["KEEP=1", "PONYTAIL_DEFAULT_MODE=lite"], unset_env: [], argv: ["--verbose"],
     config: { keys: ["model_context_window", "model_auto_compact_token_limit"], argv: ["-c", "model_context_window=850000", "-c", "model_auto_compact_token_limit=807500"] } };
   expect(durable.map(options => options.overrides)).toEqual([expected, expected]);
   expect(crew.map(options => options.overrides)).toEqual([expected]);
+});
+
+test("a claude --context under 100k refuses before any seat, live or dry", async () => {
+  for (const extra of [[], ["--dry-run"]]) {
+    const f = fixture();
+    await expect(relaunch(parseOptions(["--harness", "claude", "--team", "*", "--context", "99999", ...extra]), f.deps)).rejects.toMatchObject({ errorClass: "launch_arg_invalid",
+      detail: "claude's auto-compact window is at least 100k tokens; got --context 99999" });
+    expect(f.acted).toEqual([]); expect(f.crewActed).toEqual([]); expect(f.output).toEqual([]);
+  }
 });
 
 test("a text dry run names the expansion once; a real run and --json stay as they were", async () => {

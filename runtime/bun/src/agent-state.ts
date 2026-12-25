@@ -945,7 +945,7 @@ export function approvalRequest(harnessName: string, screen: string): ApprovalRe
 }
 
 /** Named diagnostic shared by launch, delivery and queue receipts; never an approval grant. */
-export const CODEX_HOOK_TRUST_REASON = "codex-hook-trust: Hooks need review; no keys sent. The leader may skip or decline the dialog, then notify the operator: hooks were not trusted; TAP's shell-body guard and SessionStart hooks will not run in this seat until you trust them via Codex's hook review";
+export const CODEX_HOOK_TRUST_REASON = "codex-hook-trust: Hooks need review. TAP does not answer this dialog. The operator can run tap attach <seat>, choose Review hooks and check each command and path before trusting it. Skipping hook review leaves unapproved hooks inactive";
 export function codexHookTrust(harness: string, screen: string): boolean {
   return detectAgentState(harness, screen).reason === "codex-hook-trust";
 }

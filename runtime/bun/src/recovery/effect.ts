@@ -93,6 +93,14 @@ function isNudgeDoorbell(run: RecoveryRun): boolean {
   return !!staged && parseNudgeWire(staged) !== null;
 }
 
+type StagedNudge = Pick<RecoveryRun, "nudgeExpected"> & { target: Pick<RecoveryRun["target"], "harness"> };
+
+/** The composer proof every recorded nudge Enter needs. `tap nudge --dry-run` asks the same question. */
+export function stagedEnterAllowed(run: StagedNudge, frame: string): boolean {
+  return !!run.nudgeExpected && sentinelSubmitDecision(frame, run.target.harness, run.nudgeExpected, true).action === "submit"
+    && composerHoldsOnlyWire(frame, run.target.harness, run.nudgeExpected) && soleStagedSentinel(run, frame);
+}
+
 /**
  * Nudge's Enter submits the whole composer, so a staged wire (ask, note or the
  * id-less doorbell, every family) must be its only text: an Enter never sends a
@@ -101,7 +109,7 @@ function isNudgeDoorbell(run: RecoveryRun): boolean {
  * text typed after it holds. A composer the reader cannot bound holds rather
  * than submits; only Claude's own scrolled input reads count beyond that.
  */
-function soleStagedSentinel(run: RecoveryRun, frame: string): boolean {
+function soleStagedSentinel(run: StagedNudge, frame: string): boolean {
   const expected = run.nudgeExpected;
   if (!expected) return false;
   const prefix = queuePrefix(run.target.harness);
@@ -293,10 +301,7 @@ export function recoveryEffect(
       if (!postRepaintSentinelMatches(run, firstPostRepaint) || !postRepaintSentinelMatches(run, confirmation)) {
         throw new Error("expected staged sentinel id was not stable across two post-repaint samples; no keys sent");
       }
-    } else if (nudgeEnter &&
-        (!run.nudgeExpected || sentinelSubmitDecision(beforeFrame, run.target.harness, run.nudgeExpected, true).action !== "submit"
-          || !composerHoldsOnlyWire(beforeFrame, run.target.harness, run.nudgeExpected)
-          || !soleStagedSentinel(run, beforeFrame))) {
+    } else if (nudgeEnter && !stagedEnterAllowed(run, beforeFrame)) {
       throw new Error("expected staged sentinel changed before Enter; no keys sent");
     }
     const finalDenial = authorize(run.target);

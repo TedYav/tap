@@ -1,13 +1,41 @@
 import { isAbsolute, join } from "node:path";
 import { LauncherError } from "../launcher/types";
 import { configDirectory, isRegularFile, readSecureBytes } from "../launcher/catalog";
-import { catalogDisplayRows, loadPresetCatalog, type DisplayRow } from "../launcher/catalog-listing";
+import { catalogDisplayRows, loadPresetCatalog, type DisplayRow, type ResolvedPreset } from "../launcher/catalog-listing";
 import { Notices } from "../launcher/catalog-notices";
+import { presetTuning } from "../launcher/model-reference";
+import { TUNING_CAPABILITIES } from "../launcher/tuning";
+import { EFFORT_LABELS, modelEffort } from "../model-names";
 
-type Row = DisplayRow;
+type Row = DisplayRow & { effort?: string | null };
+
+/** A malformed override must not fall back to an effort embedded in the model id. */
+function savedEffort(preset: ResolvedPreset): string | null {
+  const { harness, params, model } = preset;
+  if (harness === "cursor" || (harness === "agy" && params.effort === undefined)) return modelEffort(model);
+  // The launcher skips flag-shaped operands. Don't let a broken last option
+  // revive an earlier value or an OpenCode model#variant.
+  const axis = TUNING_CAPABILITIES[harness]?.effort;
+  const flag = axis?.argv[0];
+  const saved = flag?.startsWith("--") ? params[flag.slice(2)] : undefined;
+  if (saved !== undefined) {
+    const last = Array.isArray(saved) ? saved.at(-1) : saved;
+    if (typeof last !== "string" || last.startsWith("-")) return null;
+  }
+  try {
+    const effort = presetTuning(preset).effort?.toLowerCase();
+    if (!effort || !EFFORT_LABELS.includes(effort)) return null;
+    return axis?.domain && !axis.domain.includes(effort) ? null : effort;
+  } catch (error) {
+    // A conflicting OpenCode model#variant and --variant affects this row only.
+    if (error instanceof LauncherError && error.errorClass === "opencode_model_unavailable") return null;
+    throw error;
+  }
+}
+
 /** Display-only sanitisation: a control character in a cell would corrupt the table. */
 const CONTROL = /[\x00-\x1f\x7f]/g;
-const usage = () => process.stderr.write("tap presets [--json]\n  List launchable presets: name, harness, family, model, description, primary roles.\n  FAMILY is vendor lineage: metadata.model_family, else what a claude/codex/agy harness implies; - means unknown.\n  Read-only. Launch one with: tap session launch <preset|harness> [name]\n");
+const usage = () => process.stderr.write("tap presets [--json]\n  List launchable presets: name, harness, family, model, description, primary roles.\n  --json also reports saved effort (low, medium, high, xhigh, max) or null.\n  FAMILY is vendor lineage: metadata.model_family, else what a claude/codex/agy harness implies; - means unknown.\n  Read-only. Launch one with: tap session launch <preset|harness> [name]\n");
 
 /**
  * Discovery reads the SAME catalog the launcher resolves.
@@ -24,11 +52,15 @@ const usage = () => process.stderr.write("tap presets [--json]\n  List launchabl
  * operator asking that has not asked about their config file's diagnostics --
  * the same reasoning `tryLoadCatalogForDisplay` already encodes for the roster.
  */
-function discoverRows(env: NodeJS.ProcessEnv, dir: string): { rows: Row[]; source: string } {
+function discoverRows(env: NodeJS.ProcessEnv, dir: string, json: boolean): { rows: Row[]; source: string } {
   const notices = new Notices(() => {});
   const catalog = notices.quietly(() =>
     loadPresetCatalog(env, notices.sink, readSecureBytes, dir, isRegularFile));
-  return { rows: catalogDisplayRows(catalog), source: catalog.source_path };
+  const rows = catalogDisplayRows(catalog);
+  return {
+    rows: json ? rows.map(row => ({ ...row, effort: savedEffort(catalog.presets.get(row.name)!) })) : rows,
+    source: catalog.source_path,
+  };
 }
 
 export function cmdPresets(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
@@ -48,7 +80,7 @@ export function cmdPresets(argv: string[], env: NodeJS.ProcessEnv = process.env)
       throw new Error(`invalid preset config ${join(env.XDG_CONFIG_HOME, "tap", "config.toml")}: XDG_CONFIG_HOME must be absolute`);
     }
     dir = configDirectory(env);
-    found = discoverRows(env, dir);
+    found = discoverRows(env, dir, json);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     // `detail` is the engine's operator sentence: what is wrong, already naming

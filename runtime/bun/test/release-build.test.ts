@@ -96,10 +96,48 @@ test("an unknown commit refuses with a named error and writes nothing", () => {
   expect(existsSync(out)).toBe(false);
 });
 
+function gitOutput(repo: string, args: string[]): string | undefined {
+  const result = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+  return result.status === 0 ? result.stdout.trim() : undefined;
+}
+
+function committedRelease(repo: string, commit = "HEAD"): string {
+  const changelog = gitOutput(repo, ["show", `${commit}:CHANGELOG.md`]);
+  expect(changelog).toBeDefined();
+  const heading = /^## (.+)$/m.exec(changelog!.replace(/\r\n/g, "\n"))?.[1];
+  const version = /^(\d+\.\d+\.\d+) — \d{4}-\d{2}-\d{2}$/.exec(heading ?? "")?.[1];
+  expect(version, `committed CHANGELOG.md heading: ${heading}`).toBeDefined();
+  return version!;
+}
+
+// Check HEAD's build version against git refs and committed CHANGELOG.md directly
+// instead of assuming HEAD is untagged or using the production formatter as its own oracle.
+function assertHeadVersion(repo: string, actual: string): void {
+  const release = committedRelease(repo);
+  const head = gitOutput(repo, ["rev-parse", "HEAD"]);
+  const short = gitOutput(repo, ["rev-parse", "--short=12", "HEAD"]);
+  expect(head).toBeDefined();
+  expect(short).toBeDefined();
+  const tag = gitOutput(repo, ["rev-parse", "--verify", "--quiet", `refs/tags/v${release}^{commit}`]);
+  if (tag === head) {
+    expect(actual).toBe(release);
+    return;
+  }
+  if (tag !== undefined && gitOutput(repo, ["merge-base", "--is-ancestor", tag, "HEAD"]) !== undefined) {
+    const distance = gitOutput(repo, ["rev-list", "--count", `${tag}..HEAD`]);
+    expect(distance).toMatch(/^[1-9][0-9]*$/);
+    expect(actual).toBe(`${release}+${distance}.g${short}`);
+    return;
+  }
+  const escaped = release.replaceAll(".", "\\.");
+  expect(actual).toMatch(new RegExp(`^${escaped}\\+[0-9]+\\.g${short}$`));
+}
+
 test("two builds of HEAD give one top directory of files and directories, the same inventory, and a receipt", () => {
   const first = buildArtifact({ repo: REPO, commit: "HEAD", out: dir("tap-release-a-") });
   const second = buildArtifact({ repo: REPO, commit: "HEAD", out: dir("tap-release-b-") });
-  expect(first.version).toMatch(/^\d+\.\d+\.\d+\+[0-9]+\.g[0-9a-f]{12,40}$/);
+  assertHeadVersion(REPO, first.version);
+  expect(second.version).toBe(first.version);
   expect(readFileSync(`${first.archive}.sha256`, "utf8")).toBe(`${first.sha256}  ${first.top}.tar.gz\n`);
   expect(existsSync(first.bootstrap)).toBe(true);
 
@@ -150,21 +188,66 @@ test("two builds of HEAD give one top directory of files and directories, the sa
   console.log(`release-build: archives byte-identical=${first.sha256 === second.sha256} (${first.sha256.slice(0, 12)} vs ${second.sha256.slice(0, 12)})`);
 }, 240000);
 
-test("different commits in one release have distinct archive identities; a tagged commit uses the release", () => {
+test("different commits in one release cover untagged, tagged and post-tag archive identities", () => {
   const repo = dir("tap-release-commits-");
   const run = (...args: string[]) => {
-    const r = spawnSync("git", ["-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], { encoding: "utf8" });
+    const r = spawnSync("git", ["-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+      "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { encoding: "utf8" });
     expect(r.status, r.stderr).toBe(0); return r.stdout.trim();
   };
-  run("clone", "--quiet", "--shared", "--no-tags", REPO, ".");
-  // The newest CHANGELOG heading is the release this commit carries; tag it instead of a pinned version.
-  const current = /^## (\d+\.\d+\.\d+) /m.exec(readFileSync(join(repo, "CHANGELOG.md"), "utf8"))?.[1];
-  expect(current).toBeDefined();
-  run("tag", `v${current}`);
+  const headCommit = gitOutput(REPO, ["rev-parse", "HEAD"]);
+  expect(headCommit).toBeDefined();
+  run("clone", "--quiet", "--shared", "--no-checkout", REPO, ".");
+  run("checkout", "-q", "-b", "synthetic-release-fixture", headCommit!);
+
+  // Introduce a fresh synthetic patch release on the same protocol so real tags in REPO stay untouched.
+  const current = committedRelease(repo);
+  const [major, minor, patch] = current.split(".").map(Number);
+  let nextPatch = patch! + 1;
+  while (gitOutput(repo, ["rev-parse", "--verify", "--quiet", `refs/tags/v${major}.${minor}.${nextPatch}`]) !== undefined) nextPatch += 1;
+  const synthetic = `${major}.${minor}.${nextPatch}`;
+
+  const changelogPath = join(repo, "CHANGELOG.md");
+  const changelog = readFileSync(changelogPath, "utf8");
+  const insertAt = changelog.search(/^## /m);
+  expect(insertAt).toBeGreaterThanOrEqual(0);
+  writeFileSync(
+    changelogPath,
+    `${changelog.slice(0, insertAt)}## ${synthetic} — 2026-12-17\n\n### Added\n\n- Synthetic release build fixture.\n\n${changelog.slice(insertAt)}`,
+  );
+  run("add", "CHANGELOG.md");
+  run("commit", "-qm", `Introduce synthetic release ${synthetic}`);
+  const introShort = run("rev-parse", "--short=12", "HEAD");
+
+  // Untagged release-heading commit keeps a dev suffix.
+  const untagged = buildArtifact({ repo, commit: "HEAD", out: dir("tap-release-untagged-") });
+  expect(untagged.version).toBe(`${synthetic}+0.g${introShort}`);
+  assertHeadVersion(repo, untagged.version);
+  expect(() => assertHeadVersion(repo, synthetic)).toThrow();
+
+  // An annotated tag on that commit emits the exact plain release version.
+  run("tag", "-a", `v${synthetic}`, "-m", `Synthetic release v${synthetic}`);
   const released = buildArtifact({ repo, commit: "HEAD", out: dir("tap-release-tagged-") });
-  expect(released.version).toBe(current!);
+  expect(released.version).toBe(synthetic);
+  assertHeadVersion(repo, released.version);
+  expect(() => assertHeadVersion(repo, untagged.version)).toThrow();
+  const taggedExtract = dir("tap-release-tagged-x-");
+  expect(spawnSync("tar", ["-xzf", released.archive, "-C", taggedExtract]).status).toBe(0);
+  const taggedRoot = join(taggedExtract, readdirSync(taggedExtract)[0]!);
+  const taggedReported = spawnSync("bash", [join(taggedRoot, "bin/tap"), "--version"], { encoding: "utf8" });
+  expect(taggedReported.status, taggedReported.stderr).toBe(0);
+  expect(taggedReported.stdout).toBe(`TAP v${synthetic}\n`);
+  expect(JSON.parse(readFileSync(join(taggedRoot, "tap-release.json"), "utf8"))).toMatchObject({
+    schema: 1, version: synthetic, commit: released.commit, bun: Bun.version,
+  });
+
+  // A post-tag commit emits distance from the tag and a distinct archive identity.
   run("commit", "--allow-empty", "-qm", "Next build");
+  const nextShort = run("rev-parse", "--short=12", "HEAD");
   const next = buildArtifact({ repo, commit: "HEAD", out: dir("tap-release-next-") });
-  expect(next.version).toBe(`${current}+1.g${run("rev-parse", "--short=12", "HEAD")}`);
-  expect(next.top).not.toBe(released.top);
+  expect(next.version).toBe(`${synthetic}+1.g${nextShort}`);
+  assertHeadVersion(repo, next.version);
+  expect(() => assertHeadVersion(repo, synthetic)).toThrow();
+  expect(() => assertHeadVersion(repo, `${synthetic}+2.g${nextShort}`)).toThrow();
+  expect(new Set([untagged.top, released.top, next.top]).size).toBe(3);
 }, 240000);

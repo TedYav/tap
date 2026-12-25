@@ -50,7 +50,8 @@ def is_preexisting_live_state(path: str, before: dict[str, int]) -> bool:
     if ".tap/bus" in before and (path == ".tap/bus" or path.startswith(".tap/bus/")):
         return True
     registry = {".tap/team-registry.json", ".tap/team-registry.json.lock"}
-    return bool(registry.intersection(before)) and path in registry
+    # The snapshot can contain the entire live bus. Probe the two names directly.
+    return path in registry and any(name in before for name in registry)
 
 
 def write_snapshot(root: Path, output: Path) -> None:

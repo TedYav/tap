@@ -47,7 +47,12 @@ export function asciiTrim(line: Buffer): Buffer {
 /** A refusal that names the 1-based config.toml lines it is about. */
 export class CodexFenceError extends Error {
   /** `fence`: the 1-based begin and end marker lines, when the markers are a valid pair. */
-  constructor(message: string, readonly lines: number[], readonly fence?: [number, number]) { super(message); }
+  constructor(
+    message: string,
+    readonly lines: number[],
+    readonly fence?: [number, number],
+    readonly nextHint?: string,
+  ) { super(message); }
 }
 
 /** The single, ordered begin/end marker pair as line indexes, or null. */

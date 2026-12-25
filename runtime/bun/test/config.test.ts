@@ -15,6 +15,7 @@ import { TOP_LEVEL_KEYS } from "../src/launcher/catalog-listing";
 import { serializeToml } from "../src/verbs/machine";
 import { DEFAULTS, EFFECTS } from "../src/verbs/config";
 import { injectionBehavior } from "../src/injection-behavior";
+import { enrollScratchRoot } from "./support/enroll-scratch";
 
 const root = resolve(import.meta.dir, "../../..");
 const tapBin = join(root, "bin/tap");
@@ -205,13 +206,40 @@ test("set inserts an absent bare top-level key before the first table header", (
   expect(run(["get", "fresh"], dir).stdout.toString()).toBe("5\n");
 });
 
-test("set on a missing file creates it with the one table and reports (unset)", () => {
+test("set on a missing file creates a version-3 config and reports (unset)", () => {
   const dir = fixture();
   const result = run(["set", "sentinel.preview", "true"], dir);
   expect(result.exitCode).toBe(0);
   expect(result.stdout.toString()).toBe(
     "tap config: sentinel.preview: (unset) -> true\ntap config: takes effect on the next delivery\n");
-  expect(readFileSync(pathOf(dir), "utf8")).toBe("[sentinel]\npreview = true\n");
+  expect(readFileSync(pathOf(dir), "utf8")).toBe("version = 3\n\n[sentinel]\npreview = true\n");
+  expect(statSync(pathOf(dir)).mode & 0o777).toBe(0o600);
+  expect(run(["get", "version"], dir).stdout.toString()).toBe("3\n");
+
+  const explicit = fixture();
+  expect(run(["set", "version", "2"], explicit).stdout.toString()).toContain("version: (unset) -> 2");
+  expect(readFileSync(pathOf(explicit), "utf8")).toBe("version = 2\n");
+  for (const existing of ["", "# hand-edited\n", "version = 2\n"]) {
+    const folder = fixture(existing);
+    expect(run(["set", "sentinel.preview", "true"], folder).exitCode).toBe(0);
+    const text = readFileSync(pathOf(folder), "utf8");
+    expect(text.startsWith(existing)).toBe(true);
+    expect(text).not.toContain("version = 3");
+  }
+});
+
+test("first config set leaves a file the human launch path accepts", () => {
+  const repo = join(work, "launch-repo"), idx = join(work, "launch-index");
+  mkdirSync(repo);
+  expect(Bun.spawnSync(["git", "init", "-q", repo]).exitCode).toBe(0);
+  enrollScratchRoot(repo, idx);
+  const xdg = fixture();
+  expect(run(["set", "sentinel.preview", "true"], xdg).exitCode).toBe(0);
+  const env = { ...process.env, TAP_INDEX_HOME: idx, XDG_CONFIG_HOME: xdg };
+  for (const key of ["TAP_HOME", "TMUX", "TAP_SELF", "TAP_JSON"]) delete (env as NodeJS.ProcessEnv)[key];
+  const launch = Bun.spawnSync([tapBin, "launch", "claude", "probe-seat", "--dry-run"], { cwd: repo, env });
+  expect(launch.exitCode, launch.stderr.toString()).toBe(0);
+  expect(launch.stderr.toString()).not.toContain("version is not an integer");
 });
 
 test("set preserves the file's permissions and refuses to write a parse failure", () => {

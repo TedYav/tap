@@ -41,7 +41,7 @@ canonical root aliases remain valid; registry pathname depth is not authority.
 
 ## Relaunch progress and cancellation (tap-c27s2)
 
-Human output reports target checks, replacement, and startup observation as they occur. `--json` emits one final receipt without progress lines. Both dry-run forms use the same active candidates and caller exclusions, with no replacement effects.
+Human output reports target checks, replacement, and startup observation as they occur. When another Claude seat could own the target conversation through a transcript or quarantined ID, relaunch reports the fallback lookup once for the target on a live run. `--json` emits one final receipt without progress lines. Both dry-run forms use the same active candidates and caller exclusions, with no replacement effects.
 
 Codex relaunch observes startup blockers for five seconds after stable process confirmations, bounded by the existing 45-second readiness ceiling. A blocker, exit or identity change during that window refuses readiness. Explicit full-deadline observation callers retain their window. A late first sample gets one bounded confirmation; the final observation may finish after the deadline. Each pane read has a five-second subprocess timeout; a timed-out observation never establishes success.
 
@@ -57,7 +57,7 @@ SIGINT/SIGTERM use the shared launcher cancellation scope. Before respawn, the r
 
 ```sh
 tap session launch astra-fast -- -c model_context_window=250000 -c model_auto_compact_token_limit=200000
-tap session launch fable --env CLAUDE_CODE_AUTO_COMPACT_WINDOW=600000
+tap session launch fable -- --autocompact 600000
 tap session launch fable --unset-env CLAUDE_CODE_AUTO_COMPACT_WINDOW
 tap session relaunch astra-fast -- -c model_context_window=250000
 ```

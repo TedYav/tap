@@ -38,6 +38,7 @@ import { readSecureBytes } from "../launcher/catalog";
 import { basename, join } from "node:path";
 
 import { archivedMonth } from "../bus-archive-index";
+import { messagePathProblem } from "../bushome";
 import { authorizePaneEffect, boundBootRefusal, canonicalPlaceLocked, evaluateBoundHarness, inspectClearFenceRecord, observeHarnessPid, submitVerify } from "../courier";
 import { stagedIdleEvidence, type InterruptFact } from "../submit-phase";
 import { stagedIdleWindowSeconds } from "../spool-publication";
@@ -347,6 +348,10 @@ function cmdSendOutcomeBody(
   // for every drift, before and after placement, naming the team the seat must
   // re-bind from. Reads `to` late, after forwarding has settled it.
   const identityAction = (local: string): string => remote ? `target seat '${to}' must run 'tap in' from team '${remote.team}'` : local;
+  // No eventual placement can pass envelope validation on this bus. Explain
+  // the path before consuming stdin or trying any delivery effect.
+  const problem = messagePathProblem(ctx.bus.home);
+  if (problem) throw new TapError(1, "error", problem.action, problem.detail);
   // stageSource keeps the incumbent's order: a source's own refusals (a missing
   // file, the cap) come before the usage line for a missing destination.
   const staged = stageSource(args, { inlineMaxBytes: process.env.TAP_INLINE_MAX_BYTES });

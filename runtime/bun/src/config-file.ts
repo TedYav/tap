@@ -6,6 +6,9 @@ import { LauncherError } from "./config-error";
 export type Table = Record<string, unknown>;
 export type CatalogSource = { path: string; digest: string; data: Table };
 
+/** Start a missing file here. An existing file, even an empty one, belongs to its author. */
+export const INITIAL_CONFIG = "version = 3\n";
+
 /** Expert operational tuning. Normal installations use these defaults. */
 const ADVANCED_SETTINGS = {
   roster_cache_ttl_seconds: { default: 5, min: 0 },

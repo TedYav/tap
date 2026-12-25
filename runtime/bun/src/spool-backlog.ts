@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { envelopeField, readEnvelopeHeader } from "./envelope";
 
 type Meta = Record<string, unknown>;
-type Row = { id: string; meta: Meta; first: number | null; probes: number };
+type Row = { id: string; meta: Meta };
 const regular = (path: string): boolean => { try { return statSync(path).isFile(); } catch { return false; } };
 function epoch(value: unknown): number | null {
   if (typeof value !== "number" && typeof value !== "string") return null;
@@ -31,12 +31,13 @@ function rowsFor(spool: string, from: string): Row[] {
       const meta = JSON.parse(readFileSync(join(spool, name), "utf8"));
       if (!meta || typeof meta !== "object" || Array.isArray(meta) || meta.policy === "autosettle") continue;
       if (from && envelopeField(readEnvelopeHeader(payload), "from") !== from) continue;
-      rows.push({ id, meta, first: epoch(meta.first_spooled_epoch), probes: epoch(meta.busy_pending_probes) ?? 0 });
+      rows.push({ id, meta });
     } catch { /* A malformed row supplies no observation. */ }
   }
   return rows;
 }
-function report(rows: Row[], target: string, now: number, countMin: number, probesMin: number) {
+export function backlogReport(parks: Row[], target: string, now: number, countMin: number, probesMin: number, display = target) {
+  const rows = parks.map(({ id, meta }) => ({ id, meta, first: epoch(meta.first_spooled_epoch), probes: epoch(meta.busy_pending_probes) ?? 0 }));
   rows.sort((a, b) => (a.first ?? Infinity) - (b.first ?? Infinity) || a.id.localeCompare(b.id));
   const oldest = rows[0];
   // Count and every timestamp below come from this ONE witness, not the oldest row.
@@ -48,7 +49,7 @@ function report(rows: Row[], target: string, now: number, countMin: number, prob
   const age = oldest?.first !== null && oldest?.first !== undefined && oldest.first <= now ? now - oldest.first : null;
   const utc = oldest?.first !== null && oldest?.first !== undefined ? new Date(oldest.first * 1000).toISOString().slice(0, 16) + "Z" : null;
   const count = rows.length;
-  const line = `${count} payload${count === 1 ? "" : "s"} to ${target} spooled${utc ? ` since ${utc}` : ""} (queue age ${duration(age)}); ` +
+  const line = `${count} payload${count === 1 ? "" : "s"} to ${display} spooled${utc ? ` since ${utc}` : ""} (queue age ${duration(age)}); ` +
     `occupied input observed in ${probes} drain probes for ${witness?.id ?? "unknown"}; parking-to-last-busy-observation span ${duration(span)}; current composer and historical movement unknown`;
   return { condition: count >= countMin && probes >= probesMin, count, target,
     oldest_epoch: oldest?.first ?? null, oldest_utc: utc, age_seconds: age, age_human: duration(age),
@@ -58,12 +59,12 @@ function report(rows: Row[], target: string, now: number, countMin: number, prob
     line, remedy: "inspect these queued payloads and their current delivery receipts with tap show <id>; queue history does not authorize pane input" };
 }
 export function spoolBacklog(spool: string, target: string, from = "", now = Math.floor(Date.now() / 1000), countMin = 2, probesMin = 3) {
-  return report(rowsFor(spool, from).filter(row => row.meta.target === target), target, now, countMin, probesMin);
+  return backlogReport(rowsFor(spool, from).filter(row => row.meta.target === target), target, now, countMin, probesMin);
 }
 export function spoolBacklogs(spool: string, now = Math.floor(Date.now() / 1000), countMin = 2, probesMin = 3) {
   const rows = rowsFor(spool, "");
   return [...new Set(rows.map(row => row.meta.target).filter((target): target is string => typeof target === "string" && !!target))].sort()
-    .map(target => report(rows.filter(row => row.meta.target === target), target, now, countMin, probesMin));
+    .map(target => backlogReport(rows.filter(row => row.meta.target === target), target, now, countMin, probesMin));
 }
 export function backlogThresholds(env = process.env): [number, number] {
   const countMin = Number(env.TAP_SPOOL_BACKLOG_COUNT ?? 2);

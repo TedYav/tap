@@ -35,6 +35,60 @@ function fixture() {
   return {home,current,legacy, manifest:()=>JSON.parse(readFileSync(join(root,"index/install-manifest.json"),"utf8"))};
 }
 function install(...args:string[]) { return Bun.spawnSync(["bash",join(repo,"install.sh"),...args],{env:process.env,stdin:"ignore"}); }
+test("profile notice identifies a different native home without silently retargeting the installer", () => {
+  const f = fixture(), codex = join(f.home, "alternate codex"), claude = join(f.home, "alternate claude");
+  for (const path of [codex, claude]) mkdirSync(path);
+  delete process.env.TAP_CODEX_HOME;
+  delete process.env.TAP_CLAUDE_HOME;
+  process.env.CODEX_HOME = codex;
+  process.env.CLAUDE_CONFIG_DIR = claude;
+  for (const result of [install("--report"), install()]) {
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const message = result.stderr.toString();
+    expect(message).toContain("CODEX_HOME points elsewhere");
+    expect(message).toContain("CLAUDE_CONFIG_DIR points elsewhere");
+    expect(message).toContain("TAP_CODEX_HOME");
+    expect(message).toContain("TAP_CLAUDE_HOME");
+    expect(message).not.toContain(codex);
+    expect(message).not.toContain(claude);
+    expect(result.stdout.toString()).toContain("Codex: absent");
+    expect(result.stdout.toString()).toContain("Claude: absent");
+  }
+  expect(existsSync(join(codex, "config.toml"))).toBe(false);
+  expect(existsSync(join(claude, "settings.json"))).toBe(false);
+  expect(f.manifest().targets.CODEX_HOME).toBe(join(f.home, ".codex"));
+  expect(f.manifest().targets.CLAUDE_HOME).toBe(join(f.home, ".claude"));
+  process.env.TAP_CODEX_HOME = codex;
+  process.env.TAP_CLAUDE_HOME = claude;
+  const directed = install("--report");
+  expect(directed.exitCode, directed.stderr.toString()).toBe(0);
+  expect(directed.stderr.toString()).not.toContain("points elsewhere");
+  expect(directed.stdout.toString()).toContain("Codex: will wire");
+  expect(directed.stdout.toString()).toContain("Claude: will wire");
+});
+
+test("profile notice stays quiet for the default home, aliases and deliberate overrides", () => {
+  const f = fixture();
+  delete process.env.TAP_CODEX_HOME;
+  delete process.env.TAP_CLAUDE_HOME;
+  const normal = join(f.home, ".codex");
+  mkdirSync(normal);
+  const alias = join(f.home, "alias");
+  symlinkSync(normal, alias);
+  process.env.CLAUDE_CONFIG_DIR = join(f.home, ".claude");
+  for (const path of [normal, alias, normal + "/"]) {
+    process.env.CODEX_HOME = path;
+    const report = install("--report");
+    expect(report.exitCode, report.stderr.toString()).toBe(0);
+    expect(report.stderr.toString()).not.toContain("points elsewhere");
+  }
+  process.env.TAP_CODEX_HOME = join(f.home, "explicit");
+  process.env.CODEX_HOME = join(f.home, "another");
+  const other = install("--report");
+  expect(other.exitCode).toBe(0);
+  expect(other.stderr.toString()).not.toContain("points elsewhere");
+});
+
 test("fresh default install uses local bin without creating Scripts or a PATH warning",()=>{
   const f=fixture(), result=install();
   expect({rc:result.exitCode,err:result.stderr.toString()}).toEqual({rc:0,err:expect.any(String)});

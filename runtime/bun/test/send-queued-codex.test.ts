@@ -95,7 +95,8 @@ for (const prior of [false, true]) test(`harness-queued direct send fixture: sta
  expect(readFileSync(join(f.bus,'receipts',`${id}.submit-phases.jsonl`),'utf8')).toContain('"result":"queued"');
 },30000);
 
-for (const json of [false, true]) test(`Codex mixed input tells the sender why Enter stopped, json=${json}`, () => {
+for (const [json, hint] of [[false, ""], [true, ""], [true, "  new footer hint"]] as const)
+test(`Codex mixed input tells the sender why Enter stopped, json=${json}, hint=${hint}`, () => {
   const f = teamFixture({ command: "codex", codexChevron: true,
     seats: { ub: { status: "active", pane: "ub:0.0", pane_id: "%7", server_epoch: "srv:123:456", instance: "ub|A", harness: "codex" } } });
   const tmux = join(f.root, "bin", "tmux");
@@ -105,6 +106,7 @@ for (const json of [false, true]) test(`Codex mixed input tells the sender why E
       printf '\\033[38;5;243m─────────────────────────────────────────\\n› '
       cat "$FAKE_BAND"
       printf 'private-extra\\n\\033[38;5;243m─────────────────────────────────────────\\n  \\033[38;5;123mmodel high\\033[39m · Context 80%% left\\n'
+      echo '${hint}'
       exit 0
     fi ;;
   esac`;

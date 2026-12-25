@@ -38,6 +38,10 @@ test("owner class preserves absent-versus-empty and neighboring lifetimes", () =
   expect(heldSpoolClass({ waiter_lifetime: "grace-window" }, false)).toBe(true);
   expect(heldSpoolClass({ waiter_lifetime: "grace-window" }, true)).toBe(false);
   expect(heldSpoolClass({ waiter_lifetime: "grace-window" }, true, true)).toBe(true);
+  const scrolled = { reason: "copy-mode", reason_class: "safety_gate", waiter_lifetime: "window", deadline_source: "" };
+  expect(heldSpoolClass(scrolled, false)).toBe(true);
+  expect(heldSpoolClass(scrolled, true)).toBe(false);
+  for (const change of [{ reason: "legacy_meta_no_binding" }, { deadline_source: "autosettle-hold" }]) expect(heldSpoolClass({ ...scrolled, ...change }, false)).toBe(false);
 });
 
 // Presence is conservative even when the record cannot be decoded. The `held`

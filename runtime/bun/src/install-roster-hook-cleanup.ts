@@ -23,6 +23,10 @@ export function cleanupRosterHook(harness: "claude" | "cursor", path: string): v
   if (!isMap(data)) return;
   const hooks = data.get("hooks");
   if (!isMap(hooks)) return;
+  if (harness === "cursor") {
+    const ss = hooks.get("sessionStart"), bs = hooks.get("beforeShellExecution");
+    if ((ss !== undefined && !Array.isArray(ss)) || (bs !== undefined && !Array.isArray(bs))) return;
+  }
   const event = harness === "claude" ? "UserPromptSubmit" : "beforeSubmitPrompt";
   const entries = hooks.get(event);
   if (!Array.isArray(entries)) return;

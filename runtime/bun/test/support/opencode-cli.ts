@@ -15,6 +15,8 @@ if (import.meta.main) {
     if (method === "GET" && path?.startsWith("/api/model?")) {
       assert.equal(new URLSearchParams(path.split("?")[1]).get("location[directory]"), process.cwd());
       console.log(JSON.stringify({ data: [model] }));
+    } else if (method === "GET" && path?.startsWith("/api/session?")) {
+      console.log(JSON.stringify({ data: [] }));
     } else {
       assert.equal(method, "POST");
       assert.equal(path, "/api/session");
@@ -22,6 +24,7 @@ if (import.meta.main) {
       const body = JSON.parse(raw!);
       assert.equal(body.location.directory, process.cwd());
       if (body.model) assert.deepEqual(body.model, { providerID, id });
+      assert.match(body.title, /^[^/ ]+\/[^/ ]+ \d{4}-\d{2}-\d{2}$/);
       const session = { id: `ses_fixture${process.pid}`, location: body.location, model: body.model };
       if (process.env.TAP_TEST_OPENCODE_LOG) appendFileSync(process.env.TAP_TEST_OPENCODE_LOG, JSON.stringify(session) + "\n");
       console.log(JSON.stringify({ data: session }));

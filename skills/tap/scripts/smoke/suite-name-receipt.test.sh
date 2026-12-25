@@ -161,6 +161,25 @@ rmdir "$FIXTURE/.tap" 2>/dev/null || true
 grep -q 'path=.tap/probe-marker change=mtime-changed window=direct-probe' <<<"$mtime_out" \
   || fail "mtime-only mutation was not attributed: $mtime_out"
 
+# A busy checkout can have hundreds of thousands of snapshot entries. Detect a
+# full walk deterministically, without timing a busy machine or building that bus.
+"$PY" -B - "$FIXTURE/scripts/ignored-state-tripwire.py" <<'PY'
+import runpy, sys
+
+class Snapshot(dict):
+    def __iter__(self):
+        raise AssertionError("registry check scanned the snapshot")
+
+live = runpy.run_path(sys.argv[1])["is_preexisting_live_state"]
+registry = ".tap/team-registry.json"
+lock = registry + ".lock"
+for entries in ({}, {registry: 1}, {lock: 1}, {registry: 1, lock: 1}):
+    before = Snapshot({".tap/bus": 1, **entries})
+    for path in (registry, lock):
+        assert live(path, before) == bool(entries), (path, entries)
+    assert not live(lock + ".other", before)
+PY
+
 # An already-live bus is external concurrent state, while an unrelated escape
 # in the same checkout remains attributable and must still red.
 mkdir -p "$FIXTURE/.tap/bus/payloads"

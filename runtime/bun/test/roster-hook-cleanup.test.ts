@@ -527,3 +527,33 @@ test("fixtures hold the literal \\u007f escape, never a raw DEL byte", () => {
     expect(bytes.includes(0x7f), `${name} fixture carries a raw DEL byte`).toBe(false);
   }
 });
+
+test("cursor cleanup preserves byte-for-byte when sessionStart or beforeShellExecution is non-array", () => {
+  const retired = [{ command: "TAP_HOOK_MODE=roster bash /somewhere/tap-cursor-session-start.sh" }];
+  for (const [label, raw] of [
+    ["object sessionStart", JSON.stringify({ version: 1, hooks: { sessionStart: { command: "/user/start.sh" }, beforeSubmitPrompt: retired } })],
+    ["null sessionStart", JSON.stringify({ version: 1, hooks: { sessionStart: null, beforeSubmitPrompt: retired } })],
+    ["object beforeShellExecution", JSON.stringify({ version: 1, hooks: { sessionStart: [{ command: "/user/start.sh" }], beforeShellExecution: { command: "/user/guard.sh" }, beforeSubmitPrompt: retired } })],
+    ["string beforeShellExecution", JSON.stringify({ version: 1, hooks: { beforeShellExecution: "/user/guard.sh", beforeSubmitPrompt: retired } })],
+  ] as const) {
+    const path = join(WORK, `cursor-bad-shape-${label.replace(/\s+/g, "-")}.json`);
+    const before = Buffer.from(raw);
+    writeFileSync(path, before);
+    const r = runDewire(null, ["cursor", path]);
+    expect(r.status, `${label}: ${r.stderr}`).toBe(0);
+    expect(r.stdout, label).toBe("");
+    expect(r.stderr, label).toBe("");
+    const after: Buffer = readFileSync(path);
+    expect(after, `${label} must stay untouched`).toEqual(before);
+  }
+  // Control: valid array shapes still remove the retired beforeSubmitPrompt entry.
+  const validPath = join(WORK, "cursor-valid-shape.json");
+  writeFileSync(validPath, JSON.stringify({ version: 1, hooks: { sessionStart: [{ command: "/user/start.sh" }], beforeShellExecution: [{ command: "/user/guard.sh" }], beforeSubmitPrompt: retired } }) + "\n");
+  const ok = runDewire(null, ["cursor", validPath]);
+  expect(ok.status, ok.stderr).toBe(0);
+  expect(ok.stdout).toContain("removed the no-op Cursor beforeSubmitPrompt roster entry");
+  const parsed = JSON.parse(readFileSync(validPath, "utf8")) as { hooks: Record<string, unknown> };
+  expect(parsed.hooks.beforeSubmitPrompt).toBeUndefined();
+  expect(parsed.hooks.sessionStart).toEqual([{ command: "/user/start.sh" }]);
+  expect(parsed.hooks.beforeShellExecution).toEqual([{ command: "/user/guard.sh" }]);
+});

@@ -16,7 +16,7 @@ import { tapScriptsDir } from "./scripts-dir";
 const LOCAL_VERBS = new Set([
   "team", "poll", "outstanding", "send", "assign", "peek",
   "watch", "goalie", "remind", "recap", "refresh", "compact", "clear",
-  "attach", "nudge", "draft", "digest-window", "approval-timeout", "teardown", "restore",
+  "nudge", "draft", "digest-window", "approval-timeout", "teardown", "restore",
   "unregister", "out", "crew", "session", "register", "in",
 ]);
 const VALUES = new Set([

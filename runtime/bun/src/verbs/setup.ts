@@ -106,7 +106,7 @@ function ask(prompt: string, yes: boolean): boolean {
 
 function diagnostics(): void {
   const path = join(process.env.TAP_CLAUDE_HOME || join(process.env.HOME!, ".claude"), "settings.json");
-  console.log("tap setup: Claude TAP advisory is user-level (ruling tap-pkoq). Run ./install.sh from the TAP primary checkout. This command will not write a repo-level hook.");
+  console.log("tap setup: Claude TAP advisory is user-level. Run your TAP installer to wire user-level hooks. This command will not write a repo-level hook.");
   let settings: unknown;
   try { settings = parseJsonPreserving(pyReadUtf8(path)); }
   catch (error) { if (!unreadable(error)) throw error; settings = {}; }
@@ -125,8 +125,8 @@ function diagnostics(): void {
     }
     return found;
   };
-  console.log(contains("SessionStart", "tap-advisory.sh") ? "tap setup: user-level hook already wired" : "tap setup: user-level hook not wired — ./install.sh from the TAP primary checkout");
-  console.log(contains("UserPromptSubmit", "TAP_HOOK_MODE=roster") ? "tap setup: STALE prompt-time roster line still wired (removed tap-hx4r) — re-run ./install.sh to clean it up" : "tap setup: prompt-time roster line correctly absent (removed tap-hx4r)");
+  console.log(contains("SessionStart", "tap-advisory.sh") ? "tap setup: user-level hook already wired" : "tap setup: user-level hook not wired — rerun your TAP installer");
+  console.log(contains("UserPromptSubmit", "TAP_HOOK_MODE=roster") ? "tap setup: STALE prompt-time roster line still wired — rerun your TAP installer to clean it up" : "tap setup: prompt-time roster line correctly absent");
 }
 
 function stripRetiredHook(root: string): void {
@@ -169,7 +169,7 @@ function stripRetiredHook(root: string): void {
   if (kept.length) hooks.SessionStart = kept; else delete hooks.SessionStart;
   if (!Object.keys(hooks).length) delete settings.hooks;
   atomicWrite(path, metaBytes(settings as Parameters<typeof metaBytes>[0]), mode);
-  console.log("tap setup: stripped retired repo-level TAP advisory (tap-pkoq)");
+  console.log("tap setup: stripped retired repo-level TAP advisory");
 }
 
 export async function cmdSetup(argv: string[], scripts: string): Promise<number> {
@@ -210,13 +210,13 @@ export async function cmdSetup(argv: string[], scripts: string): Promise<number>
       const path = join(root, ".tap/config");
       if (statSync(path, { throwIfNoEntry: false })?.isFile()) console.log("tap setup: kept existing .tap/config");
       else {
-        writeFileSync(path, "# TAP repo-local config.\n# No options are active in v0.3; this file is reserved for future team defaults.\n");
+        writeFileSync(path, "# Reserved for future TAP project defaults. No options are active yet.\n");
         console.log("tap setup: wrote .tap/config");
       }
     }
     diagnostics();
     stripRetiredHook(root);
-    console.log('tap setup: ready\ntap setup: quickstart (or prefix with `bash scripts/tap.sh` if tap is not yet on PATH):\n  tap register\n  tap send <peer> -m "hello"             # a note: settle-only, held for the digest\n  tap send <peer> --ask -m "a question"  # an answer is wanted');
+    console.log("tap setup: ready\nTry an installed agent from this project. For example, with Claude Code installed, run\n  tap launch claude helper\nThen run tap team in this project to check who joined.");
     return 0;
   } catch (error) { return fail(`tap setup: ${error instanceof Error ? error.message : error}`); }
 }

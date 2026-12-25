@@ -53,13 +53,13 @@ Claude's [context refusal](../identity/agent-state.md) also holds here, includin
 in fan-out. Nudge leaves staged input alone and checks again at the key boundary.
 Use `tap compact <seat>` from the seat's team to request compaction.
 
-**Rung 2, a staged sentinel.** A complete sentinel alone in the composer gets exactly one Enter.
+**Rung 2, a staged sentinel.** A complete sentinel alone in the composer gets exactly one Enter,
+even if its message was already read or settled; a cancelled or withdrawn one refuses.
 The wire (ask, note or id-less doorbell) must be the composer's only text, read before the key,
-so the Enter never sends a human draft along; a composer TAP cannot bound holds instead. This
-rule is nudge's own: `tap send` delivery keeps its existing staged-submit proof. It applies
-for every family (no four-Enter ladder), and the run ends. A Hermes wire staged bare or behind
-`/queue ` gets the Enter only, never retyping. With nothing staged, the copy-mode park recovery
-below runs.
+so no human draft is sent along; a composer TAP cannot bound holds instead. This is nudge's own
+rule: `tap send` keeps its staged-submit proof. It applies to every family (no four-Enter
+ladder), and the run ends. A Hermes wire staged bare or behind `/queue ` is never retyped. With
+nothing staged, the copy-mode park recovery below runs.
 
 **Rung 3, the doorbell.** Only for a registered seat's own bound pane, and only when the
 composer reads `ready` through the full pane-state classification (`observePaneKind`: band,
@@ -144,9 +144,9 @@ never a keystroke), re-reads, and prints the before and after band state. A heal
 stuck sentinel continues down the ladder; exit 8 reports a band still stuck after the repaint.
 
 With no stuck sentinel, nudge also recovers a stale copy-mode park (tap-w85su). A copy-mode
-refusal parks as `safety_gate`. Past its busy deadline the entry is escalated, and the drain
-never retries an escalated row. Nudge requeues such a park for `<to>` on the caller's bus, scoped
-to the target's registry, only if all of these hold:
+refusal parks as `safety_gate`. Nudge requeues one that is past its deadline (held, or escalated
+by an older TAP) for `<to>` on the caller's bus, scoped to the target's registry, only if all of
+these hold:
 
 - the pane reads out of copy mode;
 - the entry records zero attempts behind a pre-attempt fence;
@@ -157,7 +157,7 @@ to the target's registry, only if all of these hold:
   `recipient_instance`, and the live pane passes the courier's bound-identity guard.
 
 The checks are made under the obligation lock, a no-steal claim, reset custody and the metadata
-lock. Anything unreadable holds the park. Requeue is custody, not delivery: it clears the
+lock. Anything unreadable holds the park. Requeue is custody, not delivery: it clears any
 escalation and hands the entry to the ordinary deliverer, whose own gates decide the pane effect.
 The line reports `requeued copy-mode park <id>` or `held: <why>`, then `tap show <id>` for the
 outcome. A park whose copy-mode cancel may have taken effect (`.attempted`) is never requeued.

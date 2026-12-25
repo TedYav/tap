@@ -575,3 +575,63 @@ test("age alone does not imply a dead recipient and a malformed queued ask is ne
   expect(r.out).toContain("Age alone says nothing about availability");
   expect(r.out).toContain("tap cancel <id>");
 });
+
+for (const busyTeam of ["tap", "west"]) test(`backlog for ${busyTeam}/peer covers only that sender's matching parks`, () => {
+  const f = fixture(), registry = f.env.TAP_REGISTRY;
+  const doc = JSON.parse(readFileSync(registry, "utf8"));
+  doc.seat_forwardings = [{ source: "prior", source_instance: "prior|1", destination: "sender",
+    destination_instance: "sender|current", at: "2026-09-05T10:00:00Z", address_active: true }];
+  writeFileSync(registry, JSON.stringify(doc));
+  function park(key: string, team: string, probes = 0, from = "sender", instance = "sender|current") {
+    const route = team === "tap" ? "" : "from_team: tap\nto_team: west\ncross_worktree: true\n";
+    const id = f.payload(key.repeat(12), `reply: expected\nsender_instance: ${instance}\n${route}`, true);
+    const path = join(f.bus, "spool", id);
+    if (from !== "sender") writeFileSync(path + ".md", readFileSync(path + ".md", "utf8").replace("from: sender", "from: " + from));
+    writeFileSync(path + ".meta.json", JSON.stringify({ target: "peer", to_team: team, busy_pending_probes: probes }));
+    return id;
+  }
+  const other = park("a", busyTeam === "tap" ? "west" : "tap");
+  const first = park("b", busyTeam, 3);
+  const delegated = park("c", busyTeam, 0, "prior", "prior|1");
+  const old = park("d", busyTeam, 3, "sender", "sender|old");
+  const done = park("e", busyTeam);
+  writeFileSync(join(f.bus, "receipts", done + ".done"), "{}");
+  function check(ids: string[], grouped: string[]) {
+    const human = f.recorded([]), machine = f.recorded(["--json"]);
+    expect([human.code, machine.code]).toEqual([0, 0]);
+    const body = JSON.parse(machine.out);
+    expect(body.outstanding.map((row: {id: string}) => row.id).sort()).toEqual(ids);
+    expect(body.outstanding.find((row: {id: string}) => row.id === delegated).adopted_from).toBe("prior");
+    expect((body.spool_conditions ?? []).map((c: {ids: string[]}) => c.ids)).toEqual(grouped.length ? [grouped] : []);
+    expect(human.out.split("\n").filter(line => line.startsWith("sender-")).map(line => line.split(" ")[0]).sort()).toEqual(ids);
+    expect(human.out.includes("CONDITION:")).toBe(Boolean(grouped.length));
+    if (grouped.length) {
+      expect(body.spool_conditions[0].target).toBe("peer");
+      expect(human.out).toContain(`2 payloads to ${busyTeam === "tap" ? "peer" : "west/peer"} spooled`);
+    }
+    expect(human.out).not.toContain(old);
+    expect(human.out).not.toContain(done);
+  }
+  check([other, first, delegated], []);
+  const second = park("f", busyTeam);
+  check([other, delegated], [first, second]);
+});
+
+test("a backlog leaves a different recipient instance and an unqualified relay visible", () => {
+  const f = fixture();
+  const park = (key: string, fields: string) => {
+    const id = f.payload(key.repeat(12), fields, true);
+    writeFileSync(join(f.bus, "spool", id + ".meta.json"), JSON.stringify({ target: "peer", busy_pending_probes: 3 }));
+    return id;
+  };
+  const first = park("a", "recipient_instance: peer|1\n");
+  const second = park("b", "recipient_instance: peer|1\nto_team: tap\n");
+  const replacement = park("c", "recipient_instance: peer|2\n");
+  const relay = park("d", "cross_worktree: true\nrecipient_instance: peer|1\n");
+  const body = JSON.parse(f.recorded(["--json"]).out);
+  expect(body.spool_conditions.map((c: { ids: string[] }) => c.ids)).toEqual([[first, second]]);
+  expect(body.outstanding.map((row: { id: string }) => row.id)).toEqual([replacement, relay]);
+  const human = f.recorded([]).out;
+  expect(human).toContain(replacement);
+  expect(human).toContain(relay);
+});

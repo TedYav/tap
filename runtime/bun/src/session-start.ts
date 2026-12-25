@@ -522,7 +522,9 @@ async function main(argv: string[]): Promise<number> {
         writeSync(1, lines.join("\n") + "\n");
         return 0;
       }
-      if (!["seat_inactive", "session_unregistered"].includes(binding.reason)) return 1;
+      // The plugin asks on every prompt in every window of the shared service.
+      // Only a launch in progress can change the answer; anyone else goes on at once.
+      if (!binding.launching) return 1;
       await Bun.sleep(100);
     } while (Date.now() < deadline);
     return 1;

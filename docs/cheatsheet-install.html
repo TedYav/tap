@@ -218,6 +218,7 @@ tap presets</code></pre><p>Use the bin path the installer prints if you chose an
 <p>Removing the Codex plugin may leave <a href="#codex-settings"><code>config.toml</code> owner-only</a>. Compare permissions with your original settings afterward.</p>
 <pre><code>cd ~/tap
 ./install.sh --sync</code></pre><p>Run updates from the permanent clone, never a disposable worktree. A refused sync means the update is incomplete.</p>
+<p>If Codex asks to <a href="https://github.com/TedYav/tap/blob/main/docs/GETTING-STARTED.md#when-codex-asks-to-review-hooks">review changed hooks</a> when it next starts, check each command against your clone before trusting it.</p>
 <p>Preview removal with <code>tap uninstall --dry-run</code>. Run <code>tap uninstall</code> to confirm removal and choose <strong>keep</strong>, <strong>archive</strong> or <strong>delete</strong> for history and config. TAP can remove its own plugin registrations. Dependencies and unrelated plugins stay installed. If a linked integration needs manual cleanup, keep the clone and follow the retry instructions.</p></section>
 <footer class="footer"><a href="index.html">All documentation</a> · <a href="https://github.com/TedYav/tap/blob/main/docs/GETTING-STARTED.md">Full guide</a> · <a href="https://github.com/TedYav/tap/blob/main/skills/tap/QUICK-REFERENCE.md">Command reference</a></footer>
 </main>

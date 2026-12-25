@@ -17,6 +17,7 @@ const cases = [
   { harness: "claude", file: "errors/claude-api-disconnected.txt", reason: "api_error", hold: false },
   { harness: "claude", file: "errors/claude-quota-footer.txt", reason: "usage_limit", hold: false },
   { harness: "claude", file: "../usage-limit-modal/pane-plain.txt", reason: "usage_limit_modal", hold: true },
+  { harness: "claude", file: "../usage-limit-modal/pane-plain-2.1.358.txt", reason: "usage_limit_modal", hold: true },
   { harness: "codex", file: "errors/codex-usage-limit.ansi", reason: "usage_limit", hold: false },
   { harness: "codex", file: "errors/codex-capacity.ansi", reason: "model_capacity", hold: false },
   { harness: "opencode", file: "errors/opencode-rate-limit.txt", reason: "rate_limit", hold: false },

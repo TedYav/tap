@@ -198,12 +198,46 @@ test("global/help and corrupt teams never offer initialization", () => {
   expect(readFileSync(join(f.cwd, ".tap", "bus", "registry.json"), "utf8")).toBe("{broken");
 }, 120000);
 
+// `tap attach` resolves a name on every enrolled team, so a folder with no team of its own is a normal place to run it.
+for (const [place, git] of [["a Git folder", true], ["a folder outside Git", false]] as const) {
+  test(`attach from ${place} with no team finds the seat machine-wide and never offers tap init`, () => {
+    const f = fixture(git);
+    const home = join(f.base, "elsewhere"), registry = join(home, ".tap", "team-registry.json");
+    mkdirSync(join(home, ".tap", "bus"), { recursive: true });
+    expect(spawnSync("git", ["init", "-q", home], { env: f.env }).status).toBe(0);
+    // A poll member has no pane, so attach names the seat it resolved and stops before any tmux effect.
+    writeFileSync(registry, JSON.stringify({ schema: "0.20", team: { name: "elsewhere", worktree_root: home },
+      seats: { claude: { status: "active", delivery: "poll", harness: "claude", instance: "claude|A" } } }));
+    const index = join(f.env.TAP_INDEX_HOME, "global-registry.json");
+    writeFileSync(index, JSON.stringify({ schema: "0.20", teams: { elsewhere: { root: home, registry_location: registry, state: "registered" } } }));
+    const before = readFileSync(index, "utf8");
+    const untouched = () => {
+      expect(existsSync(join(f.cwd, ".tap"))).toBe(false);
+      expect(existsSync(join(f.cwd, ".gitignore"))).toBe(false);
+      expect(readFileSync(index, "utf8")).toBe(before);
+    };
+    const named = interactive(f, "y\n", ["attach", "claude"], false);
+    expect(named.prompted, named.output).toBe(false);
+    expect(named.output).toContain("resolved to elsewhere/claude");
+    untouched();
+    const bare = interactive(f, "y\n", ["attach"], false);
+    expect(bare.prompted, bare.output).toBe(false);
+    expect(bare.output).not.toContain("No TAP team in");
+    untouched();
+    // Automatic enrollment is for commands that need a local team; attach does not.
+    writeConfig(f, '[onboarding]\ninit = "auto"\n');
+    const auto = f.run(["attach", "claude"]);
+    expect(auto.stdout + auto.stderr).toContain("resolved to elsewhere/claude");
+    untouched();
+  }, 60_000);
+}
+
 test("authority and option values are distinct", () => {
   expect(localCommand(["send", "someone", "-m", "--team", "--json"])).toEqual({ json: true, bodyStdin: false });
   // tap team --stalled is a local roster form: it onboards like bare `tap team` (tap-vl8cp).
   expect(localCommand(["team", "--stalled"])).toEqual({ json: false, bodyStdin: false });
   expect(localCommand(["team", "--stalled", "--stale-after", "600", "--json"])).toEqual({ json: true, bodyStdin: false });
-  for (const args of [["attach", "-i"], ["attach", "--interactive"], ["send", "elsewhere/someone", "-m", "hi"], ["poll", "me", "--team", "other"], ["read", "id"], ["reply", "id", "-f", "-"], ["session", "fork"], ["session", "fork", "seat"]]) expect(localCommand(args)).toBeNull();
+  for (const args of [["attach"], ["attach", "claude"], ["attach", "-i"], ["attach", "--interactive"], ["send", "elsewhere/someone", "-m", "hi"], ["poll", "me", "--team", "other"], ["read", "id"], ["reply", "id", "-f", "-"], ["session", "fork"], ["session", "fork", "seat"]]) expect(localCommand(args)).toBeNull();
 });
 
 test("a named lifecycle target is never an onboarding offer (tap-lg1a5)", () => {
@@ -574,6 +608,56 @@ function gitFolder(f: ReturnType<typeof fixture>, name: string): string {
   return realpathSync(dir);
 }
 
+for (const folder of ["Small Sample", "Sample]"]) {
+  test(`message path warning at init and send for ${folder} even with a valid team name`, () => {
+    const f = fixture(), project = gitFolder(f, folder);
+    const init = ["init", "--team", "dawn", "--yes", "--no-trust-folders", "--json"];
+    const preview = f.run([...init, "--dry-run"], project);
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(JSON.parse(preview.stdout).team.name).toBe("dawn");
+    expect(existsSync(join(project, ".tap"))).toBe(false);
+    const real = f.run(init, project);
+    expect(real.status, real.stderr).toBe(0);
+    expect(JSON.parse(real.stdout).team.name).toBe("dawn");
+    for (const handle of ["north", "south"]) {
+      const joinSeat = f.run(["in", handle, "--delivery", "poll"], project);
+      expect(joinSeat.status, joinSeat.stderr).toBe(0);
+    }
+    const body = join(f.base, "a message.md");
+    writeFileSync(body, "hello\n");
+    const send = ["send", "south", "--from", "north", "--ask", "--id", "test-first", "-f", body];
+    const human = f.run(send, project);
+    expect(human.status).toBe(1);
+    const json = f.run([...send, "--json"], project);
+    expect(json.status).toBe(1);
+    expect(existsSync(join(project, ".tap/bus/payloads/test-first.md"))).toBe(false);
+    expect(existsSync(join(project, ".tap/bus/spool/test-first.md"))).toBe(false);
+    expect(human.stderr).not.toContain("fix command");
+    for (const output of [preview.stderr, real.stderr, human.stderr, json.stdout]) {
+      expect(output).toContain("cannot send messages or replies");
+      expect(output).toContain("whitespace or ]");
+      expect(output).toContain("tap-demo");
+    }
+    expect(JSON.parse(json.stdout)).toMatchObject({ ok: false, error_class: "error" });
+  }, 30000);
+}
+
+test("message path follows the Git root, allowing spaces in a subdirectory and the input file", () => {
+  const f = fixture(), sub = join(f.cwd, "Sample folder ]"), body = join(sub, "my ask ].md");
+  mkdirSync(sub);
+  writeFileSync(body, "hello from a file with spaces\n");
+  const init = f.run(["init", "--yes", "--no-trust-folders"], sub);
+  expect(init.status, init.stderr).toBe(0);
+  expect(init.stderr).not.toContain("cannot send messages or replies");
+  for (const handle of ["north", "south"]) {
+    const seat = f.run(["in", handle, "--delivery", "poll"], sub);
+    expect(seat.status, seat.stderr).toBe(0);
+  }
+  const send = f.run(["send", "south", "--from", "north", "--ask", "--id", "test-first", "-f", body], sub);
+  expect(send.status, send.stderr).toBe(0);
+  expect(f.run(["read", "test-first", "--by", "south"], sub).stdout).toContain("hello from a file with spaces");
+}, 30000);
+
 test("init derives a team name for a project with spaces, and --team overrides it", () => {
   const f = fixture(); const spaced = gitFolder(f, "My Project");
   const r = f.run(["init"], spaced); expect(r.status, r.stderr).toBe(0);
@@ -803,6 +887,39 @@ test("predictable new-enrollment refusals land before any write", () => {
   expect(existsSync(join(other, ".tap"))).toBe(false); expect(existsSync(join(other, ".gitignore"))).toBe(false);
   expect(readFileSync(join(f.env.TAP_INDEX_HOME, "global-registry.json"), "utf8")).toBe(before);
 }, 90000);
+
+test("a second folder with the same name is told how to start its own team, and that step works", () => {
+  const f = fixture(); expect(f.run(["init"]).status).toBe(0);
+  const other = join(f.base, "elsewhere", "repo"); mkdirSync(other, { recursive: true });
+  expect(spawnSync("git", ["init", "-q", other], { env: f.env }).status).toBe(0);
+  const json = f.run(["init", "--json"], other);
+  expect(JSON.parse(json.stdout)).toMatchObject({ error_class: "name_collision", action: "tap init --team <other-name>" });
+  const shown = f.run(["init"], other), text = shown.stdout + shown.stderr;
+  expect(shown.status, text).toBe(1);
+  expect(text).toContain("tap init --team <other-name>");
+  expect(text).toContain("only if that project no longer uses TAP");
+  expect(text).not.toContain("stale");
+  expect(text).not.toContain("tap doctor");
+  const own = f.run(["init", "--json", "--team", "repo-two"], other);
+  expect(own.status, own.stdout + own.stderr).toBe(0);
+  const teams = JSON.parse(readFileSync(join(f.env.TAP_INDEX_HOME, "global-registry.json"), "utf8")).teams;
+  expect(teams.repo.root).toBe(f.cwd);
+  expect(teams["repo-two"].root).toBe(realpathSync(other));
+}, 60_000);
+
+test("a folder whose own registry declares a taken name is not sent to init --team, which would refuse", () => {
+  const f = fixture(); expect(f.run(["init"]).status).toBe(0);
+  const other = join(f.base, "elsewhere", "repo"), copied = join(other, ".tap", "team-registry.json");
+  mkdirSync(join(other, ".tap"), { recursive: true });
+  expect(spawnSync("git", ["init", "-q", other], { env: f.env }).status).toBe(0);
+  writeFileSync(copied, JSON.stringify({ schema: "0.20", team: { name: "repo", worktree_root: other }, seats: {} }));
+  const json = f.run(["init", "--json"], other);
+  expect(JSON.parse(json.stdout)).toMatchObject({ error_class: "name_collision", action: `move ${join(other, ".tap")} aside, then run tap init --team <other-name>` });
+  expect(JSON.parse(json.stdout).detail).toContain("only if that project no longer uses TAP");
+  renameSync(join(other, ".tap"), join(f.base, "aside"));
+  const own = f.run(["init", "--json", "--team", "repo-two"], other);
+  expect(own.status, own.stdout + own.stderr).toBe(0);
+}, 60_000);
 
 test("offline roster filter retains fresh-repo onboarding", () => {
   for (const args of [["team", "--offline"], ["team", "roster", "--offline", "--names"]]) {

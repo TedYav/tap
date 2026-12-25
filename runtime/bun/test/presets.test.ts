@@ -39,6 +39,16 @@ function reference(dir: string) {
   for (const row of parsed.presets ?? []) row.family = raw.presets?.[row.name]?.metadata?.model_family ?? implied[row.harness] ?? null;
   return parsed;
 }
+// The frozen oracle predates effort. Check its domain on every row, then
+// compare every original key. Handwritten cases below pin the actual labels.
+function originalFields(dir: string) {
+  const doc = JSON.parse(run(dir).out);
+  for (const row of doc.presets) {
+    expect([null, "low", "medium", "high", "xhigh", "max"]).toContain(row.effort);
+    delete row.effort;
+  }
+  return doc;
+}
 const valid = 'version=3\n[presets.zed]\nharness="codex"\n[presets.alpha]\nharness="claude"\nparams.model="opus"\ndescription="  hello\\nforged\\trow\\u007f  "\nmetadata.primary_roles=["reviewer", "leader"]\n';
 for (const [name, config, legacy] of [
   ["sorted rich and sparse", valid],
@@ -60,7 +70,7 @@ for (const [name, config, legacy] of [
 ] as [string, string?, string?][]) {
   test(`frozen discovery contract: ${name}`, () => {
     const dir = fixture(config, legacy);
-    expect(JSON.parse(run(dir).out)).toEqual(reference(dir));
+    expect(originalFields(dir)).toEqual(reference(dir));
   });
 }
 
@@ -83,7 +93,7 @@ for (const [label, padded, expected] of [
 ] as [string, string, string][]) {
   test(`description strips the way str.strip() does: ${label}`, () => {
     const dir = fixture(`version=3\n[presets.a]\nharness="codex"\ndescription="${padded}"\n`);
-    const rows = JSON.parse(run(dir).out);
+    const rows = originalFields(dir);
     expect(rows.presets.map((row: { description: string }) => row.description)).toEqual([expected]);
     expect(rows).toEqual(reference(dir));
   });
@@ -111,25 +121,87 @@ test("insecure, nonregular, symlink and invalid UTF8 catalog behavior", () => {
   const dir = fixture(valid);
   const path = join(dir, "tap/config.toml");
   chmodSync(path, 0o666);
-  expect(JSON.parse(run(dir).out)).toEqual(reference(dir));
+  expect(originalFields(dir)).toEqual(reference(dir));
   rmSync(path);
   mkdirSync(path);
-  expect(JSON.parse(run(dir).out)).toEqual(reference(dir));
+  expect(originalFields(dir)).toEqual(reference(dir));
   rmSync(path, { recursive: true });
   const target = join(dir, "real.toml");
   writeFileSync(target, valid, { mode: 0o600 });
   symlinkSync(target, path);
-  expect(JSON.parse(run(dir).out)).toEqual(reference(dir));
+  expect(originalFields(dir)).toEqual(reference(dir));
   writeFileSync(target, new Uint8Array([0xff]));
-  expect(JSON.parse(run(dir).out)).toEqual(reference(dir));
+  expect(originalFields(dir)).toEqual(reference(dir));
 });
 
 
 test("checked-in reference catalog matches discovery", () => {
   const dir = fixture(readFileSync(join(root, "skills/tap/config/config.v3.toml"), "utf8"));
-  expect(JSON.parse(run(dir).out)).toEqual(reference(dir));
+  expect(originalFields(dir)).toEqual(reference(dir));
 });
 
+
+test("JSON reports only the saved effort, independent of names, prose and machine policy", () => {
+  const dir = fixture(`version=3
+[harness.claude]
+params.effort="max"
+[presets.sonnet-low]
+harness="claude"
+description="Sonnet 5"
+params.model="sonnet"
+params.effort="low"
+env.WRAPPER_MODE="private-value"
+[presets.looks-high]
+harness="claude"
+description="high effort"
+params.model="demo-high"
+[presets.last]
+harness="codex"
+params.config=['model_reasoning_effort=low', 'service_tier="private-value"', 'model_reasoning_effort = "XHIGH"']
+`);
+  const { out, err } = run(dir);
+  expect(err).toBe("");
+  expect(out).not.toContain("private-value");
+  const rows = JSON.parse(out).presets;
+  expect(rows.map((r: any) => [r.name, r.effort])).toEqual([
+    ["last", "xhigh"], ["looks-high", null], ["sonnet-low", "low"],
+  ]);
+  expect(rows[2]).toEqual({
+    name: "sonnet-low", harness: "claude", model: "sonnet", family: "anthropic",
+    description: "Sonnet 5", roles: "", effort: "low",
+  });
+  expect(run(dir, ["--help"]).out).toContain("effort");
+});
+
+test("only recognized effort labels survive, and a malformed override cannot revive a model suffix", () => {
+  const cases: [string, string, string | null][] = [
+    ["agy", 'model="gemini-4-neon-XHigh"', "xhigh"],
+    ["agy", 'model="gemini-3.8-flash-high"', "high"],
+    ["agy", 'model="gemini-4-neon-high", effort="medium"', "medium"],
+    ["agy", 'model="gemini-4-neon-high", effort="-bad"', null],
+    ["agy", 'model="gemini-4-neon-high", effort=true', null],
+    ["agy", 'model="gemini-4-neon-high", effort="max"', null],
+    ["cursor", 'model="grok-4.7-low"', "low"],
+    ["claude", 'effort="private-value"', null],
+    ["claude", 'effort=["medium","-bad"]', null],
+    ["codex", 'config="model_reasoning_effort=true"', null],
+    ["codex", 'config=["model_reasoning_effort=low","model_reasoning_effort=private-value"]', null],
+    ["opencode", 'variant="max"', "max"],
+    ["opencode", 'variant=["medium"]', "medium"],
+    ["opencode", 'model="vendor/demo#low"', "low"],
+    ["opencode", 'model="vendor/demo#low", variant="high"', null],
+    ["opencode", 'model="vendor/demo#low", variant="-bad"', null],
+    ["opencode", 'variant="private-value"', null],
+    ["hermes", 'reasoning="high"', "high"],
+    ["hermes", 'reasoning="minimal"', null],
+  ];
+  const dir = fixture(cases.map(([harness, params], i) =>
+    `[presets.p${String(i).padStart(2, "0")}]\nharness="${harness}"\nparams={${params}}\n`).join(""));
+  const { out, err } = run(dir);
+  expect(err).toBe("");
+  expect(out).not.toContain("private-value");
+  expect(JSON.parse(out).presets.map((row: any) => row.effort)).toEqual(cases.map(([, , effort]) => effort));
+});
 
 test("reference starter choices and policy extensions remain launchable", () => {
   const text = readFileSync(join(root, "skills/tap/config/config.v3.toml"), "utf8");

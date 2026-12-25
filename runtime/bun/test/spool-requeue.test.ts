@@ -146,8 +146,29 @@ test("only this target on this registry is touched: a same-handle seat on anothe
   expect(meta("o1").escalated_at).toBe("2026-10-01T09:00:00Z");
 });
 
-test("other parks are not this recovery's: busy, unescalated or non-copy-mode entries are never listed", () => {
-  park("n1", { meta: { escalated_at: "" } });
+// Past its deadline the drain holds a copy-mode park without escalating it. Its schedule needs no
+// rewrite, only a live deliverer; one that cannot start leaves the park held for the next nudge.
+test("a held copy-mode park past its deadline gets a deliverer and keeps its metadata", () => {
+  park("h1", { meta: { escalated_at: undefined } });
+  const before = meta("h1");
+  expect(run({ observeMode: () => ({ status: "copy-mode" }) })).toEqual({ requeued: [], held: [{ id: "h1", why: "pane is still in copy mode" }] });
+  const failed = run({ spawn: () => false });
+  expect(failed.requeued).toEqual([]);
+  expect(failed.held[0]!.why).toContain("deliverer could not start");
+  expect(meta("h1")).toEqual(before);
+  rmSync(join(home, "spool", "h1.meta.json.reown"), { force: true });
+  expect(run()).toEqual({ requeued: [{ id: "h1", deliverer: "started" }], held: [] });
+  expect(meta("h1")).toEqual(before);
+  // The deliverer now owns the lease: another nudge reports it and starts no second one.
+  expect(run()).toEqual({ requeued: [{ id: "h1", deliverer: "running" }], held: [] });
+  expect(spawned).toEqual(["h1"]);
+  park("h2", { meta: { escalated_at: undefined } });
+  writeFileSync(join(home, "receipts", "h2.attempted"), "");
+  expect(run().held).toEqual([{ id: "h2", why: ".attempted evidence exists" }]);
+});
+
+test("other parks are not this recovery's: busy, not yet due or non-copy-mode entries are never listed", () => {
+  park("n1", { meta: { escalated_at: "", deadline_epoch: 5300 } });
   park("n2", { meta: { reason: "pending-input", reason_class: "busy" } });
   expect(run()).toEqual({ requeued: [], held: [] });
   expect(existsSync(join(home, "registry-events.log"))).toBe(false);
@@ -217,8 +238,10 @@ test("only a park that would requeue but for copy mode licenses the cancel, and 
   park("p3", { meta: { pane_id: "%999" } });
   park("p4", { fields: { recipient_instance: "i-old" } });
   park("p5", { meta: { escalated_at: "" } });
+  park("p6", { meta: { escalated_at: "", deadline_epoch: Math.floor(Date.now() / 1000) + 300 } });
   const before = meta("p1");
-  expect(copyModeCancelLicense(input)).toEqual(["p1"]);
+  // Held past its deadline licenses the cancel too; one still inside its deadline does not.
+  expect(copyModeCancelLicense(input)).toEqual(["p1", "p5"]);
   expect(copyModeCancelLicense({ ...input, authorizePane: () => "pane drifted" })).toEqual([]);
   expect(meta("p1")).toEqual(before);
   expect(events()).toBe("");

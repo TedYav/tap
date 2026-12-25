@@ -21,11 +21,19 @@ function runPluginCommand(host: PluginHost, home: string, args: string[], timeou
   if (host === "codex") env.CODEX_HOME = home;
   else if (physical(home) === physical(join(homedir(), ".claude"))) delete env.CLAUDE_CONFIG_DIR;
   else env.CLAUDE_CONFIG_DIR = home;
+  const started = performance.now();
   const result = spawnSync(executable, ["plugin", ...args, "--json"], {
     env,
     encoding: "utf8", timeout, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024,
   });
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") throw new Error(`${host} plugin ${args.join(" ")} timed out after ${timeout / 1000}s`);
+  // Only an explicit option rejection warrants the legacy, potentially remote
+  // listing. Share the original deadline and never retry a failed inventory.
+  if (host === "codex" && result.status === 2 && args[0] === "list" && args[1] === "--marketplace" && args[2] === TAP_MARKETPLACE
+    && /^error: unexpected argument '--marketplace' found/m.test(result.stderr)) {
+    const remaining = timeout - Math.ceil(performance.now() - started);
+    if (remaining > 0) return runPluginCommand(host, home, ["list"], remaining);
+  }
   if (result.error || result.status !== 0) throw new Error(`${host} plugin ${args.join(" ")} failed: ${result.error?.message || result.stderr.trim() || result.stdout.trim()}`);
   try { return JSON.parse(result.stdout); }
   catch {
@@ -47,7 +55,8 @@ export function uninstallPluginCommand(preview: boolean,
   const cache = new Map<string, { value: unknown } | { error: unknown }>();
   const checks = new Map<string, number>();
   return (host, home, args) => {
-    if (args.at(-1) !== "list") return mutate(host, home, args);
+    const listing = args[0] === "list" || (args[0] === "marketplace" && args[1] === "list");
+    if (!listing) return mutate(host, home, args);
     const key = JSON.stringify([host, home, args]);
     const prior = cache.get(key);
     if (prior && "error" in prior) throw prior.error;
@@ -70,7 +79,9 @@ export function uninstallPluginCommand(preview: boolean,
 
 function state(host: PluginHost, home: string, run: PluginCommand) {
   const markets = run(host, home, ["marketplace", "list"]) as any;
-  const plugins = run(host, home, ["list"]) as any;
+  // Skip Codex's remote catalog, but retain every installed sibling for
+  // relocation and removal. The optional-plugin report needs its own full list.
+  const plugins = run(host, home, host === "codex" ? ["list", "--marketplace", TAP_MARKETPLACE] : ["list"]) as any;
   const marketRows = host === "claude" ? markets : markets?.marketplaces;
   const pluginRows = host === "claude" ? plugins : plugins?.installed;
   if (!Array.isArray(marketRows) || !Array.isArray(pluginRows)) throw new Error(`${host} returned an unsupported plugin inventory`);

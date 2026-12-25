@@ -5,7 +5,7 @@
 // and no rung ever sends C-c: on an idle composer it can exit the harness.
 
 import { TapError } from "../context";
-import { approvalPrompt, codexHookTrust, detectAgentState } from "../agent-state";
+import { approvalPrompt, codexHookTrust, CODEX_HOOK_TRUST_REASON, detectAgentState } from "../agent-state";
 import { queuePrefix } from "../stuck-sentinel";
 import { opencodeSearchPanel, opencodeShellMode } from "../opencode-composer";
 
@@ -28,6 +28,7 @@ export const KNOWN_BLOCKERS: readonly KnownBlocker[] = [{
   // runtime/bun/test/fixtures/usage-limit-modal/). It replaces the composer; Esc cancels it (confirmed 2026-10-03: after a
   // usage limit Escape is safe).
   // Option 3 spends money and options 1-2 park the seat, so only Esc is ever sent.
+  // Claude Code 2.1.358 writes the closing hint in lowercase, so its case is not part of the match.
   id: "claude-weekly-usage-limit",
   harness: "claude",
   keys: ["Escape"],
@@ -41,7 +42,7 @@ export const KNOWN_BLOCKERS: readonly KnownBlocker[] = [{
     const third = at(/^\s*(?:❯\s*)?3\.\s+Switch to usage credits$/);
     const options = rows.filter(row => /^\s*(?:❯\s*)?\d+\.\s/.test(row)).length;
     return header >= 0 && first > header && second > first && third > second && options === 3
-      && /^\s*Enter to confirm · Esc to cancel$/.test(rows.at(-1) ?? "")
+      && /^\s*Enter to confirm · Esc to cancel$/i.test(rows.at(-1) ?? "")
       && rows.slice(0, header).some(row => /You've hit your weekly limit/.test(row));
   },
 }, {
@@ -63,7 +64,7 @@ function allowedBlocker(opts: LadderOptions, frame: string): KnownBlocker | null
 /** Recognized decisions and unknown modals: rung 1 presses nothing for these. */
 export function heldBlocker(harness: string, frame: string): string | null {
   if (harness === "opencode" && opencodeSearchPanel(frame)) return "close the OpenCode search menu with Escape";
-  if (codexHookTrust(harness, frame)) return "the Codex hook-trust dialog is a permission grant; answer it yourself";
+  if (codexHookTrust(harness, frame)) return CODEX_HOOK_TRUST_REASON;
   if (approvalPrompt(harness, frame)) return "an approval prompt is waiting for a decision";
   const state = detectAgentState(harness, frame);
   if (state.reason === "context_limit") return "Claude context is full; run tap compact <seat> from the seat's team";
@@ -282,14 +283,20 @@ function ladder(opts: LadderOptions, io: LadderIO, keyed: () => boolean): number
   return 0;
 }
 
+/** Why rung 2 keeps Enter back when a staged sentinel is visible but not provably alone. */
+export const STAGED_NOT_ALONE = "the composer holds more than the staged message, or TAP does not recognize its footer";
+
 /** The dry run's preview: the same reads, no effects. */
-export function previewLadder(opts: LadderOptions, frame: string, composer: ComposerRead, stagedSentinel: boolean): string[] {
+export function previewLadder(opts: LadderOptions, frame: string, composer: ComposerRead, stagedSentinel: boolean, withheld = false): string[] {
   const lines: string[] = [];
   const blocker = allowedBlocker(opts, frame);
   const hold = blocker ? null : heldBlocker(opts.harness, frame);
   if (blocker) lines.push(`rung 1: would dismiss ${blocker.id} (${blocker.keys.join(" ")}), then re-read the pane`);
   else if (hold) return [`rung 1: would hold: ${hold}; nothing would be sent`];
   else lines.push("rung 1: no blocker");
+  // The dismissal changes the screen, so this frame cannot say what rung 2 will find.
+  if (stagedSentinel && blocker) return [...lines, "rung 2: a staged sentinel is visible; its Enter depends on that re-read"];
+  if (stagedSentinel && withheld) return [...lines, `rung 2: would withhold Enter: ${STAGED_NOT_ALONE}`];
   if (stagedSentinel) return [...lines, "rung 2: would press Enter once on the staged sentinel"];
   lines.push("rung 2: no staged sentinel");
   if (!opts.deliver) return [...lines, "rung 3: skipped (--pane overrides the registered seat)"];

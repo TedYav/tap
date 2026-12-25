@@ -143,13 +143,13 @@ test("all six adapters preserve literal prompt bytes, streams, model and argv or
   const expected = (harness: string, model: string[]): string[] =>
     harness === "claude" ? ["--print", ...model, ...captureArgs(f, harness)]
     : harness === "codex" ? ["exec", "--color", "never", ...model, ...captureArgs(f, harness), "-"]
-    : harness === "opencode" ? ["run", ...model, ...captureArgs(f, harness), "--", prompt]
+    : harness === "opencode" ? ["run", ...model, "--title", "tap ask", ...captureArgs(f, harness)]
     : harness === "cursor" ? ["--print", "--mode", "ask", ...model, ...captureArgs(f, harness), "--", prompt]
     : harness === "hermes" ? [...model, ...captureArgs(f, harness), `--oneshot=${prompt}`]
     : [...model, ...captureArgs(f, harness), `--print=${prompt}`];
   try {
     for (const harness of ["claude", "codex", "opencode", "cursor", "hermes", "agy"]) for (const model of [[], ["--model", "named-tier"]]) {
-      const stdin = harness === "claude" || harness === "codex";
+      const stdin = ["claude", "codex", "opencode"].includes(harness);
       const result = run(f, ["ask", harness, "-f", path, ...model]);
       expect(result.status).toBe(0); expect(result.stdout).toBe("answer\0bytes\n"); expect(result.stderr).toStartWith("harness diagnostic\n");
       expect(result.stderr).toContain("no crew adoption command");
@@ -191,8 +191,9 @@ params.variant = "high"
       ["opencode", "--model", model],
     ]) {
       expect(run(f, ["ask", ...args, "-m", "ok"]).status).toBe(0);
+      expect(readFileSync(join(f.dir, "stdin"), "utf8")).toBe("ok");
       const extra = args[0] === "tuned" ? ["--agent", "review"] : [];
-      expect(argvOf(f)).toEqual(["run", "--model", model, ...extra, "--format", "json", "--", "ok"]);
+      expect(argvOf(f)).toEqual(["run", "--model", model, ...extra, "--title", "tap ask", "--format", "json"]);
     }
     unlinkSync(join(f.dir, "argv"));
     const result = run(f, ["ask", "conflict", "-m", "ok"], doors.bin, { TAP_JSON: "1" });
@@ -256,14 +257,47 @@ params.effort="high"
   } finally { f.close(); }
 });
 
-test("positional-prompt harnesses get a -- separator, so a leading-dash prompt stays the message", () => {
+test("a positional-prompt harness gets a -- separator, so a leading-dash prompt stays the message", () => {
   const f = fixture(); harnesses(f);
   try {
-    for (const [harness, head] of [["opencode", ["run"]], ["cursor", ["--print", "--mode", "ask"]]] as const) {
-      const result = run(f, ["ask", harness, "-m", "--not-a-flag"]);
+    const result = run(f, ["ask", "cursor", "-m", "--not-a-flag"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("answer\0bytes\n");
+    expect(argvOf(f)).toEqual(["--print", "--mode", "ask", ...captureArgs(f, "cursor"), "--", "--not-a-flag"]);
+  } finally { f.close(); }
+});
+
+// OpenCode 2.1.2 appends everything after `--` to a message that already holds it, then
+// quotes each part containing a space, so a prompt sent that way is stored twice (tap-cw1cb).
+test("OpenCode receives the prompt once, byte for byte, on stdin and never in argv", () => {
+  const f = fixture(); harnesses(f);
+  const prompt = '--not-a-flag "quoted words" and a back\\slash\nsecond line: café 😀\n';
+  const path = join(f.dir, "prompt"); writeFileSync(path, prompt);
+  try {
+    for (const body of [["-f", path], ["-m", prompt]]) {
+      const result = run(f, ["ask", "opencode", ...body]);
       expect(result.status).toBe(0);
-      expect(result.stdout).toBe("answer\0bytes\n");
-      expect(argvOf(f)).toEqual([...head, ...captureArgs(f, harness), "--", "--not-a-flag"]);
+      expect(readFileSync(join(f.dir, "stdin")).equals(Buffer.from(prompt))).toBe(true);
+      expect(argvOf(f)).toEqual(["run", "--title", "tap ask", "--format", "json"]);
+    }
+  } finally { f.close(); }
+});
+
+// An untitled OpenCode session sends its whole first message to a second model for a name (tap-2yo5p).
+test("OpenCode gets one title: the preset's own in either spelling, otherwise the fixed default", () => {
+  const f = fixture(); harnesses(f);
+  const preset = (name: string, title: string) => `[presets.${name}]\nharness = "opencode"\nparams.agent = "review"\nparams.title = ${title}\n`;
+  writeFileSync(join(f.dir, "config/tap/config.toml"), "version = 4\n"
+    + preset("named", '"blind round"') + preset("dashed", '"-blind"') + preset("off", "false") + preset("empty", "[]"));
+  try {
+    for (const [name, title] of [
+      ["named", ["--title", "blind round"]],
+      ["dashed", ["--title=-blind"]],
+      ["off", ["--title", "tap ask"]],
+      ["empty", ["--title", "tap ask"]],
+    ] as const) {
+      expect(run(f, ["ask", name, "-m", "ok"]).status).toBe(0);
+      expect(argvOf(f)).toEqual(["run", "--agent", "review", ...title, "--format", "json"]);
     }
   } finally { f.close(); }
 });

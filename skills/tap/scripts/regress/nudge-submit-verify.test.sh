@@ -167,8 +167,8 @@ printf '[[TAP v=0.2 from=claude to=codex id=nudge-ok kind=review path=/tmp/nudge
 grep -q 're-submitted' "$TAP_HOME/ok.out" || { echo "nudge-submit: success output missing" >&2; cat "$TAP_HOME/ok.out" >&2; exit 1; }
 [ ! -f "$FAKE_TMUX_STATE/input" ] || { echo "nudge-submit: sentinel did not clear" >&2; exit 1; }
 
-# 1a. (tap-owanr) TERMINAL work is never re-submitted, and the sentinel is left
-# alone. Residency stopped implying liveness when `tap withdraw` began leaving a
+# 1a. (tap-owanr) Cancelled or withdrawn work is never re-submitted, and the
+# sentinel is left alone. A settled one gets its Enter (tap-ufv3w). Residency stopped implying liveness when `tap withdraw` began leaving a
 # withdrawn payload resident in payloads/ so its recipient can read the
 # tombstone — so "the payload is there" no longer means "this work is owed".
 # nudge resolved the resident payload and pressed Enter at exit 0, re-submitting
@@ -195,6 +195,13 @@ for _case in withdrawn cancelled done; do
   esac
   : > "$FAKE_TMUX_STATE/events"
   printf '[[TAP v0.23 note %s]]' "$term_id" > "$FAKE_TMUX_STATE/input"
+  if [ "$_case" = done ]; then
+    "$TAP" nudge codex > "$TAP_HOME/term-done.out" 2>&1 || {
+      echo "nudge-submit: a settled line was refused" >&2; cat "$TAP_HOME/term-done.out" >&2; exit 1; }
+    [ ! -f "$FAKE_TMUX_STATE/input" ] && [ "$(grep -c '^enter$' "$FAKE_TMUX_STATE/events")" = 1 ] || {
+      echo "nudge-submit: a settled line did not get exactly one Enter" >&2; cat "$FAKE_TMUX_STATE/events" >&2; exit 1; }
+    continue
+  fi
   if "$TAP" nudge codex > "$TAP_HOME/term-$_case.out" 2>&1; then
     echo "nudge-submit: terminal ($_case) id was re-submitted instead of refused" >&2
     cat "$TAP_HOME/term-$_case.out" >&2; exit 1
@@ -493,7 +500,7 @@ grep -q 'submit-unverified' "$TAP_HOME/collapse.out" || { echo "nudge-submit: co
 # 3. Human text with no TAP sentinel is a no-op, not submitted.
 printf 'human draft' > "$FAKE_TMUX_STATE/input"
 "$TAP" nudge codex --pane fake-pane:0.0 >"$TAP_HOME/noop.out"
-grep -q 'no stuck sentinel' "$TAP_HOME/noop.out" || { echo "nudge-submit: no-op output missing" >&2; cat "$TAP_HOME/noop.out" >&2; exit 1; }
+grep -q 'no staged sentinel' "$TAP_HOME/noop.out" || { echo "nudge-submit: no-op output missing" >&2; cat "$TAP_HOME/noop.out" >&2; exit 1; }
 [ "$(cat "$FAKE_TMUX_STATE/input")" = "human draft" ] || { echo "nudge-submit: no-op submitted human text" >&2; exit 1; }
 
 # 4. Pane-gone maps to exit 3.

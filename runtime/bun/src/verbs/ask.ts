@@ -17,14 +17,15 @@ import { AskConversation } from "../ask-conversation";
 // promptFlag: the harness takes the prompt as that flag's VALUE (agy's Go-style
 // --print, hermes's argparse --oneshot), so the prompt rides the joined
 // `--flag=prompt` form, which a leading-dash prompt cannot deform. dashDash:
-// the harness takes the prompt as a positional (yargs, commander), so `--`
-// keeps a leading-dash prompt positional. The outer deadline below bounds every
-// adapter; no harness-native timeout flag is forwarded.
+// the harness takes the prompt as a positional (commander), so `--` keeps a
+// leading-dash prompt positional. OpenCode reads stdin instead: before 2.2.6,
+// `run -- <prompt>` stores the prompt twice, quoted (tap-cw1cb). The outer
+// deadline below bounds every adapter; no harness-native timeout flag is forwarded.
 type Adapter = { binary: string; args?: string[]; stdin?: boolean; suffix?: string[]; modelFirst?: boolean; promptFlag?: string; dashDash?: boolean };
 const ADAPTERS: Record<string, Adapter> = {
   claude: { binary: "claude", args: ["--print"], stdin: true },
   codex: { binary: "codex", args: ["exec", "--color", "never"], stdin: true, suffix: ["-"] },
-  opencode: { binary: "opencode", args: ["run"], dashDash: true },
+  opencode: { binary: "opencode", args: ["run"], stdin: true },
   cursor: { binary: "cursor-agent", args: ["--print", "--mode", "ask"], dashDash: true },
   hermes: { binary: "hermes", modelFirst: true, promptFlag: "--oneshot" },
   agy: { binary: "agy", promptFlag: "--print" },
@@ -205,9 +206,13 @@ async function invoke(parsed: Parsed, prompt: string, env: NodeJS.ProcessEnv, no
   const duration = askDuration(timeout), model = modelArgv(parsed.harness, parsed.model);
   const capture = new AskConversation(parsed.harness, parsed.ephemeral, bytes => { process.stdout.write(bytes); });
   const tail = adapter.promptFlag ? [`${adapter.promptFlag}=${prompt}`] : adapter.dashDash ? ["--", prompt] : [prompt];
+  // OpenCode names an untitled session by sending its whole first message to a second model, so an
+  // ask is titled unless its preset already does that. Not in adapter.args: those flags refuse a preset's.
+  const title = parsed.harness === "opencode" && !parsed.extra.some(arg => arg === "--title" || arg.startsWith("--title="))
+    ? ["--title", "tap ask"] : [];
   const args = [executable, ...(adapter.modelFirst ? model : []), ...(adapter.args ?? []),
     ...(parsed.ephemeral ? [parsed.harness === "claude" ? "--no-session-persistence" : "--ephemeral"] : []),
-    ...(adapter.modelFirst ? [] : model), ...parsed.extra, ...capture.args, ...(adapter.stdin ? adapter.suffix ?? [] : tail)];
+    ...(adapter.modelFirst ? [] : model), ...parsed.extra, ...title, ...capture.args, ...(adapter.stdin ? adapter.suffix ?? [] : tail)];
   if (args.some(arg => arg.includes("\0"))) { capture.close(); return fail("embedded null byte"); }
   const childEnv = { ...env };
   // A headless one-shot owns no seat: the invoker's harness identity and tmux pane pins must not

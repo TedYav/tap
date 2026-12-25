@@ -59,6 +59,19 @@ test("single resume uses the live owner's session, repeats without effects, and 
   } finally { await f.close(); }
 }, 45000);
 
+test("resume opens its window in the live owner's session when that session is named 0", async () => {
+  const f = crewFixture();
+  try {
+    expect(f.tmux("rename-session", "-t", "Adopt/parent", "0").status).toBe(0);
+    edit(f, doc => { Object.assign(doc.seats.parent, { session: "0", pane: "0:0.0" }); });
+    saved(f, "one");
+    const resumed = f.run(["crew", "resume", "one", "--json"]);
+    expect(resumed.status, resumed.stdout + resumed.stderr).toBe(0);
+    expect(f.seats().one).toMatchObject({ session: "0", status: "active" });
+    expect(f.read("list-windows", "-a", "-F", "#{session_name}:#{window_index}=#{window_name}").split("\n")).toEqual(["0:0=parent", "0:1=one"]);
+  } finally { await f.close(); }
+}, 45000);
+
 test("bulk resume after private server loss preserves each conversation in one offline-owner vessel and explicit owner retirement stops them", async () => {
   const f = crewFixture();
   try {

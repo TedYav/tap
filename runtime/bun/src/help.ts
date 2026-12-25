@@ -622,6 +622,7 @@ DESCRIPTION
     "",
     "DESCRIPTION",
     "  Scope: this project. Creates .tap/ and its team registry and enrolls the team in the machine index. Optional folder trust records this current directory in installed harnesses' user configuration; other machine settings belong to tap setup --machine.",
+    "  Check the team root with --dry-run. A team rooted at your home directory can include unrelated folders below it.",
     "",
     "  Idempotent bootstrap: an existing team is left untouched; the folder-trust offer still applies. Initializing a new team creates:",
     "    - .tap/ in the project, and a .tap/ entry in the Git root .gitignore",
@@ -632,6 +633,7 @@ DESCRIPTION
     "  Before enrolling a new root, it refuses preexisting_tap_state for a populated team registry or non-empty bus not owned by this machine's index, including launch and --dry-run. Inspect the named files and move the state aside; --yes does not bypass the refusal. Existing enrolled teams keep their state.",
     "  An ordinary unshared authority marker and empty payloads/receipts directories form an allowed retry skeleton after interrupted first initialization. Any other bus content remains refused.",
     "  --no-instructions skips the instruction file entirely, including with --yes. tap setup --repo refreshes a signpost later.",
+    "  Messages need a team root whose full path has no whitespace or ]. A different --team name cannot fix the path.",
     "  Every explicit init prints created/modified paths (including persistent lock files and missing parent directories), or no changes. A partial failure reports the writes that completed. Unchanged file contents are not listed as modified.",
     "  --dry-run resolves the same project, machine-index and accepted harness-trust targets without writing or acquiring locks. It assumes acceptance of terminal offers and any outside-Git consent; --yes includes trust without a terminal. Concurrent edits and later write/lock failures cannot be predicted.",
     "  The receipt gives manual undo steps for the delimited instruction block and the .tap/ ignore line this run added. There is no init --undo; uninstall does not remove those project edits.",
@@ -729,8 +731,9 @@ DESCRIPTION
     "    A Claude context_limit refusal also holds every rung, including in fan-out.",
     "    Run tap compact <seat> from that team to free context.",
     "  Rung 2, a stuck line: a complete TAP message line (sentinel) waiting in the input box gets",
-    "    exactly one Enter, and the run ends. With nothing stuck, a note parked while the pane was",
-    "    in copy mode is requeued if it provably never arrived.",
+    "    exactly one Enter, even if the message was already read or settled, and the run ends. A",
+    "    cancelled or withdrawn message is refused. With nothing stuck, a note parked while the",
+    "    pane was in copy mode is requeued if it provably never arrived.",
     "  Rung 3, a wake: the seat's interrupt key, then one doorbell line, submitted once:",
     "    [[TAP v0.23 nudge message=\"<recovery notice and optional context>\"]].",
     "    Legacy bare [[TAP v0.23 nudge]] remains readable.",
@@ -852,9 +855,11 @@ DESCRIPTION
     "  FAMILY is vendor lineage: the preset's `metadata.model_family`, else the vendor a claude, codex or agy harness implies, else `-`.",
     "  No saved presets is a normal empty state: launch directly with tap launch claude newcomer; tap setup --machine optionally saves presets. An unreadable, malformed or insecure catalog keeps its path and repair advice. Both cases exit 0 and print notices on stderr.",
     "  With --json it prints {ok, source, presets} and no notice; `family` is a string or null. source=null and presets=[] mean no catalog was readable, while a readable catalog holding zero presets keeps its source.",
+    "  Each JSON row includes saved effort (low, medium, high, xhigh, max) or null if absent or unrecognized. Descriptions and machine defaults never supply effort.",
     "",
     "EXAMPLES",
     "  tap presets",
+    "  tap presets --json",
     "  tap session launch <preset> [name]     launch one by name; a bare harness name works too",
   ),
   "provenance": lines(
@@ -1177,7 +1182,7 @@ SEE ALSO
     "",
     "  The full schema, a zero-preset example and the walkthrough: docs/EASY-MODE.md and the tap-setup skill.",
     "",
-    "  Harness guidance is user-level (./install.sh from the TAP primary); setup will not write a repo-level hook.",
+    "  The TAP installer sets up hooks for your account. Project setup adds no hooks and can remove TAP's retired project hook.",
     "  Claude and Codex use the complete tap plugin (tap:lead, tap:drive). Other hosts initially expose",
     "  tap, tap-in, tap-send, tap-escalate, tap-setup, tap-help, tap-extend, tap-walkthrough; fullKit controls their optional skills.",
     "  ./install.sh leaves disabled plugins unrefreshed. Codex refresh uses native add, which enables",
@@ -1499,6 +1504,8 @@ USAGE
 
 DESCRIPTION
   A reminder is stored on the team's bus and fired by a runner this verb confirms. Schedule from your registered pane; the target must be a registered seat, and me is you. <dur> is a positive integer plus s, m, h or d. --team selects that team's bus, registry and runner (you must be registered there; list needs no identity).
+
+  The runner is a window in one seat's tmux session, so it stops when that session closes or the machine restarts. Reminders are kept. The next tap remind or tap watch on starts it again, and anything overdue then fires.
 
 WAKE AT A TIME
   Give exactly one of --in <dur> or --at <epoch>; --every <dur> repeats it. -f - reads the body from stdin: use a quoted heredoc so backticks and $() stay literal.
@@ -1891,7 +1898,8 @@ PAGES["admin down"] = lines(
   "  and previously stopped seats stay out of the list. An unverified live",
   "  identity blocks the stop. TAP leaves the server and unrelated panes alone.",
   "",
-  "  In a terminal, tap admin down groups seats by team and lists blockers",
+  "  A terminal shows progress as TAP scans live panes and checks resume",
+  "  settings. The preview groups seats by team and lists blockers",
   "  last. With blockers, choose a scope before confirming the pane count.",
   "    [s] Skip     Stop only the ready panes.",
   "    [k] Kill     Include verified blocked panes, even without resume.",
@@ -2212,8 +2220,14 @@ DESCRIPTION
   before any effect. The pane's scrollback is kept. Environment overrides persist.
 
   --context and --ponytail expand to the seat's own settings: claude takes
-  CLAUDE_CODE_AUTO_COMPACT_WINDOW and CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=95; codex
-  takes -c model_context_window and -c model_auto_compact_token_limit (95%).
+  --autocompact (Claude Code 2.1.221 or later) and
+  CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=95; codex takes -c model_context_window and
+  -c model_auto_compact_token_limit (95%).
+  On claude, --context also unsets CLAUDE_CODE_AUTO_COMPACT_WINDOW: Claude gives
+  a usable value there priority over the flag, and while it is set /autocompact
+  changes nothing. With the flag, /autocompact can still resize the seat.
+  After -m -- (a message that is only --), harness flags are text for that
+  launch, so --context takes effect at the next relaunch.
   Any other harness refuses before any effect. Naming the same setting through
   --env, --unset-env or the -- tail refuses (launch_arg_invalid). They persist
   like --env and beat values the seat's preset set.
@@ -2261,8 +2275,9 @@ OPTIONS
                                      team repo and record it as launch_workdir
   --env KEY=VALUE, --unset-env KEY   repeatable; persisted
   --context <size>                   claude and codex: set the context window and compact
-                                     at 95% of it; sizes like 850k, 1M, 250000 (1M = 1000000);
-                                     persisted, replacing an earlier --context
+                                     at 95% of it; sizes like 850k, 1M, 250000 (1M = 1000000),
+                                     100k or more on claude; persisted, replacing an earlier
+                                     --context
   --ponytail <off|lite|full|ultra>   claude and codex: set PONYTAIL_DEFAULT_MODE; persisted.
                                      This flag has no effect if ponytail is not installed.
   --dry-run                          list what would be relaunched; nothing is replaced
@@ -2389,7 +2404,7 @@ const REGISTER_HELP = lines(
   "  enroll_failed), a name collision or an enrollment skipped after the root",
   "  stopped qualifying (which warns too), the warning's next step repeats the",
   "  same seat with your safe original options (never --fresh or --restore); a",
-  "  name collision first points at `tap admin retire <team>` or renaming a team.",
+  "  name collision first says how to give this folder its own team.",
   "  Index damage (invalid_flip, ambiguous_root) points at `tap doctor`, and a",
   "  temporary root at a sandbox TAP_INDEX_HOME.",
   "",

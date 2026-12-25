@@ -14,9 +14,9 @@ export interface TokenSample {
   observed_at: string | null;
   source: "codex_transcript" | "claude_transcript" | "opencode_store" | null;
   window_tokens: number | null;
-  window_source: "codex_reported_window" | "claude_process_env" | "default_1m" | "opencode_model" | null;
+  window_source: "codex_reported_window" | "claude_process_env" | "claude_process_arg" | "default_1m" | "opencode_model" | null;
   used_percent: number | null;
-  percent_source: "footer" | "codex_reported_window" | "claude_process_env" | "default_1m" | "opencode_model" | null;
+  percent_source: "footer" | "codex_reported_window" | "claude_process_env" | "claude_process_arg" | "default_1m" | "opencode_model" | null;
   unknown_reason: string | null;
   tuning: ObservedTuning | null;
   prompt_cache?: PromptCache | null;
@@ -152,14 +152,16 @@ export function readContextTokens(harness: string, sessionId: string, path: stri
   finally { if (fd !== undefined) closeSync(fd); }
 }
 
-export function withClaudeWindow(sample: TokenSample, value: string | null): TokenSample {
-  if (value === null) return {...sample, window_tokens: 1_000_000, window_source: "default_1m",
-    percent_source: "default_1m", used_percent: sample.input_tokens === null ? null : Math.round(sample.input_tokens / 1_000_000 * 100)};
+/** `source` names where the running process got the window: its environment, or its `--autocompact` argument.
+ * A seat with neither has no window here: Claude then uses saved settings or the model's own value, which the
+ * process does not show, so no default is substituted. */
+export function withClaudeWindow(sample: TokenSample, value: string, source: "env" | "arg" = "env"): TokenSample {
   // Noncanonical spellings and values outside the documented range remain unknown.
   if (sample.input_tokens === null || !value || !/^\d+$/.test(value)) return sample;
   const window = Number(value);
   if (!Number.isSafeInteger(window) || window < 100000 || window > 1000000) return sample;
-  return {...sample, window_tokens: window, window_source: "claude_process_env", percent_source: "claude_process_env",
+  const named = source === "arg" ? "claude_process_arg" : "claude_process_env";
+  return {...sample, window_tokens: window, window_source: named, percent_source: named,
     used_percent: Math.round(sample.input_tokens / window * 100)};
 }
 

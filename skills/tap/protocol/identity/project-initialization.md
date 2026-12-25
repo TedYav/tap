@@ -5,6 +5,13 @@ boundaries remain in [initial-launch setup](./initial-launch-fork-refusal-part-0
 
 Before a new enrollment, init refuses `preexisting_tap_state` when an unowned
 root already contains a populated canonical team registry or a non-empty bus.
+It refuses `team_moved` before any writes (including folder trust) when an
+existing team registry binds `team.worktree_root` to a different physical root
+or holds a malformed or relative `worktree_root` — both on a new enrollment
+(such as a moved project with empty seats) and when re-running init in an
+already-enrolled root whose acting registry binding drifted — naming both paths
+and a no-loss recovery without silently relocating, adopting, or deleting state.
+Symlink aliases resolving to the same physical root match.
 An empty bootstrap skeleton is allowed for retry after interrupted or failed
 first initialization: an ordinary unshared authority marker and empty
 `payloads/` and `receipts/` directories. Any other bus entry remains refused.
@@ -30,6 +37,12 @@ predict concurrent edits or later write/lock failures. Internal
 startup cache and pre-dispatch diagnostic recording so these cannot write before
 its receipt boundary. Bootstrap defers bus maintenance to later bus activity,
 rather than starting a worker that could write after init prints its receipt.
+
+When a new team would be rooted at the physical home directory, public
+`tap init` warns that other folders may select the same team. The preview
+includes this in `preview_note`. Apply warns on stderr before enrollment.
+An intentional home team is still allowed. Folder trust applies to the
+starting folder, which can differ from the team root.
 
 Receipts list actual completed changes after success or partial failure, or no
 changes; dry-run lists planned changes. An unchanged file's content is not a

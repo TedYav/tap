@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { spawnSync, spawn } from "node:child_process";
 
 import { acquirePaneLock } from "../src/panelock";
+import { harnessQueued, recipientState } from "../src/harness-queue";
 
 const roots: string[] = [];
 const readRunFile = (debug: string, id: string) => JSON.parse(readFileSync(join(debug, id, readdirSync(join(debug, id)).find(n => /^(run|state)\.json$/.test(n))!), "utf8"));
@@ -363,23 +364,71 @@ for (const [label, raw] of MALFORMED_DIGEST_RECORDS) {
   }, 20000);
 }
 
-test("an already-observed digest (.read, never .done) refuses by terminality", () => {
-  const f = digestFixture({ ...DIGEST_RECORD, items: [{ id: "m1", path: "payloads/m1.md" }] });
-  writeFileSync(join(f.root, "bus/receipts", `${DIGEST_ID}.read`), "{}\n");
+const enterCount = (f: ReturnType<typeof fixture>) => f.effects().split("\n").filter(key => key.endsWith(" Enter")).length;
+
+for (const suffix of ["read", "done"]) {
+  test(`a staged digest that already has .${suffix} gets one Enter and keeps its receipt`, () => {
+    const f = digestFixture(DIGEST_RECORD);
+    const path = join(f.root, "bus/receipts", `${DIGEST_ID}.${suffix}`);
+    writeFileSync(path, "{}\n");
+    const result = f.run();
+    expect(result.status, result.stderr).toBe(0);
+    expect(enterCount(f)).toBe(1);
+    expect(readFileSync(path, "utf8")).toBe("{}\n");
+  }, 20000);
+}
+
+// A settled line left in the box blocks later mail (tap-ufv3w). The frame is minimized from Codex 0.177.3.
+const SETTLED_ID = "sender-20260907T000000Z-abcd";
+const SETTLED_WIRE = `[[TAP v0.23 note ${SETTLED_ID} preview="Fixture"]]`;
+const DONE = JSON.stringify({ id: SETTLED_ID, status: "done", via: "read", by: "peer", at: "2026-12-12T21:14:57Z" });
+function settledFixture(input = SETTLED_WIRE): ReturnType<typeof fixture> {
+  const f = fixture();
+  const divider = "\x1b[38;2;128;128;128m" + "─".repeat(100);
+  writeFileSync(join(f.root, "state/frame"), [divider, `\x1b[1m\x1b[39m›\x1b[0m ${input}`, divider,
+    "\x1b[39m  \x1b[38;2;114;212;231mGPT-6.3-Astra high fast\x1b[39m · Context 61% left", "  tab to queue message", ""].join("\n"));
+  writeFileSync(join(f.root, "bus/receipts", `${SETTLED_ID}.done`), DONE);
+  return f;
+}
+
+test("a settled note still in the box gets one Enter and stays settled", () => {
+  const f = settledFixture();
   const result = f.run();
-  expect(result.status).toBe(1);
-  expect(result.stderr).toContain(".read exists");
-  expect(f.effects()).toBe("");
+  expect(result.status, result.stderr).toBe(0);
+  expect(enterCount(f)).toBe(1);
+  expect(readFileSync(join(f.root, "state/frame"), "utf8")).toBe("› \n");
+  expect(readFileSync(join(f.root, "bus/receipts", `${SETTLED_ID}.done`), "utf8")).toBe(DONE);
 }, 20000);
 
-test("an already-settled digest refuses by terminality", () => {
-  const f = digestFixture(DIGEST_RECORD);
-  writeFileSync(join(f.root, "bus/receipts", `${DIGEST_ID}.done`), "{}\n");
+test("a settled note that Codex queues mid-turn stays settled", () => {
+  const f = settledFixture();
+  writeFileSync(join(f.root, "state/after-enter"), queuedFrame(SETTLED_WIRE));
   const result = f.run();
-  expect(result.status).toBe(1);
-  expect(result.stderr).toContain("already settled");
-  expect(f.effects()).toBe("");
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("queued in harness");
+  expect(enterCount(f)).toBe(1);
+  const bus = join(f.root, "bus");
+  expect(recipientState(bus, SETTLED_ID).state).toBe("settled");
+  expect(harnessQueued(bus, SETTLED_ID)).toBe(false);
+  expect(readFileSync(join(bus, "receipts", `${SETTLED_ID}.done`), "utf8")).toBe(DONE);
 }, 20000);
+
+test("a settled note with other text in the box gets no Enter", () => {
+  const f = settledFixture(`${SETTLED_WIRE}\n  and one more thing`);
+  expect(f.run().status).not.toBe(0);
+  expect(enterCount(f)).toBe(0);
+}, 20000);
+
+for (const [via, message] of [["withdrawn", "was withdrawn by its sender"], ["cancelled", "already terminal (via: cancelled)"]] as const) {
+  test(`a settled note later ${via} still refuses with no key`, () => {
+    const f = settledFixture();
+    writeFileSync(join(f.root, "bus/receipts", `${SETTLED_ID}.cancelled`), JSON.stringify({ id: SETTLED_ID, status: "cancelled", via }));
+    const result = f.run();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(message);
+    expect(f.effects()).toBe("");
+  }, 20000);
+}
 
 for (const harness of ["zsh", "unknown-harness"]) {
   test(`report-only captures ${harness} without applying acting-mode harness gates`, () => {
@@ -446,7 +495,7 @@ test("a recorded read that hangs trips the shared tmux deadline through the publ
 }, 30000);
 
 test("non-regular payload and receipt kinds follow the regular-file predicate; an empty --pane refuses first", () => {
-  const f = fixture(); mkdirSync(join(f.root, "bus/receipts/sender-20260907T000000Z-abcd.done"));
+  const f = fixture(); mkdirSync(join(f.root, "bus/receipts/sender-20260907T000000Z-abcd.cancelled"));
   const ok = f.run(); expect(ok.status).toBe(0); expect(ok.stdout).toContain("re-submitted");  const g = fixture(); rmSync(join(g.root, "bus/payloads/sender-20260907T000000Z-abcd.md")); mkdirSync(join(g.root, "bus/payloads/sender-20260907T000000Z-abcd.md"));
   const no = g.run(); expect(no.status).toBe(1); expect(no.stderr).toContain("no payload on"); expect(g.effects()).toBe("");
   const empty = fixture().run("--pane", ""); expect(empty.status).toBe(1); expect(empty.stderr).toContain("--pane needs a value");

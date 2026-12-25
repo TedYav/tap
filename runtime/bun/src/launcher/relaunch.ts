@@ -1,6 +1,6 @@
 import { LaunchInterrupted, withLaunchSignals } from "./transaction";
 import { applyOverrides, type Overrides } from "./overrides";
-import { expandSugar, parseContextSize, parsePonytailMode, refuseSugarConflicts, withSugar, type LaunchSugar } from "./launch-sugar";
+import { describeSugar, expandSugar, parseContextSize, parsePonytailMode, refuseSugarConflicts, withSugar, type LaunchSugar } from "./launch-sugar";
 import { TapError } from "../context";
 import { loadGlobalRegistry } from "../index-home";
 import { teamRegistryRefusal } from "../register-authority";
@@ -242,7 +242,7 @@ export async function relaunch(options: Options, deps = { context: relaunchConte
     ? `${options.dryRun ? "Would relaunch" : "Relaunching"} ${selected.length} active ${label} ${where}\n`
     : `No active ${label} ${where}; nothing to relaunch.\n`);
   if (sugar && options.dryRun && !options.json && selected.length) {
-    deps.write(`  would apply ${[...Object.entries(sugar.env).map(([key, value]) => `${key}=${value}`), ...sugar.tail].join(" ")}\n`);
+    deps.write(`  ${describeSugar(sugar)}\n`);
   }
   // Crew rows have no conversation to resume.
   const durable = selected.filter(m => !isCrewRow(m));

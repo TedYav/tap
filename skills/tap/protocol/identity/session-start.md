@@ -23,6 +23,11 @@ binding stays old, and an unbound launch stays unbound. A later valid hook or
 explicit `tap in` can bind; `tap team refresh` does not capture a new harness
 session id. Explicit registration keeps its existing checks.
 
+TAP installs the Codex SessionStart hook for `startup`, `resume`, `clear`,
+`compact` and `fork`. A fork binds the child's own `session_id` when Codex
+dispatches the hook. The pane can appear before the first turn runs the hook.
+Until the child has an ID, `tap session relaunch` refuses to resume it.
+
 Codex SessionStart first requires a nonempty string `transcript_path` in its
 payload. Otherwise it exits successfully with no output, before launch-evidence
 resolution, registration, tracing or context injection. Internal memory workers

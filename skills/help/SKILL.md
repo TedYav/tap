@@ -39,9 +39,11 @@ is a receipt.
 
 Triggers to notice on the way, each stated to the person when it fires:
 
-- **This seat is outside tmux.** TAP binds a tmux pane, and SessionStart is silent outside one. The
-  person opens tmux, starts the harness again inside it, and runs `/tap:help` again there; this
-  conversation does not follow them.
+- **This seat is outside tmux.** TAP needs a tmux pane. If the person wants to
+  keep a Claude Code or Codex conversation, follow
+  [the resume guide](../../docs/GETTING-STARTED.md#bring-an-existing-conversation-into-a-named-seat)
+  from the same project. Otherwise start a fresh chat in tmux. Confirm
+  `tap whoami` there before sending anything.
 - **The project has no team yet.** Ask before creating one. When setup offers a saved
   ask-or-automatic preference, record the answer there, never by hand; until it does, this is a
   one-time consent.

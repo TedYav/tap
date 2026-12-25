@@ -10,6 +10,7 @@ import {
 } from "../src/verbs/nudge-ladder";
 
 const MODAL = readFileSync(join(import.meta.dir, "fixtures/usage-limit-modal/pane-plain.txt"), "utf8");
+const MODAL_LOWERCASE_HINT = readFileSync(join(import.meta.dir, "fixtures/usage-limit-modal/pane-plain-2.1.358.txt"), "utf8");
 const IDLE = "❯ \n";
 const WIRE = "[[TAP v0.23 nudge]]";
 
@@ -71,6 +72,7 @@ test("no rung of any harness can send C-c: the interrupt table and every recorde
 
 test("the captured weekly-usage modal is recognized only on Claude, from its bounded bottom region", () => {
   expect(matchBlocker("claude", MODAL)?.id).toBe("claude-weekly-usage-limit");
+  expect(matchBlocker("claude", MODAL_LOWERCASE_HINT)?.id).toBe("claude-weekly-usage-limit");
   expect(matchBlocker("codex", MODAL)).toBeNull();
   // The same words in transcript history above an ordinary composer are not the modal.
   expect(matchBlocker("claude", MODAL + "\n" + "─".repeat(20) + "\n❯ \n")).toBeNull();
@@ -124,6 +126,10 @@ test("an unknown dialog, an approval prompt and Codex hook trust get no key at a
     const p = pane({ frames: [frame] });
     const error = thrown(() => runLadder(opts(harness), p.io));
     expect(error.errorClass).toBe("blocker_held");
+    if (frame === state("codex/hook-trust.txt")) {
+      expect(error.detail).toContain("operator");
+      expect(error.detail).toContain("tap attach <seat>");
+    }
     expect(p.effects).toEqual([]);
   }
 });
@@ -208,6 +214,7 @@ test("the dry-run preview names each rung's would-be action and presses nothing"
     `rung 3: would interrupt with Escape, then type and submit ${WIRE}`,
   ]);
   expect(previewLadder(opts("codex"), IDLE, { kind: "ready" }, true).at(-1)).toBe("rung 2: would press Enter once on the staged sentinel");
+  expect(previewLadder(opts("codex"), IDLE, { kind: "draft" }, true, true).at(-1)).toStartWith("rung 2: would withhold Enter: ");
   expect(previewLadder(opts("cursor"), IDLE, { kind: "ready" }, false).at(-1)).toContain("+5000 ms and +200 ms");
 });
 
@@ -323,6 +330,19 @@ test("only explicit aggressive recovery dismisses an empty OpenCode palette", ()
   expect(runLadder(options, p.io)).toBe(0);
   expect(p.effects.map(e => e.keys)).toEqual([["Escape"], ["-l", WIRE], ["Enter"]]);
   expect(p.stagedReobserve()).toBe(true);
+});
+
+test("the dry run predicts nothing about a staged sentinel until its blocker is dismissed", () => {
+  const options = opts("opencode", { allowPalette: true });
+  const behind = palette.replace("  ┃\n", `  ┃  ${WIRE}\n`);
+  expect(behind).toContain(WIRE);
+  for (const withheld of [true, false]) {
+    const plan = previewLadder(options, behind, { kind: "unreadable" }, true, withheld);
+    expect(plan).toHaveLength(2);
+    expect(plan[0]).toContain("would dismiss opencode-commands");
+    expect(plan[1]).toContain("depends on that re-read");
+    expect(plan.join("\n")).not.toMatch(/would (press|withhold) Enter/);
+  }
 });
 
 test("changed, typed, unpainted and ambiguous filters get no key", () => {

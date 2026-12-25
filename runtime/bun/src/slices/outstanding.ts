@@ -1,7 +1,7 @@
 import { lockRoot } from "../panelock";
 import { retryRecords } from "../retry";
 import { readDisplayState } from "../spool-readiness";
-import { backlogThresholds, spoolBacklog } from "../spool-backlog";
+import { backlogReport, backlogThresholds } from "../spool-backlog";
 import { queueExplanation } from "../queue-explanation";
 import { unresolvedInjection } from "../submit-phase";
 import { unverifiedCanonical } from "../delivery-custody";
@@ -160,10 +160,12 @@ function scanOutstanding(ctx: Pick<Context, "bus" | "team" | "registryPath">, me
     }
     return readAnswers.get(parent) ?? [];
   };
-  type Row = { item: Record<string, any>; human: string; spool: boolean; held: boolean };
+  type Row = { item: Record<string, any>; human: string };
   const rows: Row[] = [];
   const openAsks: { id: string; row: Row; answered: () => string[] }[] = [];
-  const openIds: string[] = [], nudgeTarget = new Map<string, string>(), targets = new Set<string>();
+  const openIds: string[] = [], nudgeTarget = new Map<string, string>();
+  type Backlog = { target: string; display: string; parks: { id: string; meta: Record<string, unknown> }[] };
+  const backlogs = new Map<string, Backlog>();
   let quarantined = 0, degraded = 0;
   const ladder = (id: string) => `Delivery not confirmed. Inspect with tap show ${id}; if it is still unread, tap resend ${id} rings it again under the same id.`;
   const add = (id: string, path: string, parked: boolean) => {
@@ -216,13 +218,21 @@ function scanOutstanding(ctx: Pick<Context, "bus" | "team" | "registryPath">, me
     if (crossWorktree) item.cross_worktree = true;
     const reply = field("reply");
     const obligation = !reply || reply === "expected" ? "ask" : reply === "settle-only" ? "note" : `unsanctioned reply:${reply}`;
-    let suffix = "", held = false;
+    let suffix = "";
     if (parked) {
       const meta = json(join(spool, `${id}.meta.json`));
-      held = meta.policy === "autosettle";
+      const held = meta.policy === "autosettle";
       const reason = meta.reason || (held ? "auto-settle" : "unknown");
       item.status = held ? "spooled-for-digest" : "spooled"; item.reason = reason;
-      if (!foreign) targets.add(to);
+      // Only aggregate this scan's own eligible parks. A bare-handle rescan
+      // can import another sender instance or hide delegated obligations.
+      if (!foreign && !adopted && !held && (team || field("cross_worktree") !== "true") && to && meta.target === to && file(path)
+          && (!meta.to_team || meta.to_team === (team || busTeam))) {
+        const key = JSON.stringify([team || busTeam, to, field("recipient_instance")]);
+        const group: Backlog = backlogs.get(key) ?? { target: to, display: relay ? display : to, parks: [] };
+        group.parks.push({ id, meta });
+        backlogs.set(key, group);
+      }
       if (!machine) suffix = `  ${held ? "spooled for digest (auto-settle: no wake; the courier settles it when the doorbell lands)" : `spooled (reason: ${reason})`}. ${ladder(id)} [${displayState(ctx.bus.home, id)}]`;
     } else {
       openIds.push(id);
@@ -251,7 +261,7 @@ function scanOutstanding(ctx: Pick<Context, "bus" | "team" | "registryPath">, me
     // Answer notes are matched after every row is known (see answerFloor).
     if (!parked && obligation === "ask") item.answered_by = undefined;
     if (age !== null) item.age_seconds = age;
-    const row = { item, human: `${id}  ${display}  ${obligation}  ${age ?? "?"}s${adopted ? ` [outbound from ${adopted}, delegated visibility only]` : ""}${note}${suffix}`, spool: parked, held };
+    const row = { item, human: `${id}  ${display}  ${obligation}  ${age ?? "?"}s${adopted ? ` [outbound from ${adopted}, delegated visibility only]` : ""}${note}${suffix}` };
     rows.push(row);
     if (!parked && obligation === "ask") openAsks.push({ id, row, answered: () => answersFor(id).filter(answer => {
         const other = (key: string) => envelopeField(answer.raw, key) ?? "";
@@ -283,9 +293,15 @@ function scanOutstanding(ctx: Pick<Context, "bus" | "team" | "registryPath">, me
   if (quarantined) (machine ? writeErr : writeOut)(`tap outstanding: quarantined ${quarantined} malformed outbound payload(s) to ${ctx.bus.payloadsDir}/.quarantine (bytes preserved; inspect with tap show <id>)\n`);
   if (degraded) writeErr(`tap outstanding: WARNING: ${degraded} malformed payload(s) could not be fully quarantined (moved without a generation mark, or not moved at all) — inspect ${ctx.bus.payloadsDir}/.quarantine and run tap doctor\n`);
   const conditions: Record<string, any>[] = [], collapse = new Set<string>();
-  for (const target of targets) {
-    try { const c = spoolBacklog(spool, target, me, undefined, ...backlogThresholds()); if (c.condition) { conditions.push(c); collapse.add(target); } } catch { /* best effort diagnostic, as on Bash */ }
-  }
+  try {
+    const thresholds = backlogThresholds(), now = Math.floor(Date.now() / 1000);
+    for (const { target, display, parks } of backlogs.values()) {
+      const condition = backlogReport(parks, target, now, ...thresholds, display);
+      if (!condition.condition) continue;
+      conditions.push(condition);
+      for (const id of condition.ids) collapse.add(id);
+    }
+  } catch { /* Invalid diagnostic thresholds leave individual sends visible. */ }
   const events = text(join(ctx.bus.home, "registry-events.log"));
   for (const kind of ["redelivery_stopped", "send_unverified"]) for (const id of openIds) {
     // A same-id retry that went unverified stops the same ladder under its own action.
@@ -305,7 +321,7 @@ function scanOutstanding(ctx: Pick<Context, "bus" | "team" | "registryPath">, me
         : `direct send ${id} could not confirm submission — the sentinel may still be sitting unsubmitted in the recipient's input line. The payload is canonical and the peer may already have received it some other way: this reports the SUBMIT going unconfirmed, and says nothing either way about whether it was received`,
       remedy: kind === "redelivery_stopped" ? `tap poll on their side, or tap nudge ${peer}` : `tap nudge ${peer}` });
   }
-  const visible = rows.filter(r => !(r.spool && !r.held && collapse.has(r.item.to)));
+  const visible = rows.filter(r => !collapse.has(r.item.id));
   let footer = "";
   if (openIds.some(id => receipts.has(`${id}.sent`) && json(ctx.bus.sentPath(id)).delivery !== "poll")) footer += "tap outstanding: turn unconfirmed on injected sends — submitted to pane; recipient seat-side processing unverified. The courier verified the sentinel left the input band, not that a turn began.\n";
   if (!foreign && rows.some(({ item }) => !item.adopted_from && (stale || item.age_seconds >= 3600))) {

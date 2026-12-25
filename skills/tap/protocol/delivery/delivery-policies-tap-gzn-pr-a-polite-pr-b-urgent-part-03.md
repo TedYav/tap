@@ -19,8 +19,18 @@ to settle with.
 `deadline_source=readiness-gate`, a marker minted by the branch that assigns the default deadline —
 i.e. by the code that decides a park belongs to this mechanism at all. Every other park keeps its
 historical arc verbatim: `escalated_at` is still set, the watcher's human alert still fires, and the entry
-**stays parked for human disposition**. That covers `safety_gate` above all, and also every park
-carrying a deadline from somewhere else — a polite park's `timeout + 60`, an explicit grace window.
+**stays parked for human disposition**. That covers every park carrying a deadline from somewhere
+else — a polite park's `timeout + 60`, an explicit grace window — and a `safety_gate` park that
+cannot deliver on its own.
+
+**A copy-mode park is held, not escalated.** Scrolling is not evidence that a message cannot be
+delivered. While the recipient is present and no attempt may have happened, a park with
+`reason=copy-mode` and no `deadline_source` stays live past its deadline without `escalated_at`, and
+its waiter keeps checking. It delivers through its original attempt license when the pane is ready.
+In a watched team the human alert still fires once, recorded as `human_escalated_at`, because nobody
+may be at a pane left scrolled. An urgent message held past its deadline keeps its urgent line but
+no longer interrupts, because the seat may be on different work. A recipient that is gone or unsafe,
+a possible attempt, a polite park, a retry row and the watcher's own probe keep the escalation.
 
 **Why the selector is a minted marker and not a class.** The first version of this scope said
 `reason_class = busy`, which OVER-SELECTS: the reason classifier (`reasonClass`, `runtime/bun/src/spool-publication.ts`) maps copy-mode to `safety_gate`
@@ -31,8 +41,10 @@ narrower and still a proxy — a classification maintained elsewhere, which the 
 added to that family would silently re-widen. A marker minted at the point of decision cannot drift,
 because the predicate and the decision are the same line of code.
 
-This preserves the standing invariant stated above: *a `safety_gate` entry is never
-deadline-clobberable and escalates safely instead.* A safety-gate park is deferred precisely because
+This preserves the standing invariant: *a `safety_gate` entry is never deadline-clobberable.* Busy
+looks at a held copy-mode park never count toward a forced attempt. A draft left in the composer
+follows the ordinary draft setting, for one message or a digest: only the pane's own expired draft
+clock permits the delivery, never the park's deadline. A safety-gate park is deferred precisely because
 a HUMAN must clear the pane, so discarding its retry state on a sender wake would leave nothing to
 deliver at the moment they finally do — a held entry silently becoming a dropped one, in the one
 class where holding is the property. A readiness-gate park is the opposite case: nobody is coming, so

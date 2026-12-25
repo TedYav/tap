@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { installSkillPlugin, removeSkillPlugin, uninstallPluginCommand, RETAINED_LISTING, TAP_MARKETPLACE, TAP_PLUGIN, type PluginCommand, type PluginHost } from "../src/install-skill-plugin";
+import { installSkillPlugin, removeSkillPlugin, skillPluginReady, uninstallPluginCommand, RETAINED_LISTING, TAP_MARKETPLACE, TAP_PLUGIN, type PluginCommand, type PluginHost } from "../src/install-skill-plugin";
 import { aliasBody, PUBLIC_SKILLS } from "../src/skill-policy";
 import { installSkillLinks } from "../src/install-skill-links";
+import { keptToolsAndPlugins } from "../src/uninstall-kept";
 import { generateSkillPlugin } from "../src/skill-plugin";
 import { fakePluginClis } from "./support/native-plugins";
 const original = { ...process.env }, roots: string[] = [];
@@ -109,7 +110,7 @@ for (const host of ["claude", "codex"] as const) {
   test(`${host}: foreign marketplace is refused before any write`, () => {
     const f = fixture(host); f.data.source = "/foreign";
     expect(f.install).toThrow("another source"); expect(existsSync(f.manifest)).toBe(false);
-    expect(f.calls).toEqual([["marketplace", "list"], ["list"]]);
+    expect(f.calls).toEqual([["marketplace", "list"], host === "codex" ? ["list", "--marketplace", TAP_MARKETPLACE] : ["list"]]);
   });
   test(`${host}: existing registration is not adopted and disabled state is preserved`, () => {
     const f = fixture(host); f.data.source = repo; f.data.installed = true; f.data.enabled = false;
@@ -183,6 +184,79 @@ test("a release path and a stale journal never authorize relocating a foreign so
   expect(readFileSync(f.manifest, "utf8")).toBe(before);
 });
 
+test("Codex preview keeps other TAP marketplace members and reports optional plugins from a separate listing", () => {
+  const f = fixture("codex"); f.install(); f.data.foreign = true; f.calls.length = 0;
+  const preview = uninstallPluginCommand(true, (host, home, args, timeout) => {
+    expect(timeout).toBe(2_000);
+    if (args.join(" ") === "list") {
+      f.calls.push(args);
+      return { installed: [{ pluginId: "ponytail@ponytail" }] };
+    }
+    return f.run(host, home, args);
+  }, () => { throw new Error("unexpected mutation"); });
+  const plugin = f.entries().find((entry: any) => entry.kind === "native-plugin");
+  const market = f.entries().find((entry: any) => entry.kind === "native-marketplace");
+  expect(removeSkillPlugin(plugin, true, preview)).toBe("removed");
+  expect(removeSkillPlugin(market, true, preview, new Set([plugin.path]))).toBe("preserved marketplace with installed plugins");
+  const kept = keptToolsAndPlugins({ CODEX_HOME: f.home, CLAUDE_HOME: join(f.root, "absent") }, preview);
+  expect(kept.join("\n")).toContain("optional codex plugin ponytail@ponytail");
+  expect(f.calls).toEqual([["marketplace", "list"], ["list", "--marketplace", TAP_MARKETPLACE], ["list"]]);
+});
+
+// Exercise the actual argv, JSON parser and timeout with a private executable.
+function stubCodex(home: string, scoped: string) {
+  const bin = join(home, "bin"); mkdirSync(bin);
+  process.env.PATH = bin + ":" + process.env.PATH;
+  writeFileSync(join(home, "markets.json"), JSON.stringify({ marketplaces: [{ name: TAP_MARKETPLACE, marketplaceSource: { sourceType: "local", source: repo } }] }));
+  writeFileSync(join(bin, "codex"), `#!/bin/sh
+echo "$*" >> "$CODEX_HOME/calls"
+case "$*" in
+  "plugin marketplace list --json") cat "$CODEX_HOME/markets.json" ;;
+  "plugin list --marketplace tap-marketplace --json") ${scoped} ;;
+  "plugin list --json") echo '{"installed":[{"pluginId":"tap@tap-marketplace","enabled":false}]}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  return () => readFileSync(join(home, "calls"), "utf8").trim().split("\n");
+}
+
+test("Codex readiness checks the source and scoped registration even when the plugin is disabled", () => {
+  const f = fixture("codex");
+  const calls = stubCodex(f.home, `echo '{"installed":[{"pluginId":"tap@tap-marketplace","enabled":false}]}'`);
+  expect(skillPluginReady(repo, "codex", f.home)).toBe(true);
+  expect(calls()).toEqual(["plugin marketplace list --json", "plugin list --marketplace tap-marketplace --json"]);
+  expect(skillPluginReady("/foreign", "codex", f.home)).toBe(false);
+});
+
+test("an older Codex rejecting --marketplace can still report a disabled registration", () => {
+  const f = fixture("codex");
+  const calls = stubCodex(f.home, `echo "error: unexpected argument '--marketplace' found" >&2; exit 2`);
+  installSkillPlugin(repo, "codex", f.home, () => {});
+  expect(calls().slice(0, 3)).toEqual(["plugin marketplace list --json", "plugin list --marketplace tap-marketplace --json", "plugin list --json"]);
+  expect(existsSync(f.manifest)).toBe(false);
+});
+
+test("Codex inventory failure leaves registration unconfirmed without a global retry or native writes", () => {
+  const f = fixture("codex");
+  const calls = stubCodex(f.home, 'echo "marketplace snapshot unavailable" >&2; exit 2');
+  const result = Bun.spawnSync([process.execPath, join(repo, "runtime/bun/src/install-skill-links.ts"), "install", repo, "Codex", f.home],
+    { env: { ...process.env, PATH: join(f.home, "bin") + ":/usr/bin:/bin" } });
+  expect(result.exitCode).toBe(0);
+  const warning = result.stderr.toString();
+  expect(warning).toContain("Codex TAP plugin registration could not be confirmed");
+  expect(warning).toContain("marketplace snapshot unavailable");
+  expect(calls()).toEqual(["plugin marketplace list --json", "plugin list --marketplace tap-marketplace --json"]);
+  expect(f.entries().some((entry: any) => entry.kind.startsWith("native-"))).toBe(false);
+});
+
+test("a hung scoped Codex listing times out once in preview and never retries globally", () => {
+  const f = fixture("codex"); f.install();
+  const calls = stubCodex(f.home, "exec sleep 4");
+  const preview = uninstallPluginCommand(true);
+  for (const entry of f.entries()) expect(removeSkillPlugin(entry, true, preview)).toMatch(/^unverified plugin registration .*timed out after 2s/);
+  expect(calls()).toEqual(["plugin marketplace list --json", "plugin list --marketplace tap-marketplace --json"]);
+}, 10_000);
+
 test("preview shares one plugin inventory with later entries and keeps a failed read bounded", () => {
   const installs: string[] = [];
   const preview = uninstallPluginCommand(true, (host, home, args) => {
@@ -211,11 +285,12 @@ test("apply gives the native inventory time to finish and rechecks after a mutat
   }, () => ({}));
   const preview = makeRun(true);
   const apply = makeRun(false);
-  preview("codex", home, ["list"]);
-  preview("codex", home, ["list"]);
-  apply("codex", home, ["list"]);
+  const list = ["list", "--marketplace", TAP_MARKETPLACE];
+  preview("codex", home, list);
+  preview("codex", home, list);
+  apply("codex", home, list);
   apply("codex", home, ["remove", TAP_PLUGIN]);
-  apply("codex", home, ["list"]);
+  apply("codex", home, list);
   expect(budgets).toEqual([2_000, 120_000, 120_000]);
 });
 

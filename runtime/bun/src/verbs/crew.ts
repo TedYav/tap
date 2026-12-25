@@ -263,7 +263,7 @@ async function cmdCrewAdd(argv: string[], scriptsDir: string): Promise<number> {
   if (!driverSession) throw new TapError(1, "not_in_tmux", "run tap crew add from the driver tmux session", "caller tmux session is not observable");
 
   // The crew's login shell enters crewCwd by path; tmux itself starts it in $HOME (tmux-spawn-cwd.ts).
-  const paneId = runTmux(["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", driverSession, "-n", handle,
+  const paneId = runTmux(["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", `${driverSession}:`, "-n", handle,
     "-c", stableSpawnCwd(process.env), inWorkdir(crewCwd, 'exec "$SHELL" -l')]);
   process.stderr.write(paneId.stderr);
   if (paneId.code !== 0) throw new TapError(1, "tmux_error", "check the caller session and --cwd", "could not create crew window");

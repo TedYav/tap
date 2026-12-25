@@ -171,5 +171,42 @@ with tempfile.TemporaryDirectory(prefix='tap-install-concurrent.') as tmp:
     assert done7.returncode == 1, f'stale-guard lock must refuse: {done7.returncode}\n{done7.stderr}'
     assert 'install.lock.reclaim' in done7.stderr and 'remove' in done7.stderr, done7.stderr
 
+    # An unusable home lock path is not evidence that another install is running.
+    # Reuse the checkout with distinct homes and the same redirected destinations.
+    for scenario in ('parent-file', 'lock-file', 'dangling-link', 'read-only-home', 'read-only-parent'):
+        home = scope7 / scenario
+        home.mkdir()
+        parent, lock = home / '.tap', home / '.tap' / 'install.lock'
+        if scenario == 'parent-file':
+            parent.write_text('personal')
+        elif scenario == 'read-only-home':
+            home.chmod(0o500)
+        else:
+            parent.mkdir()
+            if scenario == 'lock-file':
+                lock.write_text('personal')
+            elif scenario == 'dangling-link':
+                lock.symlink_to('kept')
+            else:
+                parent.chmod(0o500)
+        try:
+            done = run_install(dict(env7, HOME=str(home), TAP_INSTALL_LOCK_WAIT='0'), repo7)
+            assert done.returncode == 1, (scenario, done.stderr)
+            assert str(parent) in done.stderr and 'next:' in done.stderr, (scenario, done.stderr)
+            assert 'another install' not in done.stderr, (scenario, done.stderr)
+            assert 'remove ' + str(lock) not in done.stderr, (scenario, done.stderr)
+            if scenario == 'parent-file':
+                assert parent.read_text() == 'personal'
+            elif scenario == 'lock-file':
+                assert lock.read_text() == 'personal'
+            elif scenario == 'dangling-link':
+                assert os.readlink(lock) == 'kept'
+            else:
+                assert 'permissions' in done.stderr, (scenario, done.stderr)
+        finally:
+            home.chmod(0o700)
+            if parent.is_dir():
+                parent.chmod(0o700)
+
 print('install-concurrent-serialization: ok')
 PY

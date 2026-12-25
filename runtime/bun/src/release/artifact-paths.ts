@@ -28,6 +28,7 @@ export const ARTIFACT_ALLOW = [
   // README links the push-not-poll section.
   "docs/PHILOSOPHY.md",
   "docs/GETTING-STARTED.md",
+  "docs/IS-TAP-FOR-ME.md",
   "docs/TAP-LEVELS.md",
   "docs/SKILLS.md",
   "docs/COMMUNITY-FEATURES.md",

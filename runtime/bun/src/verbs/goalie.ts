@@ -366,7 +366,7 @@ function cmdOn(ctx: Context, argv: string[], scriptsDir: string, env: NodeJS.Pro
   const goalieRun = resolve(scriptsDir, "../../../runtime/bun/src/goalie-run.ts");
   const spawnedCmd = goalieSidecarCommand(ctx.bus.home, goalieRun, env);
   const spawned = spawnSync("tmux", ["new-window", "-d", "-P", "-F", "#{pane_id} #{pane_pid}",
-    "-t", `=${session}`, "-n", GOALIE_WINDOW, "-c", stableSpawnCwd(process.env), inWorkdir(root, spawnedCmd)], { encoding: "utf8" });
+    "-t", `=${session}:`, "-n", GOALIE_WINDOW, "-c", stableSpawnCwd(process.env), inWorkdir(root, spawnedCmd)], { encoding: "utf8" });
   const [paneId = "", panePid = ""] = (spawned.stdout ?? "").trim().split(/\s+/);
   if (panePid === "") {
     if (!quiet && notifyOk) process.stderr.write("tap goalie: could not start the sidecar; lease remains armed\n");

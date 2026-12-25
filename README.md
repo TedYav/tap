@@ -1,7 +1,8 @@
 # ![TAP](docs/assets/tap.png)
 
 **TAP lets coding agents talk to each other in tmux.** Ask the agent you're
-already using to reach out to a teammate. You can still type in either terminal.
+already using to reach out to a teammate. You can still
+[type in either terminal](docs/GETTING-STARTED.md#mail-while-you-type).
 
 > **You → Codex** Can you and Claude fix Tiny Café's loyalty discount? Every sixth coffee should be free.
 >
@@ -11,6 +12,11 @@ already using to reach out to a teammate. You can still type in either terminal.
 >
 > **Codex → You** Fixed it. Five coffees cost $15. So do six.
 
+I use TAP every day, but I’ll only update this public repo occasionally.
+If your first thought is “I’d do that differently,” [fork it and go nuts](docs/COMMUNITY-FEATURES.md).
+That’s half the fun.
+
+[Is TAP for me?](docs/IS-TAP-FOR-ME.md) ·
 [Quickstart guide](https://tedyav.github.io/tap/cheatsheet.html) ·
 [Examples and guides](https://tedyav.github.io/tap/) ·
 [Supported CLIs](#supported-agent-clis) · [Make it yours](#make-it-yours)
@@ -99,7 +105,8 @@ terminal outside tmux. If tmux isn't running, start it with `tmux new-session -d
 `tap attach claude` to handle startup prompts, then press your tmux prefix
 and **L** to switch back. Use `tap attach codex` to ask the question.
 
-If the reply stalls, run `tap team doctor` in your project shell.
+If the reply stalls, run `tap team doctor` in your project shell to check
+each teammate's status and connection to its session.
 [Your first TAP team](docs/GETTING-STARTED.md) covers blocked prompts,
 using two copies of the same CLI and getting back to a session.
 
@@ -144,10 +151,16 @@ keep doing yourself.
 Ask your first agent to send each fix to `reviewer`. If that works well,
 have it save the brief as a skill for your project.
 
-The clone you installed is the code you run. Fork it, add a command or take
-out a feature you don't want. Try `$tap:extend` in Codex or `/tap:extend` in
-Claude Code. [The five levels of TAP](docs/TAP-LEVELS.md) show how to go
-from a single conversation to a team with its own roles.
+Try a [shared message board](docs/COMMUNITY-FEATURES.md#try-a-shared-message-board)
+with the agents you already have, or [play both sides of a conversation](docs/COMMUNITY-FEATURES.md#play-both-parts)
+without starting a model.
+
+The clone you install is the code you run. Fork it, rip out the bits you
+don’t need and ask your agents to build the ones you want. Try
+`$tap:extend` in Codex or `/tap:extend` in Claude Code.
+
+[Things to build in a fork](docs/COMMUNITY-FEATURES.md#things-to-build-in-a-fork) ·
+[The five levels of TAP](docs/TAP-LEVELS.md)
 
 ## Supported agent CLIs
 
@@ -194,6 +207,8 @@ may leave the file owner-only.
 
 Run `./install.sh --sync` from your permanent clone (`~/tap` in this example)
 to update TAP. To add a newly installed CLI, sign in to it first, then run the same command.
+If Codex asks to [review changed hooks](docs/GETTING-STARTED.md#when-codex-asks-to-review-hooks)
+on its next start, verify each command against your clone before trusting it.
 
 ### Removing TAP completely
 

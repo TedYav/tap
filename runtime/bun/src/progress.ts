@@ -1,12 +1,11 @@
-// progress.ts — the animated phase line shared by `tap session launch` and
-// `tap team refresh`.
+// Animated phase line shared by session launch, team refresh and admin down.
 //
 // A command that spends seconds in waits the operator cannot see names each
 // phase on one stderr line:
 //
 //   animate  stderr is a TTY (not TERM=dumb): a spinner frame, settling to ✓/✗
-//   off      redirected stderr, TERM=dumb, --json / TAP_JSON=1, or a dry run:
-//            the output bytes are unchanged
+//   off      redirected stderr, TERM=dumb or JSON. Each caller decides
+//            whether its dry run has a long enough scan to report.
 //
 // Like `tap team doctor`'s scan progress (docs/CLI-STANDARDS.md CLI-TTY), this
 // is a terminal-only exception: redirected and machine output stay free of it.
@@ -32,6 +31,7 @@ type Write = typeof process.stderr.write;
 export class PhaseProgress {
   private label = "";
   private frame = 0;
+  private lastDraw = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   /** A prompt owns the row: the animation stays off until `resume`. */
   private paused = false;
@@ -86,6 +86,14 @@ export class PhaseProgress {
     this.startTimer();
   }
 
+  /** Update one transient line. Synchronous checks can starve the timer,
+   * so draw on the first update and at frame intervals between checks too. */
+  update(label: string, immediate = false): void {
+    if (!this.label) this.phase(label);
+    else this.label = label;
+    if (!this.paused && (immediate || !this.drawn || performance.now() - this.lastDraw >= FRAME_MS)) this.draw();
+  }
+
   /** A prompt takes the row: erase the frame and stop animating until `resume`. */
   pause(): void {
     this.paused = true;
@@ -137,6 +145,7 @@ export class PhaseProgress {
     const width = Math.max(1, (process.stderr.columns || 80) - 3);
     const label = this.label.replace(/[\x00-\x1f\x7f-\x9f]/g, "?").slice(0, width);
     this.rawErr(`${CLEAR}${FRAMES[this.frame++ % FRAMES.length]} ${label}`);
+    this.lastDraw = performance.now();
     this.drawn = true;
     this.shown = true;
   }

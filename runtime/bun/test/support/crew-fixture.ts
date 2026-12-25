@@ -78,7 +78,9 @@ if(args.includes('--print')) {
     // The old lifetime helper observes parent death asynchronously after the private server exits.
     const until = Date.now() + 6000;
     while (Date.now() < until) {
-      if (spawnSync(Bun.which("lsof") ?? "/usr/sbin/lsof", ["+D", root]).status === 1) break;
+      // lsof also exits 1 when only part of the tree is held, so an empty listing is what says it is free.
+      const open = spawnSync(Bun.which("lsof") ?? "/usr/sbin/lsof", ["+D", root], { encoding: "utf8" });
+      if (open.status === 1 && open.stdout.trim() === "") break;
       await Bun.sleep(50);
     }
     removeScratchTree(root);

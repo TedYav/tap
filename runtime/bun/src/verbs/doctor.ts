@@ -34,7 +34,7 @@ import { writeIndexSnapshot } from "../index-snapshot";
 import { shellQuote } from "../slices/message-construction";
 import { backlogThresholds, spoolBacklogs } from "../spool-backlog";
 import { busHomeForEnrolled, selectCaller } from "../selector";
-import { isOldStoreRefusal, oldStoreAction, oldStoreRefusalText, teamRegistryRefusal } from "../register-authority";
+import { isOldStoreRefusal, oldStoreAction, oldStoreRefusalText, teamRegistryPath, teamRegistryRefusal, worktreeRootMismatchRefusal } from "../register-authority";
 import { readRegistry, observe, observedRows } from "./team";
 import { cmdRefresh } from "./refresh";
 import { notificationAvailability } from "../notifications";
@@ -288,10 +288,14 @@ export function cmdDoctor(argv: string[], scriptsDir: string): number | Promise<
 
   // Acting registry under a live marker; unreachable is a finding, not a refusal.
   let registryPath = join(busHome, "registry.json");
+  let enrolledRoot: string | undefined;
+  let enrolledTeam: string | undefined;
   if (flip === "live") {
     const acting = actingRegistryFor(cwd, busHome, rule);
     if (acting.ok) {
       registryPath = acting.path;
+      enrolledRoot = acting.enrolledRoot;
+      enrolledTeam = acting.enrolledTeam;
     } else if (acting.oldStore) {
       withRegistry = false;
       const finding = oldStoreFinding(acting.oldStore);
@@ -302,24 +306,33 @@ export function cmdDoctor(argv: string[], scriptsDir: string): number | Promise<
       withRegistry = false;
       const reset = readJsonFile(join(busHome, "reset-generation.json"));
       const door = "value" in reset && isRecord(reset.value) && reset.value.state === "pristine" ? "reset" : "lost";
+      const candidateRoot = rule === "dotdir" || (rule === "env" && resolve(busHome).endsWith("/.tap/bus"))
+        ? teamRootFromBus(resolve(busHome))
+        : root;
+      const stale = door === "reset" ? null : worktreeRootMismatchRefusal(candidateRoot, teamRegistryPath(candidateRoot));
       const problem =
         door === "reset"
           ? "ERROR: acting team-registry unreachable after deliberate reset (acting_registry_unreachable); next: tap init — do not restore (that undoes the reset); do not scan the bus mirror"
-          : "ERROR: acting team-registry unreachable under live flip marker (acting_registry_unreachable); next: tap init to recreate a blank registry — do not scan the bus mirror";
+          : stale
+            ? `ERROR: acting team-registry unreachable under live flip marker (acting_registry_unreachable); next: ${stale.action} — do not scan the bus mirror`
+            : "ERROR: acting team-registry unreachable under live flip marker (acting_registry_unreachable); next: tap init to recreate a blank registry — do not scan the bus mirror";
       if (json) {
         const detailText =
           door === "reset"
             ? "acting team-registry unreachable after deliberate reset — next: tap init (do not restore; that undoes the reset)"
-            : "acting team-registry unreachable under live flip marker — next: tap init to recreate a blank registry; refuse bus decoy scan";
+            : stale
+              ? `acting team-registry unreachable under live flip marker — ${stale.detail}; next: ${stale.action}; refuse bus decoy scan`
+              : "acting team-registry unreachable under live flip marker — next: tap init to recreate a blank registry; refuse bus decoy scan";
         findings.push({
           severity: "error",
           name: "acting_registry_unreachable",
-          detail: { error_class: "acting_registry_unreachable", action: "tap init", detail: detailText, door },
+          detail: { error_class: "acting_registry_unreachable", action: stale ? stale.action : "tap init", detail: detailText, door },
           problem,
         });
       } else {
         preludes.push(`tap doctor: ${problem.replace(/^ERROR: /, "")}`);
       }
+      if (stale) findings.push(worktreeRootMismatchFinding(stale));
     }
   }
 
@@ -390,7 +403,7 @@ export function cmdDoctor(argv: string[], scriptsDir: string): number | Promise<
   // only under acting_registry_unreachable; everything else still runs.
   // An old store is reported once; its rows never feed the startup, unbound, tmux or Codex scans.
   const recoveryRoot = teamRootFromBus(busHome);
-  if (scanRegistry(registryPath, findings, withRegistry, recoveryRoot)) withRegistry = false;
+  if (scanRegistry(registryPath, findings, withRegistry, recoveryRoot, enrolledRoot, enrolledTeam)) withRegistry = false;
   if (withRegistry) scanAgyIdentityHook(registryPath, findings, process.env, checkoutRoot);
   const liveElsewhere = new Map<string, string>();
   scanStartup(registryPath, findings, withRegistry, liveElsewhere, recoveryRoot);
@@ -435,6 +448,25 @@ function canonicalPath(path: string): string {
 
 type OldStoreFinding = { errorClass: string; action: string; detail: string };
 
+function worktreeRootMismatchFinding(
+  stale: NonNullable<ReturnType<typeof worktreeRootMismatchRefusal>>,
+  enrolledTeam?: string,
+): Finding {
+  return {
+    severity: "warning",
+    name: "worktree_root_mismatch",
+    detail: {
+      path: stale.mismatch.registryPath,
+      recorded_worktree_root: stale.mismatch.recordedRoot,
+      enrolled_root: stale.mismatch.expectedRoot,
+      malformed: stale.mismatch.malformed,
+      ...(enrolledTeam ? { team: enrolledTeam } : {}),
+    },
+    problem: `warning: ${stale.detail}`,
+    next: stale.action,
+  };
+}
+
 function oldStoreFinding(refusal: OldStoreFinding): Finding {
   return {
     severity: "error",
@@ -445,7 +477,7 @@ function oldStoreFinding(refusal: OldStoreFinding): Finding {
   };
 }
 
-function actingRegistryFor(cwd: string, busHome: string, rule: BusRule): { ok: true; path: string } | { ok: false; oldStore?: OldStoreFinding } {
+function actingRegistryFor(cwd: string, busHome: string, rule: BusRule): { ok: true; path: string; enrolledRoot?: string; enrolledTeam?: string } | { ok: false; oldStore?: OldStoreFinding } {
   // An explicit custom TAP_HOME remains a supported registry-less scratch bus,
   // even when cwd belongs to an enrolled team. If the named bus is that team's
   // real bus, use its acting registry; never mix the cwd registry with another bus.
@@ -466,7 +498,7 @@ function actingRegistryFor(cwd: string, busHome: string, rule: BusRule): { ok: t
     const at = enrollmentAt(teamRootFromBus(canonicalCandidate));
     if (at.status !== "ok") return { ok: false };
     if (canonicalPath(busHome) !== canonicalPath(busHomeForEnrolled(at.rootReal))) return { ok: false };
-    return { ok: true, path: at.registryLocation };
+    return { ok: true, path: at.registryLocation, enrolledRoot: at.rootReal, enrolledTeam: at.name };
   }
   // Under a live marker, an implicit canonical bus (dotdir) is that
   // root's team bus, exactly like an explicit canonical home: a live marker
@@ -478,12 +510,16 @@ function actingRegistryFor(cwd: string, busHome: string, rule: BusRule): { ok: t
     if (at.status !== "ok") return { ok: false };
     if (!existsSync(at.registryLocation)) return { ok: false };
     if (canonicalPath(busHome) !== canonicalPath(busHomeForEnrolled(at.rootReal))) return { ok: false };
-    return { ok: true, path: at.registryLocation };
+    return { ok: true, path: at.registryLocation, enrolledRoot: at.rootReal, enrolledTeam: at.name };
   }
   try {
     const selection = selectCaller({ cwd, env: process.env });
     if (selection.registryLocation && existsSync(selection.registryLocation)) {
-      return { ok: true, path: selection.registryLocation };
+      return {
+        ok: true,
+        path: selection.registryLocation,
+        ...(selection.authority === "enrolled" ? { enrolledRoot: selection.rootReal, enrolledTeam: selection.team } : {}),
+      };
     }
     return { ok: false };
   } catch (error) {
@@ -636,7 +672,14 @@ function seatRecovery(handle: string, seat: unknown, team: unknown, root: string
 }
 
 /** Returns true when the registry is an old format, so the caller skips every other row read. */
-function scanRegistry(registryPath: string, findings: Finding[], withRegistry: boolean, root: string): boolean {
+function scanRegistry(
+  registryPath: string,
+  findings: Finding[],
+  withRegistry: boolean,
+  root: string,
+  enrolledRoot?: string,
+  enrolledTeam?: string,
+): boolean {
   if (!withRegistry) return false;
   let doc: Record<string, unknown>;
   const read = readJsonFile(registryPath);
@@ -675,6 +718,9 @@ function scanRegistry(registryPath: string, findings: Finding[], withRegistry: b
       problem: "warning: registry has no team provenance block (legacy schema)",
       next: "re-register to add provenance",
     });
+  } else if (enrolledRoot) {
+    const stale = worktreeRootMismatchRefusal(enrolledRoot, registryPath, { enrolledTeam, followLinks: true });
+    if (stale) findings.push(worktreeRootMismatchFinding(stale, enrolledTeam));
   }
   const seats = seatMap(doc);
   for (const handle of Object.keys(seats).sort()) {

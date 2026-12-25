@@ -9,7 +9,7 @@ import { DraftChain } from "./input-backup";
 import { hasInputText } from "./terminal-text";
 import { injectionBehavior } from "./injection-behavior";
 import { parseStuckSentinel } from "./stuck-sentinel";
-import { finalizeInputBackup, inputHash, writeInputBackup } from "./pane/draft";
+import { draftHasPlaceholder, finalizeInputBackup, inputHash, writeInputBackup } from "./pane/draft";
 
 import type { DeliveryResult } from "./courier-contract";
 import {
@@ -17,7 +17,7 @@ import {
   type BoundRecipient,
   type PaneEffects as CourierPaneEffects,
 } from "./courier";
-import { CLAUDE_SCROLLED_DRAFT_REASON, isPasteCollapse, type PaneBand } from "./pane-state";
+import { CLAUDE_SCROLLED_DRAFT_REASON, type PaneBand } from "./pane-state";
 import { normalizeInputMatch, tmux } from "./tmux";
 import { repaintPane, type RepaintGate, type RepaintResult } from "./pane/repaint";
 
@@ -167,14 +167,13 @@ function draftSnapshot(band: Extract<PaneBand, { state: "busy" }>, harness: stri
  * stays incomplete. A fused draft is finalized only once our wire has actually
  * come out of it: a wire the stripper cannot find would be restored as the human's text.
  */
-function settleDraftCapture(backup: DraftBackup, capture: { text: string; complete: boolean } | undefined): void {
+function settleDraftCapture(backup: DraftBackup, capture: { text: string; complete: boolean } | undefined, harness?: string): void {
   if (!backup.path || !backup.incomplete || !capture?.complete) return;
   const text = backup.wire ? stripWrappedWire(capture.text, backup.wire) : capture.text;
   if (backup.wire && text === capture.text) return;
-  finalizeInputBackup(backup.path, text);
+  backup.incomplete = finalizeInputBackup(backup.path, text, harness) === "incomplete";
   backup.text = text;
   backup.lines = text.split("\n").length;
-  backup.incomplete = false;
 }
 
 function possibleFailure(
@@ -401,7 +400,7 @@ export function clobberBand(
   try {
     if (hasInputText(foreign) && injectionBehavior() === "wait") return { kind: "preserved", detail: "injection.behavior=wait preserves human input" };
   } catch (error) { return { kind: "preserved", detail: String(error) }; }
-  const facts = { lines: foreign.split("\n").length, chip: isPasteCollapse(paneCommand, foreign) };
+  const facts = { lines: foreign.split("\n").length, chip: draftHasPlaceholder(paneCommand, foreign, bound?.harness) };
   const snapshot = draftSnapshot(band, bound?.harness || paneCommand, stripWire);
   let backupPath = backupReq.retained?.text === foreign ? backupReq.retained.path : undefined;
   if (hasInputText(foreign) && !backupPath) {
@@ -413,6 +412,7 @@ export function clobberBand(
         pane: backupReq.pane,
         paneId: backupReq.paneId ?? target,
         paneCommand,
+        harness: bound?.harness,
         inputHash: inputHash(snapshot.text),
         recoveryPolicy: "clobber",
         text: snapshot.text,
@@ -424,10 +424,10 @@ export function clobberBand(
   }
   const input: PaneDeliveryInput = { pane: target, id: backupReq.payloadId, sentinel: stripWire, bound, busHome: backupReq.directory };
   const backup: DraftBackup = { text: snapshot.text, lines: facts.lines, pasteCollapse: facts.chip,
-    drawn: snapshot.drawn, incomplete: snapshot.unproven && !facts.chip, path: backupPath, ...(stripWire ? { wire: stripWire } : {}) };
+    drawn: snapshot.drawn, incomplete: snapshot.unproven, path: backupPath, ...(stripWire ? { wire: stripWire } : {}) };
   const outcome = clearDraft(input, target, paneCommand, fx, band, backup, beforeKey);
   if (outcome.kind === "cleared") {
-    try { settleDraftCapture(backup, outcome.capture); } catch { /* the snapshot stays incomplete */ }
+    try { settleDraftCapture(backup, outcome.capture, bound?.harness); } catch { /* the snapshot stays incomplete */ }
   }
   // Only a proven whole draft may be put back; the file says the same to `tap draft`.
   const proven = backup.incomplete && hasInputText(foreign) ? { ...facts, incomplete: true as const } : facts;

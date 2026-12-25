@@ -19,8 +19,10 @@
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { pyDumpIndent } from "./lossless-json";
-import { CODEX_BEGIN, CODEX_END, hookBlock, agyIdentityHookSpec, readManifestRecord } from "./install-manifest";
+import { CODEX_BEGIN, CODEX_END, CODEX_SESSION_START_MATCHER, hookBlock, agyIdentityHookSpec, readManifestRecord } from "./install-manifest";
 import { asciiTrim, chompEol, CodexFenceError, relocateCodexEndMarker, splitKeepEnds } from "./codex-fence";
+import { table } from "./config-file";
+import { isDeepStrictEqual } from "node:util";
 import { isMap, loads, type JsonFloat, type JsonMap, type JsonValue } from "./watch-detect";
 
 function errText(error: unknown): string {
@@ -139,7 +141,24 @@ function deepEq(a: JsonValue, b: JsonValue): boolean {
 // (install.sh heredoc 1, python: json+os+sys)
 // ---------------------------------------------------------------------------
 
+/** Exit of `claude` when settings.json is refused; install.sh then runs no other writer on that file. */
+const CLAUDE_SETTINGS_REFUSED = 3;
+
 export function claudeHooks(path: string, hookCmd: string, guardCmd: string): number {
+  try {
+    return wireClaudeHooks(path, hookCmd, guardCmd);
+  } catch (error) {
+    // Only a file TAP cannot read as hook settings gets here as one of these two.
+    // Any other error is an installer bug and still stops the run.
+    if (!(error instanceof SyntaxError || error instanceof DecodeError)) throw error;
+    // Every throw comes before the write, so the file is unchanged. One typo in
+    // it must not stop the harnesses the installer wires next.
+    warn(`install: WARNING: skipped Claude hooks — ${path}: ${errText(error)}; next: repair ${path} and rerun ./install.sh`);
+    return CLAUDE_SETTINGS_REFUSED;
+  }
+}
+
+function wireClaudeHooks(path: string, hookCmd: string, guardCmd: string): number {
   if (skipNonRegularConfig(path, "Claude SessionStart and PreToolUse hooks")) return 0;
   const skip = (verb: string, error: unknown): 0 => {
     const where = verb === "read" ? path : dirname(path);
@@ -153,15 +172,12 @@ export function claudeHooks(path: string, hookCmd: string, guardCmd: string): nu
     try {
       text = readStrict(path);
     } catch (error) {
-      // Python's OSError hit the WARNING-skip; UnicodeDecodeError crashed.
       if ((error as { code?: string }).code !== undefined) return skip("read", error);
       throw error;
     }
-    // Python's json.load crash (JSONDecodeError) took the installer down rc 1.
     data = loads(text) as JsonMap;
-    if (!isMap(data)) throw new SyntaxError(`${path}: claude settings must be a JSON object`);
+    if (!isMap(data)) throw new SyntaxError("claude settings must be a JSON object");
   }
-  // data.setdefault("hooks", {}) — a present non-object crashes Python rc 1.
   let hooks: JsonMap;
   const hooksRaw = data.get("hooks");
   if (hooksRaw === undefined) {
@@ -170,7 +186,7 @@ export function claudeHooks(path: string, hookCmd: string, guardCmd: string): nu
   } else if (isMap(hooksRaw)) {
     hooks = hooksRaw;
   } else {
-    throw new SyntaxError(`${path}: claude settings hooks must be a JSON object`);
+    throw new SyntaxError("claude settings hooks must be a JSON object");
   }
   let changed = false;
   let addedSession = false;
@@ -182,7 +198,7 @@ export function claudeHooks(path: string, hookCmd: string, guardCmd: string): nu
       return fresh;
     }
     if (Array.isArray(raw)) return raw;
-    throw new SyntaxError(`${path}: claude settings ${event} must be a JSON array`);
+    throw new SyntaxError(`claude settings ${event} must be a JSON array`);
   };
   const session = hooksOf("SessionStart");
   // python's scan crashes only on what it reaches, and both the for-break and
@@ -193,16 +209,16 @@ export function claudeHooks(path: string, hookCmd: string, guardCmd: string): nu
   // yields keys — neither has .get; only arrays carry hook objects.
   let sessionWired = false;
   sessionScan: for (const entry of session) {
-    if (!isMap(entry)) throw new SyntaxError(`${path}: claude settings SessionStart rows must be JSON objects`);
+    if (!isMap(entry)) throw new SyntaxError("claude settings SessionStart rows must be JSON objects");
     const rawHooks = entry.has("hooks") ? entry.get("hooks") : [];
     const iterable = (): JsonValue[] => {
       if (Array.isArray(rawHooks)) return rawHooks;
       const empty = rawHooks === undefined || rawHooks === "" || (isMap(rawHooks) && rawHooks.size === 0);
-      if (!empty) throw new SyntaxError(`${path}: claude settings SessionStart hooks are not a hook list`);
+      if (!empty) throw new SyntaxError("claude settings SessionStart hooks are not a hook list");
       return [];
     };
     for (const hook of iterable()) {
-      if (!isMap(hook)) throw new SyntaxError(`${path}: claude settings SessionStart hook entries must be JSON objects`);
+      if (!isMap(hook)) throw new SyntaxError("claude settings SessionStart hook entries must be JSON objects");
       if (hook.get("command") === hookCmd) {
         sessionWired = true;
         break sessionScan;
@@ -230,8 +246,8 @@ export function claudeHooks(path: string, hookCmd: string, guardCmd: string): nu
     for (const hook of commands) {
       if (isMap(hook) && hook.get("type") === "command") {
         // python's hook.get("command", "") defaults only on a MISSING key; a
-        // present non-string reaches command.endswith and crashes rc1.
-        if (hook.has("command") && typeof hook.get("command") !== "string") throw new SyntaxError(`${path}: claude settings PreToolUse hook command must be a string`);
+        // present non-string reaches command.endswith and is refused.
+        if (hook.has("command") && typeof hook.get("command") !== "string") throw new SyntaxError("claude settings PreToolUse hook command must be a string");
         const command = typeof hook.get("command") === "string" ? hook.get("command") as string : "";
         if (command === guardCmd) {
           if (guardSeen) { guardChanged = true; continue; }
@@ -356,8 +372,10 @@ function ownedLine(line: Buffer, lineNo: number): Buffer | null {
     if (name === "tap-shell-body-guard.py") name = "tap-shell-body-guard.ts";
     stripped = Buffer.from(`command = ${name}`);
   }
-  if (stripped.toString("utf8") === 'matcher = "startup|resume"') {
-    stripped = Buffer.from('matcher = "startup|resume|clear|compact"');
+  // Accept only the two earlier TAP matchers. Trust review still compares the raw sections.
+  const text = stripped.toString("utf8");
+  if (text === 'matcher = "startup|resume"' || text === 'matcher = "startup|resume|clear|compact"') {
+    return Buffer.from(CODEX_SESSION_START_MATCHER);
   }
   return stripped;
 }
@@ -399,43 +417,85 @@ function asciiStartsWith(buf: Buffer, prefix: Buffer): boolean {
   return buf.subarray(0, prefix.length).equals(prefix);
 }
 
-/** codex_hook_config.enable_first_install_features. */
-function enableFirstInstallFeatures(lines: Buffer[], newline: string): void {
-  const nl = Buffer.from(newline);
-  const lineFeed = Buffer.from("\n");
-  let inFeatures = false;
-  let featuresIdx: number | null = null;
-  let hooksIdx: number | null = null;
-  for (let i = 0; i < lines.length; i++) {
-    const stripped = asciiTrim(lines[i]!).toString("utf8");
-    if (stripped.startsWith("[") && stripped.endsWith("]")) {
-      inFeatures = stripped === "[features]";
-      if (inFeatures) featuresIdx = i;
-    } else if (inFeatures && /^hooks[ \t]*=[ \t]*(true|false)\b/.test(stripped)) {
-      hooksIdx = i;
+// Propose a small text edit, then check the whole result with the TOML
+// parser. Matching a line is never sufficient proof: the same spelling can
+// occur in a multiline string, a quoted key, or someone else's table.
+function firstCodexInstall(raw: Buffer, block: Buffer[], newline: string): Buffer {
+  const hint = "check features.hooks and review the SessionStart and PreToolUse entries manually";
+  const refuse = (message: string): never => { throw new CodexFenceError(message, [], undefined, hint); };
+  // Keep the original bytes for writing, even for old CR-only line endings
+  // and non-UTF-8 comments. Only the parser's view normalizes those bytes.
+  function parse(bytes: Buffer): Record<string, unknown> {
+    try {
+      return Bun.TOML.parse(bytes.toString("utf8").replace(/\r(?!\n)/g, "\n")) as Record<string, unknown>;
+    } catch {
+      return refuse("cannot safely edit this TOML layout");
     }
   }
-  if (hooksIdx !== null) {
-    // Python re.sub ran on the raw bytes: the leading \s* group keeps the
-    // line's own indentation, and latin1 round-trips every byte 1:1.
-    const raw = lines[hooksIdx]!;
-    lines[hooksIdx] = Buffer.from(raw.toString("latin1").replace(/^([ \t\n\r\f\v]*hooks[ \t\n\r\f\v]*=[ \t\n\r\f\v]*)(?:true|false)\b/, "$1true"), "latin1");
-  } else if (featuresIdx !== null) {
-    const line = lines[featuresIdx]!;
-    // Python tested endswith(b"\n") but appended the DETECTED newline — a
-    // no-EOL tail line in a CRLF file gains \r\n, and an LF-terminated line
-    // is left alone.
-    if (!bufEndsWith(line, lineFeed)) lines[featuresIdx] = Buffer.concat([line, nl]);
-    lines.splice(featuresIdx + 1, 0, Buffer.from(`hooks = true${newline}`));
-  } else {
-    if (lines.length && !bufEndsWith(lines[lines.length - 1]!, lineFeed)) lines.push(nl);
-    lines.push(nl, Buffer.from(`[features]${newline}`), Buffer.from(`hooks = true${newline}`));
-  }
-}
+  const expected = parse(raw);
+  const features = expected.features ?? {};
+  const hooks = expected.hooks ?? {};
+  if (!table(features) || !table(hooks)) return refuse("features and hooks must be TOML tables");
+  // A byte-preserving projection for editing ASCII keys and booleans.
+  let text = raw.toString("latin1");
+  const endLine = () => { if (text && !text.endsWith("\n")) text += newline; };
+  const section = /^([ \t]*\[[ \t]*(?:features|"features"|'features')[ \t]*\][ \t]*(?:#[^\r\n]*)?)(\r\n|\n|\r|$)/m;
+  const inline = /^([ \t]*(?:features|"features"|'features')[ \t]*=[ \t]*\{)([^\r\n]*\})/m;
+  const dottedFeature = /^[ \t]*(?:features|"features"|'features')[ \t]*\./m;
+  const nestedFeatureTable = /^[ \t]*\[\[?[ \t]*(?:features|"features"|'features')[ \t]*\./m;
+  const inlineHooks = /^[ \t]*(?:hooks|"hooks"|'hooks')[ \t]*=[ \t]*\{/m;
+  if (features.hooks === false) {
+    const wanted = { ...expected, features: { ...features, hooks: true } };
+    const disabled = /(?:^|[ \t.,{])(?:hooks|"hooks"|'hooks')[ \t]*=[ \t]*false\b/gm;
+    // Multiple tables (or prose) may say hooks = false. Bound the number
+    // of whole-document parses, then let the final check refuse ambiguity.
+    let candidates = 0;
+    for (const match of text.matchAll(disabled)) {
+      if (++candidates > 8) break;
+      const end = match.index + match[0].length;
+      const proposal = text.slice(0, end - "false".length) + "true" + text.slice(end);
+      if (isDeepStrictEqual(parse(Buffer.from(proposal, "latin1")), wanted)) {
+        text = proposal;
+        break;
+      }
+    }
+  } else if (features.hooks === undefined) {
+    if (expected.features === undefined) {
+      endLine();
+      text += newline + "[features]" + newline + "hooks = true" + newline;
+    } else if (section.test(text)) {
+      text = text.replace(section, (_line, header, eol) =>
+        header + (eol === "\r" ? "\r\n" : eol || newline) + "hooks = true" + newline);
+    } else if (inline.test(text)) {
+      // A comment can contain another }. Count fields in the parsed table.
+      const separator = Object.keys(features).length ? ", " : "";
+      text = text.replace(inline, (_line, open, rest) => open + "hooks = true" + separator + rest);
+    } else if (dottedFeature.test(text)) {
+      text = text.replace(/^(\xef\xbb\xbf)?/, "$1features.hooks = true" + newline);
+    } else if (nestedFeatureTable.test(text)) {
+      endLine();
+      text += newline + "[features]" + newline + "hooks = true" + newline;
+    } else return refuse("cannot locate the features table safely");
+  } else if (features.hooks !== true) return refuse("features.hooks must be a boolean");
 
-function bufEndsWith(buf: Buffer, suffix: Buffer): boolean {
-  if (buf.length < suffix.length) return false;
-  return buf.subarray(buf.length - suffix.length).equals(suffix);
+  endLine();
+  if (expected.hooks === undefined) text += newline + "[hooks]" + newline;
+  else if (inlineHooks.test(text)) {
+    return refuse("cannot extend an inline hooks table");
+  }
+  const added = Buffer.concat(block);
+  const entries = parse(added).hooks as Record<string, unknown[]>;
+  for (const event of ["SessionStart", "PreToolUse"]) {
+    const prior = hooks[event] ?? [];
+    if (!Array.isArray(prior)) return refuse("expected an array of tables for hooks." + event);
+    hooks[event] = [...prior, ...entries[event]!];
+  }
+  features.hooks = true;
+  const result = Buffer.concat([Buffer.from(text + newline, "latin1"), added]);
+  if (!isDeepStrictEqual(parse(result), { ...expected, features, hooks })) {
+    return refuse("the proposed hook edit would change unrelated settings");
+  }
+  return result;
 }
 
 export type Reconciled = {
@@ -468,13 +528,7 @@ export function reconcile(raw: Buffer, hook: string, guard: string): Reconciled 
     throw new CodexFenceError("malformed TAP markers", mentions);
   }
   if (!starts.length) {
-    enableFirstInstallFeatures(lines, newline);
-    if (lines.length && !bufEndsWith(lines[lines.length - 1]!, Buffer.from("\n"))) lines.push(Buffer.from(newline));
-    if (!lines.some(line => asciiTrim(line).toString("utf8") === "[hooks]")) {
-      lines.push(Buffer.from(newline), Buffer.from(`[hooks]${newline}`));
-    }
-    lines.push(Buffer.from(newline), ...block);
-    return { bytes: Buffer.concat(lines), changedHooks: ["SessionStart", "PreToolUse"], previousHookDir: null, movedTables: null };
+    return { bytes: firstCodexInstall(raw, block, newline), changedHooks: ["SessionStart", "PreToolUse"], previousHookDir: null, movedTables: null };
   }
   const start = starts[0]!;
   let stop = ends[0]!;
@@ -537,6 +591,8 @@ function refusalText(path: string, error: unknown): string {
     out.push(error.message === NONCANONICAL
       ? `  next: back up ${path}, delete lines ${error.fence[0]}-${error.fence[1]} if they hold only TAP's hooks (the installer writes them again), and rerun ./install.sh`
       : `  next: back up ${path}, move the lines TAP does not own to just after the end marker without changing them, and rerun ./install.sh`);
+  } else if (error.nextHint) {
+    out.push(`  TAP left the file unchanged.\n  next: back up ${path}, then ${error.nextHint} before retrying ./install.sh`);
   } else {
     out.push(`  next: back up ${path}, keep one "${CODEX_BEGIN}" line followed by one "${CODEX_END}" line, and rerun ./install.sh`);
   }
@@ -595,7 +651,7 @@ export function codexConfig(path: string, hook: string, guard: string): number {
   if (changed.length) {
     const names = changed.join(" and "), noun = changed.length > 1 ? "hooks" : "hook";
     process.stdout.write(`install: wired Codex ${names} ${noun} into ${path}\n`);
-    process.stdout.write(`install: NOTE — open /hooks in Codex to review and trust the new ${names} ${noun}\n`);
+    process.stdout.write(`install: NOTE — If Codex asks at startup, choose Review hooks. Verify the TAP commands for ${names} before granting trust.\n`);
   }
   return 0;
 }
@@ -678,9 +734,10 @@ export function codexLegacy(path: string): number {
 
 export function cursorHooks(path: string, hookCmd: string, guardCmd: string): number {
   if (skipNonRegularConfig(path, "Cursor hooks")) return 0;
-  // Invalid JSON or invalid UTF-8 (a ValueError family) started Python from
-  // the fresh document, and so did a parsed non-object root (isinstance gate).
-  // The only crash is the setdefault chain on a non-object hooks VALUE.
+  const skipInvalid = (reason: string): 0 => {
+    warn(`install: WARNING: skipped Cursor hooks — ${path}: ${reason}; next: repair ${path} and rerun ./install.sh`);
+    return 0;
+  };
   let data: JsonMap = new Map<string, JsonValue>([["version", 1n], ["hooks", new Map<string, JsonValue>()]]);
   if (existsSync(path)) {
     let loaded: JsonValue;
@@ -691,34 +748,29 @@ export function cursorHooks(path: string, hookCmd: string, guardCmd: string): nu
         warn(`install: WARNING: skipped Cursor hooks — could not read ${path}: ${errText(error)}; next: make ${path} readable and rerun ./install.sh`);
         return 0;
       }
-      loaded = null;
+      return skipInvalid(errText(error));
     }
-    if (loaded !== null) {
-      // Python: `if isinstance(loaded, dict): data = loaded` — a parsed
-      // non-object root silently starts from the fresh document (the rc-1
-      // crash is only the setdefault chain on a non-object hooks VALUE).
-      if (isMap(loaded)) data = loaded;
-    }
+    if (!isMap(loaded)) return skipInvalid("hooks file must be a JSON object");
+    data = loaded;
   }
-  if (!data.has("version")) data.set("version", 1n);
-  let hooks: JsonMap;
   const hooksRaw = data.get("hooks");
+  let hooks: JsonMap;
   if (hooksRaw === undefined) {
     hooks = new Map();
-    data.set("hooks", hooks);
   } else if (isMap(hooksRaw)) {
     hooks = hooksRaw;
   } else {
-    throw new SyntaxError(`${path}: cursor hooks must be a JSON object`);
+    return skipInvalid("hooks must be a JSON object");
   }
-  let ss: JsonValue[];
   const ssRaw = hooks.get("sessionStart");
-  if (ssRaw === undefined || !Array.isArray(ssRaw)) {
-    ss = [];
-    hooks.set("sessionStart", ss);
-  } else {
-    ss = ssRaw;
-  }
+  if (ssRaw !== undefined && !Array.isArray(ssRaw)) return skipInvalid("hooks.sessionStart must be a JSON array");
+  const bsRaw = hooks.get("beforeShellExecution");
+  if (bsRaw !== undefined && !Array.isArray(bsRaw)) return skipInvalid("hooks.beforeShellExecution must be a JSON array");
+
+  if (!data.has("version")) data.set("version", 1n);
+  if (hooksRaw === undefined) data.set("hooks", hooks);
+  const ss: JsonValue[] = ssRaw ?? [];
+  if (ssRaw === undefined) hooks.set("sessionStart", ss);
   const cmd = `bash ${hookCmd}`;
   let found = false;
   for (const entry of ss) {
@@ -731,14 +783,8 @@ export function cursorHooks(path: string, hookCmd: string, guardCmd: string): nu
   }
   if (!found) ss.push(new Map<string, JsonValue>([["command", cmd]]));
 
-  let beforeShell: JsonValue[];
-  const bsRaw = hooks.get("beforeShellExecution");
-  if (bsRaw === undefined || !Array.isArray(bsRaw)) {
-    beforeShell = [];
-    hooks.set("beforeShellExecution", beforeShell);
-  } else {
-    beforeShell = bsRaw;
-  }
+  const beforeShell: JsonValue[] = bsRaw ?? [];
+  if (bsRaw === undefined) hooks.set("beforeShellExecution", beforeShell);
   const guardEntry: JsonMap = new Map<string, JsonValue>([["command", guardCmd]]);
   let guardSeen = false;
   const keptRows: JsonValue[] = [];

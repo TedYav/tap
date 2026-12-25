@@ -60,6 +60,7 @@ export type BackupRequest = {
   pane: string;
   paneId: string;
   paneCommand: string;
+  harness?: string;
   inputHash: string;
   /**
    * The CALLER's policy. Empty means the caller had none, which the incumbent
@@ -90,8 +91,8 @@ export function writeInputBackup(req: BackupRequest, now: Date = new Date()): st
     `pane_current_command: ${req.paneCommand}`,
     `input_hash: ${req.inputHash}`,
     `recovery_policy: ${req.recoveryPolicy || "unspecified"}`,
-    ...(textHasPasteCollapse(req.paneCommand, req.text)
-      ? ["capture_status: incomplete", "uncaptured_content: collapsed-paste"]
+    ...(draftHasPlaceholder(req.paneCommand, req.text, req.harness)
+      ? COLLAPSED_CONTENT
       : req.scrolledRowsUnproven ? [...SCROLLED_ROWS_UNPROVEN] : []),
     "---",
     "",
@@ -146,6 +147,23 @@ export function writeInputBackup(req: BackupRequest, now: Date = new Date()): st
 const COLLISION_LIMIT = 256;
 
 const SCROLLED_ROWS_UNPROVEN = ["capture_status: incomplete", "uncaptured_content: scrolled-rows"];
+const COLLAPSED_CONTENT = ["capture_status: incomplete", "uncaptured_content: collapsed-paste"];
+
+/** The terminal exposes a label, not the object behind it. This test applies
+ * only to a person's backup, never as evidence that a TAP paste landed. */
+export function draftHasPlaceholder(command: string, text: string, harness?: string): boolean {
+  if (!text.includes("[")) return false;
+  const matches = (s: string) => [command, harness].some(value => {
+    if (!value) return false;
+    const name = value.split("/").pop()!.toLowerCase();
+    if (/^(agy|antigravity)/.test(name)) return textHasPasteCollapse("claude", s) || /\[Image [0-9]+\]/.test(s);
+    return textHasPasteCollapse(name, s) || name.startsWith("opencode")
+      && /\[(?:(?:Image|PDF|Video) [0-9]+|SVG: [^\]\r\n]+)\]/.test(s);
+  });
+  // Row wrapping may split a word or replace a space. Keep the original bytes in the file.
+  return matches(text) || text.includes("\n") &&
+    (matches(text.replace(/\n[ \t]*/g, " ")) || matches(text.replace(/\n[ \t]*/g, "")));
+}
 
 /**
  * Finalize a backup THIS door published moments ago as a viewport snapshot,
@@ -155,15 +173,21 @@ const SCROLLED_ROWS_UNPROVEN = ["capture_status: incomplete", "uncaptured_conten
  * contains every row of the snapshot. Nothing is lost by replacing it. If the chain
  * broke, or the process died before this ran, the snapshot keeps its incomplete mark.
  */
-export function finalizeInputBackup(path: string, text: string): void {
+export function finalizeInputBackup(path: string, text: string, harness?: string): "complete" | "incomplete" {
   const raw = readFileSync(path, "utf8");
   const fence = raw.indexOf("\n---\n", 4);
   const fields = raw.startsWith("---\n") && fence >= 0 ? raw.slice(4, fence).split("\n") : [];
-  if (!SCROLLED_ROWS_UNPROVEN.every(field => fields.includes(field))) throw new Error("not an unproven scrolled-rows backup");
-  atomicWrite(path, ["---", ...fields.filter(field => !SCROLLED_ROWS_UNPROVEN.includes(field)).map(field =>
+  const visibleLabel = COLLAPSED_CONTENT.every(field => fields.includes(field));
+  if (!visibleLabel && !SCROLLED_ROWS_UNPROVEN.every(field => fields.includes(field))) throw new Error("not an unproven scrolled-rows backup");
+  // Recovering the rows can reveal an attachment beyond the original viewport.
+  const command = fields.find(field => field.startsWith("pane_current_command: "))?.slice("pane_current_command: ".length);
+  const incomplete = visibleLabel || draftHasPlaceholder(command ?? "", text, harness);
+  const previous = visibleLabel ? COLLAPSED_CONTENT : SCROLLED_ROWS_UNPROVEN;
+  atomicWrite(path, ["---", ...fields.filter(field => !previous.includes(field)).map(field =>
     field.startsWith("input_hash: ") ? `input_hash: ${inputHash(text)}`
       : field.startsWith("final_capture_at: ") ? `final_capture_at: ${compactStampUtc()}` : field),
-  "---", "", "## Backed-up input", "", text, ""].join("\n"));
+  ...(incomplete ? COLLAPSED_CONTENT : []), "---", "", "## Backed-up input", "", text, ""].join("\n"));
+  return incomplete ? "incomplete" : "complete";
 }
 
 export function inputHash(text: string): string {

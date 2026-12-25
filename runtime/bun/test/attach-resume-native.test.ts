@@ -38,3 +38,34 @@ test("an accepted attach resume spawns the native session resume door", () => {
   expect(readFileSync(join(dir, "cwd"), "utf8").trim()).toBe(root);
   expect(pty.exit, pty.output).toBe(7);
 }, 60_000);
+
+test("resume runs at the same enrolled root and bus that attach selected", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "tap-attach-pins-")));
+  scratch.push(dir);
+  const index = join(dir, "index"), recorder = join(dir, "recorder.sh");
+  mkdirSync(index);
+  const teams: Record<string, { root: string; registry_location: string }> = {};
+  for (const name of ["first", "other"]) {
+    const root = join(dir, name), registry = join(root, ".tap", "team-registry.json");
+    mkdirSync(join(root, ".tap", "bus"), { recursive: true });
+    teams[name] = { root, registry_location: registry };
+    const sleepy = { status: "offline", delivery: "pane", session: name + "/sleepy", pane: name + "/sleepy:0.0", harness: "claude", instance: "sleepy|A" };
+    writeFileSync(registry, JSON.stringify({ schema: "0.20", team: { name, worktree_root: root }, seats: { sleepy } }));
+  }
+  writeFileSync(join(index, "global-registry.json"), JSON.stringify({ schema: "0.20", teams }));
+  writeFileSync(recorder, `pwd -P > '${join(dir, "cwd")}'\nprintf '%s' "$TAP_HOME" > '${join(dir, "home")}'\nexit 7\n`);
+  const cwd = join(dir, "first", "nested");
+  mkdirSync(cwd);
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: join(dir, "home-dir"), TAP_INDEX_HOME: index, TAP_VERB_SCRIPT: recorder, TAP_ONBOARDING_CHECKED: "1" };
+  for (const key of ["TMUX", "TMUX_PANE", "TAP_HOME", "TAP_TEAM_SELECT"]) delete env[key];
+  for (const [name, seat, pin] of [["first", "sleepy", ""], ["other", "sleepy", "other"], ["first", "first/sleepy", "other"]] as const) {
+    if (pin) env.TAP_HOME = join(dir, pin, ".tap", "bus");
+    const result = spawnSync(process.env.TAP_PYTHON ?? "python3", ["-B", PTY, JSON.stringify(["y\n"]), process.execPath,
+      join(repo, "runtime/bun/main.ts"), "attach", seat], { cwd, env, encoding: "utf8", timeout: 20_000 });
+    expect(result.status, result.stderr).toBe(0);
+    const pty = JSON.parse(result.stdout) as { exit: number | null; output: string };
+    expect(pty.exit, pty.output).toBe(7);
+    expect(readFileSync(join(dir, "cwd"), "utf8").trim()).toBe(join(dir, name));
+    if (pin) expect(readFileSync(join(dir, "home"), "utf8")).toBe(join(dir, name, ".tap", "bus"));
+  }
+}, 60_000);

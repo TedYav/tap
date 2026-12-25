@@ -1,7 +1,8 @@
 import { Database } from "bun:sqlite";
 import { createOpenCodeStore, addSession, addMessage } from "./support/opencode-store";
 import { afterEach, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
@@ -2013,7 +2014,7 @@ test("context warning requires a positively mismatched transcript session", () =
   expect(run(["team", "--json"], f.worktree, f.env).stdout).not.toContain("Warning:");
 });
 
-test("default context reuses the state capture and --context retains queue facts", () => {
+test("default context reuses the state capture and --context retains queue facts", async () => {
   const f = fixture(); delete f.env.TAP_SERVER_EPOCH;
   const trace = join(f.dir,"context.trace"); f.env.TMUX_TRACE = trace;
   replaceTmux(f, String.raw`
@@ -2045,24 +2046,58 @@ esac`);
   const details = run(["team","--context","--json"],f.worktree,f.env);
   expect(details.status).toBe(0);
   expect(JSON.parse(details.stdout).agents[0]).toMatchObject({context_used_percent:42,pending_inbound_ask:false,last_outbound_age_seconds:null});
-  // macOS ps environment seam; Linux /proc and parser agreement are unit-tested separately.
-  if (process.platform !== "darwin") return;
+});
+
+// The window comes from each pane process's kernel image (arguments and environment in one read on macOS), so these
+// panes are real processes whose argv and environment we chose. ps answers only the inventory, as on a busy host. The
+// kernel shows a spawned bun child's environment, so a reader that reads nothing fails here rather than skipping.
+test.skipIf(process.platform !== "darwin")("the roster shows a Claude seat's window from its own process, and no window without one", async () => {
+  const f = fixture(); delete f.env.TAP_SERVER_EPOCH;
   const transcript = join(f.dir,"seat.jsonl");
   writeFileSync(transcript, JSON.stringify({type:"assistant",sessionId:"seat",timestamp:"2026-09-19T09:00:00Z",message:{usage:{input_tokens:84000,cache_creation_input_tokens:0,cache_read_input_tokens:0}}})+"\n");
   seedPostFlip(f, {live:{status:"active",delivery:"pane",pane:"live-session:0.0",pane_id:"%7",session:"live-session",server_epoch:"srv:1:1",harness:"claude",harness_session_id:"seat",transcript_path:transcript}});
   const ps = join(f.dir,"bin","ps");
-  writeFileSync(ps, "#!/bin/sh\ncase \"$1\" in -axo) echo \"123 1 claude\";; *) echo \"123 claude PATH=/bin CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000\";; esac\n", {mode:0o755});
-  const human = run(["team"],f.worktree,f.env);
-  expect(human.stdout).toMatch(/live\s+claude\s+● \w+\s+84k\/100k\s+anthropic/);
-  expect(human.stdout).not.toContain("Warning: stats unavailable");
-  const overridden = JSON.parse(run(["team","--json"],f.worktree,f.env).stdout).agents[0];
-  expect(overridden.context_used_percent).toBe(42);
-  expect(overridden.context_tokens).toMatchObject({input_tokens:84000,used_percent:84,percent_source:"claude_process_env"});
-  writeFileSync(ps, "#!/bin/sh\ncase \"$1\" in -axo) echo \"123 1 claude\";; *) echo \"123 claude PATH=/bin\";; esac\n", {mode:0o755});
-  const unset = JSON.parse(run(["team","--json"],f.worktree,f.env).stdout).agents[0];
-  expect(unset.context_tokens).toMatchObject({input_tokens:84000,used_percent:8,percent_source:"default_1m",window_tokens:1000000});
-
-});
+  writeFileSync(join(f.dir,"hold.js"), "process.stdout.write('ready\\n'); process.stdin.resume();\n");
+  // A stand-in whose kernel argv[0] is claude, as a real seat's is; the impostor's is python3, as a reused pid's would be.
+  const seat = (argv0: string, env: Record<string,string>, ...args: string[]) =>
+    spawn(process.execPath, [join(f.dir,"hold.js"), "--resume", "seat", ...args], {argv0, env, stdio:["pipe","pipe","ignore"]});
+  const variable = seat("claude", {PATH:"/bin",CLAUDE_CODE_AUTO_COMPACT_WINDOW:"100000"}, "--autocompact", "300k");
+  const flagged = seat("claude", {PATH:"/bin"}, "--autocompact", "300k"), prompted = seat("claude", {PATH:"/bin"}, "fix --autocompact 900k");
+  const impostor = seat("python3", {PATH:"/bin"}, "--autocompact", "300k"), auto = seat("claude", {PATH:"/bin"}, "--autocompact", "auto");
+  const pane = (pid: number, command = ["team","--json"]) => {
+    replaceTmux(f, String.raw`
+while [ "$1" = -L ] || [ "$1" = -S ]; do shift 2; done
+case "$1" in
+ list-sessions) printf 'live-session\t1:1\t1\n' ;;
+ list-panes) printf 'live-session\tlive-session:0.0\t%%7\tclaude\t${pid}\t1:1\t0\n' ;;
+ capture-pane) printf '%s\n' '❯ ' '42% (84K) ctx' ;;
+ display-message) printf '1:1\n' ;;
+ *) exit 1 ;;
+esac`);
+    // The stand-ins are this test's children, so the inventory gives their real parent, which the reader rechecks.
+    writeFileSync(ps, `#!/bin/sh\ncase "$1" in -axo) echo "${pid} ${process.pid} claude";; *) exit 1;; esac\n`, {mode:0o755});
+    const result = run(command,f.worktree,f.env);
+    return command.includes("--json") ? JSON.parse(result.stdout).agents[0] : result.stdout;
+  };
+  try {
+    await Promise.all([variable, flagged, prompted, impostor, auto].map(kid => once(kid.stdout!, "data")));
+    const human = pane(variable.pid!, ["team"]);
+    expect(human).toMatch(/live\s+claude\s+● \w+\s+84k\/100k\s+anthropic/);
+    expect(human).not.toContain("Warning: stats unavailable");
+    const overridden = pane(variable.pid!);
+    expect(overridden.context_used_percent).toBe(42);
+    expect(overridden.context_tokens).toMatchObject({input_tokens:84000,used_percent:84,percent_source:"claude_process_env",window_tokens:100000});
+    // Neither the variable nor the flag, or `--autocompact auto`: Claude uses saved settings or the model's own value,
+    // which the process does not show, so the roster shows the count alone rather than a 1M default.
+    // Both seats are read before either is checked, so a regression shows in both rows.
+    const none = {input_tokens:84000,used_percent:null,percent_source:null,window_source:null,window_tokens:null};
+    expect([prompted, auto].map(kid => pane(kid.pid!).context_tokens)).toMatchObject([none, none]);
+    for (const human of [prompted, auto].map(kid => pane(kid.pid!, ["team"]))) expect(human).toMatch(/live\s+claude\s+● \w+\s+84k\s+anthropic/);
+    expect(pane(flagged.pid!).context_tokens).toMatchObject({input_tokens:84000,used_percent:28,percent_source:"claude_process_arg",window_source:"claude_process_arg",window_tokens:300000});
+    // The inventory says claude, but the process behind the pid is not: its flag is not the seat's, and its window is unknown.
+    expect(pane(impostor.pid!).context_tokens).toMatchObject({input_tokens:84000,window_tokens:null,window_source:null});
+  } finally { for (const kid of [variable, flagged, prompted, impostor, auto]) kid.kill(); }
+}, 60000);
 
 // ---------------------------------------------------------------------------
 // Native compare-and-trim, the ported registry trim. These assert the trim's

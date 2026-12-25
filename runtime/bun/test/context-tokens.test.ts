@@ -55,9 +55,13 @@ test("Claude adds input cache buckets once and permits exceeding the compaction 
   expect(result.input_tokens).toBe(340046);
   expect(result.window_tokens).toBeNull();
   expect(formatContextTokens(result)).toBe("340k");
-  expect(formatContextTokens(withClaudeWindow(result,null))).toBe("340k/1M");
+  // A Claude seat with neither the variable nor the flag keeps no window: no 1M default is substituted.
+  expect(result).toMatchObject({window_tokens:null,window_source:null,percent_source:null,used_percent:null});
   expect(formatContextTokens(withClaudeWindow(result,"300000"))).toBe("340k/300k");
   for (const value of ["350k","NaN","0","99999999"]) expect(withClaudeWindow(result,value).window_tokens).toBeNull();
+  expect(withClaudeWindow(result,"500000")).toMatchObject({window_tokens:500000,window_source:"claude_process_env",percent_source:"claude_process_env",used_percent:68});
+  expect(withClaudeWindow(result,"500000","arg")).toMatchObject({window_tokens:500000,window_source:"claude_process_arg",percent_source:"claude_process_arg",used_percent:68});
+  for (const value of ["500k","99999"]) expect(withClaudeWindow(result,value,"arg").window_tokens).toBeNull();
   expect(sample("claude",[claude(),{type:"system",subtype:"compact_boundary",sessionId:"seat"}]).input_tokens).toBeNull();
 });
 test("missing, invalid, unsupported and absent telemetry stays unknown", () => {
@@ -124,7 +128,7 @@ test("a synthetic Claude record keeps the prior real count rather than reporting
   expect(sample("claude",[synthetic()])).toMatchObject({input_tokens:null,unknown_reason:"usage_not_in_tail"});
   expect(sample("claude",[claude(),{type:"system",subtype:"compact_boundary",sessionId:"seat"},synthetic()]))
     .toMatchObject({input_tokens:null,unknown_reason:"awaiting_usage_after_compact"});
-  expect(formatContextTokens(withClaudeWindow(sample("claude",[claude(),synthetic()]),null))).toBe("340k/1M");
+  expect(formatContextTokens(sample("claude",[claude(),synthetic()]))).toBe("340k");
 });
 test("Codex's zeroed post-compaction token_count awaits real usage rather than reporting zero", () => {
   const header = {type:"session_meta",payload:{id:"seat"}};

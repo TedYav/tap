@@ -13,7 +13,7 @@ import { actingRegistryPath, rootForCwd, sessionHandle, SessionStateError } from
 import { InvocationError } from "./invocation";
 import { LauncherError } from "./types";
 import { teamRegistryRefusal } from "../register-authority";
-import { resolvedResumeIdentity } from "./resume-identity";
+import { resolvedResumeIdentity, transcriptPathSessionId } from "./resume-identity";
 import { recordFromRow } from "./transaction";
 
 type Row = Record<string, unknown>;
@@ -40,11 +40,19 @@ export function sameSessionRecord(left: IdentityRecord, right: IdentityRecord): 
   return left.harness === right.harness && left.name === right.name && resolved(left.cwd) === resolved(right.cwd);
 }
 
+/** Called after the stored claim misses. Only Claude can resolve a different ID. */
+function fallbackOwnsIdentity(record: IdentityRecord, native: string, onTranscriptLookup?: () => void): boolean {
+  if (record.harness !== "claude") return false;
+  if (record.quarantined_harness_session_id !== native && transcriptPathSessionId(record.transcript_path) !== native) return false;
+  onTranscriptLookup?.();
+  return resolvedResumeIdentity(record) === native;
+}
+
 /** Cohort scope only: another record in `records` already holding the native id. */
 export function duplicateHarnessSessionOwner(records: IdentityRecord[], target: IdentityRecord, id?: string | null): IdentityRecord | null {
   const native = id || resolvedResumeIdentity(target) || target.harness_session_id;
   if (!native) return null;
-  return records.find(record => record.harness === target.harness && (record.harness_session_id === native || resolvedResumeIdentity(record) === native)
+  return records.find(record => record.harness === target.harness && (record.harness_session_id === native || fallbackOwnsIdentity(record, native))
     && !sameSessionRecord(record, target)) ?? null;
 }
 
@@ -72,7 +80,7 @@ export function seatEntries(doc: Row, ordered: JsonValue | undefined): Array<[st
 }
 
 /** Registry scope: the caller's registry, then every enrolled team's acting registry, each once. */
-type IdentityScope = { root: string; registryPath: string; handle: string };
+type IdentityScope = { root: string; registryPath: string; handle: string; onTranscriptLookup?: () => void };
 export function duplicateRegistrySessionOwner(target: IdentityRecord, scope?: IdentityScope): string | null {
   const native = resolvedResumeIdentity(target) || target.harness_session_id;
   if (!native) return null;
@@ -119,7 +127,7 @@ export function duplicateRegistrySessionOwner(target: IdentityRecord, scope?: Id
       // Missing root metadata cannot erase an owner or establish self identity.
       // The decoder's cwd fallback does not participate in the id comparison.
       const record = recordFromRow(handle, entry, isDict(payload.team) ? payload.team : { name: team }, registryRoot || dirname(registry));
-      if (record && resolvedResumeIdentity(record) === native) return `${team}/${handle}`;
+      if (record && fallbackOwnsIdentity(record, native, scope?.onTranscriptLookup)) return `${team}/${handle}`;
     }
   }
   return null;

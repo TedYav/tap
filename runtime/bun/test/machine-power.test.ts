@@ -484,11 +484,13 @@ test("interactive down groups teams, diagnoses only blockers, rescans and exits 
     expect(text.lastIndexOf("Doctor — Other/parent")).toBeGreaterThan(text.lastIndexOf("Blockers"));
     expect(text).not.toContain("Doctor — Adopt/parent");
     expect(text.match(/Blockers/g)).toHaveLength(2);
+    expect(text.match(/Scanning TAP teams and live panes/g)).toHaveLength(2);
     expect(text).toContain("nothing stopped");
     for (const answer of ["e", "\r"]) {
       const cancel = downOnTerminal(f, [answer], [], true);
       expect(cancel.exit).toBe(0);
       expect(cancel.output).not.toContain("\x1b[");
+      expect(cancel.output).toContain("Scanning TAP teams");
     }
     expect([f.registry, registry].map(path => readFileSync(path, "utf8"))).toEqual(before);
     expect(existsSync(join(f.env.TAP_INDEX_HOME!, "machine-resume.json"))).toBe(false);
@@ -547,3 +549,52 @@ test("Doctor names a bystander and Kill cannot target an unverified pane", async
     expect(existsSync(join(f.env.TAP_INDEX_HOME!, "machine-resume.json"))).toBe(false);
   } finally { await f.close(); }
 }, 90000);
+
+test("down gives scan feedback before the list without printing per-launch settings", async () => {
+  const f = crewFixture();
+  try {
+    external(f);
+    f.env.PONYTAIL_DEFAULT_MODE = "ambient";
+    edit(f.registry, doc => { doc.seats.parent.harness_env.PONYTAIL_DEFAULT_MODE = "declared"; });
+    const before = readFileSync(f.registry, "utf8");
+    const plain = f.run(["admin", "down", "--dry-run"]);
+    expect(plain.status, plain.stderr).toBe(0);
+    expect(plain.stderr).toBe("");
+    const shown = downOnTerminal(f, ["n"]);
+    expect(shown.exit, shown.output).toBe(0);
+    const frame = shown.output.indexOf("Scanning TAP teams");
+    const checking = shown.output.indexOf("Checking resume settings 1/1");
+    expect(shown.output).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Scanning TAP teams/);
+    const preview = shown.output.indexOf("tap admin down");
+    expect(frame).toBeGreaterThanOrEqual(0);
+    expect(checking).toBeGreaterThan(frame);
+    expect(preview).toBeGreaterThan(checking);
+    expect(shown.output.slice(checking, preview)).toContain("\r\x1b[2K");
+    expect(shown.output.slice(preview)).not.toContain("Checking resume");
+    expect(shown.output).not.toContain("PONYTAIL_DEFAULT_MODE");
+    expect(readFileSync(f.registry, "utf8")).toBe(before);
+    const json = downOnTerminal(f, [], ["--dry-run", "--json"]);
+    expect(json.output).not.toContain("\x1b[");
+    expect(JSON.parse(json.output)).toMatchObject({ ok: true, verb: "down" });
+  } finally { await f.close(); }
+}, 30000);
+
+test("down keeps OpenCode tab settings quiet while validating the actual config", async () => {
+  const f = crewFixture();
+  try {
+    external(f);
+    const exe = join(f.root, "real/opencode");
+    if (process.platform === "linux") copyFileSync("/bin/sleep", exe);
+    else symlinkSync("/bin/sleep", exe);
+    f.read("respawn-pane", "-k", "-t", f.seats().parent.pane_id, `exec '${exe}' 600`);
+    edit(f.registry, doc => { Object.assign(doc.seats.parent, { harness: "opencode", harness_session_id: "ses_fixture" }); });
+    const preview = f.run(["admin", "down", "--dry-run"]);
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(preview.stdout).toContain("Adopt/parent  would_stop");
+    expect(preview.stderr).not.toContain("OpenCode tabs.mode");
+    edit(f.registry, doc => { doc.seats.parent.harness_env.OPENCODE_CLI_CONFIG_CONTENT = "malformed"; });
+    const blocked = f.run(["admin", "down", "--dry-run"]);
+    expect(blocked.status).toBe(1);
+    expect(blocked.stderr).toContain("OPENCODE_CLI_CONFIG_CONTENT must be a JSON object");
+  } finally { await f.close(); }
+}, 30000);

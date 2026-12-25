@@ -3,6 +3,7 @@
 
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { memoizedToplevel } from "./git-root";
+import { validPathToken } from "./ids";
 import { basename, dirname, join, resolve } from "node:path";
 import { OldStoreError } from "./register-authority";
 
@@ -11,6 +12,16 @@ export type BusRule = "env" | "dotdir" | "default" | "old_store";
 export interface BusResolution {
   home: string;
   rule: BusRule;
+}
+
+// The envelope records the sender's absolute message path, including for
+// poll delivery. A directory name chosen for the team cannot change that path.
+export function messagePathProblem(home: string) {
+  if (validPathToken(home)) return;
+  return {
+    detail: `TAP cannot send messages or replies from ${JSON.stringify(home)} because the path contains whitespace or ]`,
+    action: "for a trial, use a separate project with neither character in its full path, such as ~/tap-demo",
+  };
 }
 
 /**

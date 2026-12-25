@@ -20,10 +20,18 @@ export function urgentDraftPolicy(meta: Meta, env = process.env): InjectionBehav
   try { return injectionBehavior(env); }
   catch { return "unreadable"; }
 }
+/** A message parked because its pane was in tmux copy mode, with no attempt that may have typed.
+ *  Scrolling is not evidence that it cannot deliver, so it outlives its deadline and waits for the
+ *  pane. A polite, resent or possibly attempted message keeps its own ending. */
+export function heldCopyModePark(meta: Meta, possible: boolean): boolean {
+  return !possible && meta.reason === "copy-mode" && meta.reason_class === "safety_gate"
+    && !meta.deadline_source && !meta.retry && meta.policy !== "polite";
+}
 export function heldSpoolClass(meta: Meta, possible: boolean, pending = false, env = process.env): boolean {
   if (meta.reason_class === "window") return true;
   const lifetime = Object.hasOwn(meta, "waiter_lifetime") ? meta.waiter_lifetime : meta.deadline_source;
-  return lifetime === "readiness-gate" || graceCanReprobe(meta, possible, env) || pending;
+  return lifetime === "readiness-gate" || graceCanReprobe(meta, possible, env)
+    || heldCopyModePark(meta, possible) || pending;
 }
 // The native waiter imports heldSpoolClass; the `held` CLI remains a test control. The `reprobe`
 // decision runs in-process inside the drain's deadline transaction

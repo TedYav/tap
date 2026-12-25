@@ -252,7 +252,7 @@ assert_adapter claude claude \
 assert_adapter codex codex \
   '["exec","--color","never","--ephemeral","--model","named-tier","-"]' stdin
 assert_adapter opencode opencode \
-  "$(python3 -B -c 'import json,sys; print(json.dumps(["run","--model","named-tier","--format","json","--",open(sys.argv[1]).read()]))' "$PROMPT")" argument
+  '["run","--model","named-tier","--title","tap ask","--format","json"]' stdin
 assert_adapter cursor cursor-agent \
   "$(python3 -B -c 'import json,sys; print(json.dumps(["--print","--mode","ask","--model","named-tier","--output-format","json","--",open(sys.argv[1]).read()]))' "$PROMPT")" argument
 assert_adapter hermes hermes \
@@ -544,9 +544,9 @@ grep -q "tap ask: agy produced no output" "$WORK/silent.err" \
   || fail "empty-output refusal missing: $(cat "$WORK/silent.err")"
 echo "ask: exit 0 with empty stdout refuses instead of passing: ok"
 
-# A prompt that begins with a dash is still the message. Positional-prompt
-# harnesses get a -- separator, value-flag harnesses the joined --flag=prompt,
-# so neither parser can read the prompt back as an option.
+# A prompt that begins with a dash is still the message. OpenCode reads it on
+# stdin and value-flag harnesses take the joined --flag=prompt, so neither parser
+# can read the prompt back as an option.
 dash_argv_check() { # <capture-file> <expected-argv-json>
   python3 -B - "$1" "$2" <<'PY'
 import json
@@ -561,12 +561,14 @@ PY
 }
 DASH_PROMPT="$WORK/dash.md"
 printf -- '-not-a-flag body\n' > "$DASH_PROMPT"
-rm -f "${CAPTURE:?}/opencode.argv" "${CAPTURE:?}/agy.argv"
+rm -f "${CAPTURE:?}/opencode.argv" "${CAPTURE:?}/opencode.stdin" "${CAPTURE:?}/agy.argv"
 out="$(bash "$TAP" ask opencode -f "$DASH_PROMPT" 2>/dev/null)" \
   || fail "dash-prompt ask for opencode exited nonzero"
 [ "$out" = "answer from opencode" ] \
   || fail "dash-prompt stdout changed for opencode: [$out]"
-dash_argv_check "$CAPTURE/opencode.argv" '["run","--format","json","--","-not-a-flag body\n"]'
+dash_argv_check "$CAPTURE/opencode.argv" '["run","--title","tap ask","--format","json"]'
+cmp -s "$DASH_PROMPT" "$CAPTURE/opencode.stdin" \
+  || fail "opencode did not receive the dash prompt on stdin byte-for-byte"
 out="$(bash "$TAP" ask agy -f "$DASH_PROMPT" 2>/dev/null)" \
   || fail "dash-prompt ask for agy exited nonzero"
 [ "$out" = "answer from agy" ] \

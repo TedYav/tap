@@ -12,17 +12,17 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { hookBlock, MANIFEST_HOOK_EXPECTATIONS, pyRealpath, tomlBaselines } from "../src/install-manifest";
 
-test("hookBlock is byte-identical to python3's codex_hook_config.hook_block", () => {
+test("hookBlock adds only fork to the captured Codex hook block", () => {
   const oracle = JSON.parse(readFileSync(join(import.meta.dir, "fixtures/codex-hook-block-oracle.json"), "utf8")) as {
     hook: string; guard: string; newline: string; expected_b64: string;
   };
-  const expected = Buffer.from(oracle.expected_b64, "base64");
-  const actual = Buffer.from(hookBlock(oracle.hook, oracle.guard, oracle.newline), "utf8");
-  expect(actual.equals(expected)).toBe(true);
+  const captured = Buffer.from(oracle.expected_b64, "base64").toString("utf8");
+  const expected = captured.replace('matcher = "startup|resume|clear|compact"', 'matcher = "startup|resume|clear|compact|fork"');
+  expect(hookBlock(oracle.hook, oracle.guard, oracle.newline)).toBe(expected);
   // The oracle input pins the nasty classes: non-ASCII (ensure_ascii \uXXXX),
   // an astral character (both surrogate escapes), and a raw DEL (\u007f).
-  expect(expected.toString("utf8")).toContain('command = "/tmp/h\\u00f6k/\\u2615-tap-codex-session-start\\u007f.sh"');
-  expect(expected.toString("utf8")).toContain('command = "/tmp/h\\u00f6k/\\ud83d\\udee1-tap-shell-body-guard.py"');
+  expect(expected).toContain('command = "/tmp/h\\u00f6k/\\u2615-tap-codex-session-start\\u007f.sh"');
+  expect(expected).toContain('command = "/tmp/h\\u00f6k/\\ud83d\\udee1-tap-shell-body-guard.py"');
 });
 
 test("hookBlock defaults to newline-terminated lines and the consumer shape strips the tail", () => {

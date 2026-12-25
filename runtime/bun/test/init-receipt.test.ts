@@ -145,6 +145,44 @@ function harnesses(f: ReturnType<typeof fixture>) {
   f.env.PATH = `${bin}:${f.env.PATH}`;
 }
 
+test("a new home team warns about sibling folders before enrollment", () => {
+  const f = fixture();
+  const sibling = join(f.home, "notes");
+  mkdirSync(sibling);
+  const run = (cwd: string, ...args: string[]) => Bun.spawnSync([
+    join(repo, "bin/tap"), "init", "--yes", "--json", "--no-trust-folders", ...args,
+  ], { cwd, env: f.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 20000 });
+  const before = snapshot(f.base);
+  const preview = run(f.home, "--dry-run");
+  expect(preview.exitCode).toBe(0);
+  expect(JSON.parse(preview.stdout.toString()).preview_note).toContain("home directory");
+  expect(snapshot(f.base)).toEqual(before);
+  const create = run(f.home);
+  expect(create.stderr.toString()).toContain("home directory");
+  expect(JSON.parse(create.stdout.toString()).team.root).toBe(f.home);
+  const nested = JSON.parse(run(sibling, "--dry-run").stdout.toString());
+  expect(nested.team.root).toBe(f.home);
+  expect(nested.already_initialized).toBe(true);
+  expect(nested.preview_note).not.toContain("home directory");
+});
+
+test("init warns for a Git root at home through a HOME alias, not an ordinary project", () => {
+  const f = fixture();
+  const alias = join(f.base, "alias");
+  symlinkSync(f.home, alias);
+  f.env.HOME = alias;
+  expect(f.run("--dry-run").stdout.toString()).not.toContain("home directory");
+  expect(Bun.spawnSync(["git", "init", "-q", f.home], { env: f.env }).exitCode).toBe(0);
+  const nested = join(f.home, "project");
+  mkdirSync(nested);
+  const preview = Bun.spawnSync([join(repo, "bin/tap"), "init", "--dry-run", "--no-trust-folders"], {
+    cwd: nested, env: f.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 20000,
+  });
+  expect(preview.exitCode).toBe(0);
+  expect(preview.stdout.toString()).toContain("home directory");
+  expect(preview.stdout.toString()).toContain(f.home);
+});
+
 test("trust preview and apply name exact per-harness grants and persistent HOME writes", () => {
   const f = fixture(); harnesses(f);
   const before = snapshot(f.base);

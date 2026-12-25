@@ -13,7 +13,15 @@ import { openCodeAPI, readOpenCodeService } from "../opencode-service";
 import { sameOpenCodeService, type OpenCodeService } from "../opencode-shared";
 
 const PREPARE_BUDGET_MS = 20_000;
+const TITLE_SEARCH_MS = 1_000;
 const object = (value: unknown): value is Record<string, any> => !!value && typeof value === "object" && !Array.isArray(value);
+
+/** A titled session also stops OpenCode sending its whole first message to a title model. */
+export function openCodeTitle(name: string, now = new Date()): string {
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `${name} ${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
 export async function prepareOpenCodeSession(record: SessionRecord, environment: NodeJS.ProcessEnv, signal?: AbortSignal, notices = new Notices()): Promise<string | null> {
   const requested = record.launch_tuning?.model ?? record.model ?? null;
   const effort = record.launch_tuning?.effort ?? null;
@@ -23,8 +31,8 @@ export async function prepareOpenCodeSession(record: SessionRecord, environment:
   for (const key of INHERITED_IDENTITY_ENV) delete env[key];
   const directory = realpathSync(launchWorkdir(record));
   const deadline = Date.now() + PREPARE_BUDGET_MS;
-  const api = async (method: string, path: string, body?: unknown): Promise<any> => {
-    const timeoutMs = deadline - Date.now();
+  const api = async (method: string, path: string, body?: unknown, limitMs = PREPARE_BUDGET_MS): Promise<any> => {
+    const timeoutMs = Math.min(limitMs, deadline - Date.now());
     if (timeoutMs <= 0) throw new Error("preparation exceeded its 20 second budget");
     if (service) return openCodeAPI(service, path, method, body);
     const result = await launchCommand(["opencode", "api", "--standalone", method, path,
@@ -32,6 +40,20 @@ export async function prepareOpenCodeSession(record: SessionRecord, environment:
     signal?.throwIfAborted();
     if (result.code !== 0) throw new Error(`OpenCode API exited ${result.code}`);
     try { return JSON.parse(result.stdout); } catch { throw new Error("OpenCode API returned invalid JSON"); }
+  };
+  /** Best effort: a failed search leaves the plain dated title, and two launches at once may share one.
+   * The search limit applies to a private server; the shared service keeps its own request timeout. */
+  const sessionTitle = async (): Promise<string> => {
+    const title = openCodeTitle(record.name);
+    try {
+      const found = await api("GET", `/api/session?search=${encodeURIComponent(title)}&limit=100`, undefined, TITLE_SEARCH_MS);
+      const numbers = found.data.map((session: any) => {
+        const suffix = session.title?.startsWith(title) && /^(?:-(\d+))?$/.exec(session.title.slice(title.length));
+        return suffix ? Number(suffix[1] ?? 1) : 0;
+      });
+      const highest = Math.max(0, ...numbers);
+      return highest ? `${title}-${highest + 1}` : title;
+    } catch { signal?.throwIfAborted(); return title; }
   };
   try {
     requireOpenCode2(env, directory);
@@ -66,7 +88,7 @@ export async function prepareOpenCodeSession(record: SessionRecord, environment:
         unavailable(`OpenCode model '${candidate.providerID}/${candidate.id}' has no variant '${variant}'`);
       model = { providerID: candidate.providerID, id: candidate.id, ...(variant ? { variant } : {}) };
     }
-    const response = await api("POST", "/api/session", { location: { directory }, ...(model ? { model } : {}) });
+    const response = await api("POST", "/api/session", { title: await sessionTitle(), location: { directory }, ...(model ? { model } : {}) });
     const session = response?.data;
     if (!object(session) || typeof session.id !== "string" || !/^ses_[A-Za-z0-9]+$/.test(session.id) || session.location?.directory !== directory)
       throw new Error("OpenCode did not return a session in the requested directory");

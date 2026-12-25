@@ -193,6 +193,22 @@ test("a held waiter refreshes its inherited lease to the pinned now", async () =
   expect(before).toBeLessThan(3000000000);
 });
 
+test.each([[false, 3000000000], [true, null]] as const)("a copy-mode waiter outlives its deadline and owns its lease unless an attempt may have happened (attempted=%p)", async (attempted, stamped) => {
+  const f = fixture({ reason: "copy-mode", reason_class: "safety_gate", waiter_lifetime: "window", deadline_source: "", deadline_epoch: 1 }, "return 7");
+  f.env.TAP_SPOOL_REOWN_TOKEN = "owned";
+  f.env.TAP_SPOOL_NOW = "3000000000";
+  writeFileSync(f.lease, "owned");
+  if (attempted) writeFileSync(join(f.home, "receipts/m.attempted"), "");
+  const before = lstatSync(f.lease).mtimeMs / 1000;
+  let ticks = 0, age = -1;
+  expect(await f.run(() => {
+    if (++ticks === 3) age = lstatSync(f.lease).mtimeMs / 1000;
+    return ticks === 3 ? { status: 0 } : null;
+  })).toBe(0);
+  expect(f.calls()).toHaveLength(2);
+  expect(age).toBe(stamped ?? before);
+});
+
 // Ported from the same smoke's arm (12): the refresh call sites are wired to
 // the HELD class, not merely to owning a token. An autosettle-hold waiter is
 // bounded — the loop must leave its lease untouched (stale), so a replacement

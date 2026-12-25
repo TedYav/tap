@@ -7,6 +7,11 @@ allowed-tools: 'Bash, Read, Grep, Edit, Write'
 
 # Configure TAP with a person
 
+If the user is deciding whether to use TAP, consult
+[Is TAP for me?](https://github.com/TedYav/tap/blob/main/docs/IS-TAP-FOR-ME.md)
+first. Recommend trying or skipping TAP based on their workflow, link to a
+relevant example and stop before configuration.
+
 Your objective: the person ends with a TAP configuration they chose and
 understand, and knows they can run `/tap:setup` again whenever they want
 to change it instead of editing TOML by hand.

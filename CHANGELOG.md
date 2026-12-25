@@ -3,6 +3,106 @@
 Release notes are curated when a release is prepared. A protocol bump adds the
 next `0.<protocol>.0` release heading in the same change.
 
+## 0.23.12 — 2026-12-25
+
+[Is TAP for me?](https://github.com/TedYav/tap/blob/main/docs/IS-TAP-FOR-ME.md)
+compares common workflows and suggests when to skip TAP.
+The [fork guide](https://github.com/TedYav/tap/blob/main/docs/COMMUNITY-FEATURES.md)
+shows how to give two agents a shared message board with a pair of Markdown
+files. You can also try both sides of a TAP conversation without a model.
+
+### Getting started
+
+`tap init` warns before making your whole home directory a team.
+If a project has moved, it stops before trusting the wrong folder.
+`tap doctor` explains the mismatch. If two folders share a name,
+setup shows how to give the second team its own name. The quickstart
+gives you a launch command to try.
+
+**Choose a project root with no whitespace or `]` in its full path.**
+If the root contains either, agents can join the team but can’t send messages.
+TAP now explains the restriction during setup and when you try to send.
+Spaces in subfolders and quoted message filenames are fine.
+
+The installer warns when Claude Code or Codex uses a different profile
+from the install target. It checks the local Codex plugin catalog first
+and verifies hook edits before writing them. Some Codex configurations
+need a manual edit. If Cursor’s hooks or Claude’s settings are malformed,
+TAP leaves the file alone, explains the problem and continues installing
+the other CLIs.
+
+New shell setup blocks put TAP on your PATH even if your current terminal
+already has it. New config files include the version the launcher expects.
+An error creating the installer lock now explains what went wrong.
+
+### Messages and drafts
+
+Messages that used to expire while you scrolled back in tmux can now
+wait until you leave copy mode and the pane is ready. An overdue urgent
+message keeps its label but no longer interrupts. The behavior of
+`--polite` is unchanged.
+
+Codex’s Persistent footer and wrapped status line could leave a message
+or `/compact` sitting in the input box. TAP now recognizes both. If it
+detects your typing alongside a notification inside the input borders,
+it withholds Enter even when it doesn’t recognize the footer.
+
+`tap nudge` now explains why it withheld Enter. Its dry run uses the same
+check. It can submit a notification left alone in the input box after
+the message was read or settled. It still refuses a cancelled or withdrawn
+message.
+
+If TAP recognizes an attachment or paste label in a draft, it marks
+the backup incomplete. It won’t restore the label as plain text or
+copy it to your clipboard.
+
+If two teammates share a name, a backlog for one no longer hides
+requests to the other in `tap outstanding`. If reminders are waiting
+and the runner has stopped, `tap remind list` tells you how to restart it.
+
+### Your agents
+
+Codex forks can register their own conversation IDs. After updating,
+review any changed TAP hooks in Codex. TAP now points you to the affected
+seat and explains which commands to check.
+
+For Claude Code, `tap session relaunch --context` now uses
+`--autocompact` so you can resize the window again with `/autocompact`.
+Use at least `100k` tokens and leave `--autocompact` off the same
+command line. A seat resized before this update keeps its old setting
+until you relaunch it with `--context`.
+
+For Claude seats, the roster shows the window set at launch when TAP
+can verify it. Otherwise it shows the token count alone. Relaunch checks skip
+unrelated transcripts. `tap nudge` recognizes the weekly limit menu
+in Claude Code 2.1.358 again.
+
+`tap ask` sends OpenCode prompts once on stdin and supplies a title
+so OpenCode doesn’t make a second request to name the conversation.
+New OpenCode seats and crews get a team name, handle and local date in
+their title, with a repeat number when available. Resumed conversations
+keep their titles. Ordinary OpenCode windows outside TAP no longer wait
+several seconds for the TAP plugin on each prompt.
+
+`tap attach` can find seats from an unenrolled folder and uses the
+registered team name even when the folder name differs. Clearing or
+compacting a parent keeps its stopped crews available for resume.
+If a stopped crew holds a name, `tap crew add` refuses to reuse it.
+Use `tap crew resume` to continue its work. To free the name for a new
+conversation, remove the old crew first.
+Reminders, crews and the goalie can open windows in a tmux session
+named `0`. Interactive `tap admin down` shows scan progress.
+
+`tap presets --json` includes the saved effort or `null` when it is
+absent or unrecognized. The glossary explains what a sidekick does.
+The `tap watch` command keeps its name.
+
+### For contributors
+
+The test runner spends less time checking unrelated files on busy teams.
+Archive tests now recognize a checkout at a release tag as well as
+development builds.
+
 ## 0.23.11 — 2026-12-17
 
 ### Getting started

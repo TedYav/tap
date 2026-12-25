@@ -1,5 +1,5 @@
 # Sourced reference for EASY-MODE and /tap:setup; not machine config or a loader.
-# Checked 2026-09-18. Sources attached to each entry apply to the version below.
+# Checked 2026-09-18; the claude block 2026-12-22. Sources attached to each entry apply to the version below.
 # kind: param (CLI option), env (environment), unsupported (no verified TAP
 # params/env mapping for this knob). Unsupported is scoped to this snapshot,
 # not a claim that no future CLI or private extension can support it.
@@ -10,10 +10,10 @@
 
 [claude]
 executable = "claude"
-version = "2.1.257"
+version = "2.1.356"
 model = { kind = "param", flag = "--model", tap = "params.model", known_values = ["sonnet", "opus", "haiku", "fable", "opus[1m]"], source = "claude --help; https://code.claude.com/docs/en/model-config#model-aliases" }
 effort = { kind = "param", flag = "--effort", tap = "params.effort", levels = ["low", "medium", "high", "xhigh", "max"], source = "claude --help (--effort); supported levels depend on model" }
-compaction = { kind = "env", key = "CLAUDE_CODE_AUTO_COMPACT_WINDOW", tap = "env.CLAUDE_CODE_AUTO_COMPACT_WINDOW", units = "tokens, plain decimal string", semantics = "Auto-compact window, capped at the model context window; environment takes precedence over --autocompact and saved settings", source = "https://code.claude.com/docs/en/model-config#set-the-auto-compact-window" }
+compaction = { kind = "param", flag = "--autocompact", tap = "params.autocompact", units = "auto, or 100k tokens or more: a token count, a k or M suffix, or a bare 100 to 1000 meaning thousands", semantics = "Auto-compact window, capped at the model context window; /autocompact can still resize the seat. A usable env CLAUDE_CODE_AUTO_COMPACT_WINDOW takes precedence over the flag and saved settings, and while it is set /autocompact changes nothing. The flag needs Claude Code 2.1.221 or later", source = "claude --help (--autocompact); https://code.claude.com/docs/en/model-config#set-the-auto-compact-window" }
 permission_bypass = { kind = "param", flag = "--dangerously-skip-permissions", tap = "harness.claude.permissions = bypass (launcher-owned)", source = "claude --help; runtime/bun/src/launcher/permissions.ts" }
 resume = { kind = "param", flag = "--resume", value = "session ID or picker when omitted", source = "claude --help (-r, --resume)" }
 

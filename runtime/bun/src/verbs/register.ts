@@ -2186,6 +2186,10 @@ function paneTransaction(ctx: TxnCtx): number {
     // and only then publish the row and the released handles together.
     const deadline = Date.now() + 15_000;
     const releasedList: { handle: string; instance: string }[] = [];
+    // Sharing a session supersedes a row only when a non-crew seat arrives on a
+    // new pane, and never a crew's: a stopped crew waits for `tap crew resume`.
+    const crewRow = (row: JsonMap): boolean => row.get("crew") === true || row.get("crew") === 1n;
+    const supersedesBySession = !samePaneOwner && !crewRow(next);
     for (const handle of [...agents.keys()].sort()) {
       if (handle === chosen) continue;
       const row = agents.get(handle);
@@ -2198,7 +2202,7 @@ function paneTransaction(ctx: TxnCtx): number {
       let reason = "";
       if (samePaneIdentity(row, observed!.paneId, epochNow)) {
         reason = "same pane";
-      } else {
+      } else if (supersedesBySession && !crewRow(row)) {
         const [v, liveId] = seatVerdict(row, seatView, epochNow);
         const address = fieldStr(row, "pane");
         const incumbentSession = address.includes(":") ? address.split(":")[0]! : "";
@@ -2555,7 +2559,7 @@ function emitBriefing(a: BriefingArgs): void {
 // mode instead; stdout, JSON receipts included, stays untouched (tap-km9ej).
 // The remedy follows the kind: registration is idempotent and re-runs
 // enrollTeam, so re-running the same command IS the safe retry for transient
-// kinds, a name collision needs the retire-or-rename recovery the detail names,
+// kinds, a name collision needs one of the recoveries the detail names,
 // and durable index damage goes to tap doctor. The printed retry keeps the
 // caller's safe original options for the committed seat (tap-hpp4h).
 export interface EnrollWarnContext {
@@ -2656,7 +2660,7 @@ function enrollFailureAction(kind: EnrollRefusalKind, retry: string): string {
     case "temporary_root":
       return "set TAP_INDEX_HOME to a sandbox index and retry";
     case "name_collision":
-      return `retire or rename as described above, then re-run ${sameSeatRetry(retry)})`;
+      return `if you free the name as described above, re-run ${sameSeatRetry(retry)})`;
     case "invalid_flip":
     case "ambiguous_root":
       return "tap doctor";

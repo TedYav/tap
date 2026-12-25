@@ -177,9 +177,29 @@ test.each(["transcript_path", "quarantined_harness_session_id"])("relaunch detec
   doc.seats.bob = {...f.row, session:"Demo/bob", pane_id:"%8", harness_session_id:"missing-bob", transcript_path:null,
     [source]:source === "transcript_path" ? transcript : "shared"};
   writeFileSync(f.scope.registryPath, JSON.stringify(doc));
-  const result = await relaunchOne(f.prepared(), {json:false, dryRun:true}, caller);
-  expect(result.code).toBe(2); expect(result.reason).toContain("already belongs to expected seat Demo/bob");
-  expect(f.effects()).toBe("");
+  for (const dryRun of [true, false]) {
+    const progress: string[] = [];
+    const result = await relaunchOne(f.prepared(), { json: false, dryRun }, caller, { progress: line => progress.push(line) });
+    expect(progress).toEqual(dryRun ? [] : ["checking target and resume identity", "falling back to lookup by transcript ID"]);
+    expect(result.code).toBe(2); expect(result.reason).toContain("already belongs to expected seat Demo/bob");
+    expect(f.effects()).toBe("");
+  }
+});
+
+test.each([false, true])("Claude only looks up a possible fallback owner (candidate=%s)", async candidate => {
+  const f = fixture("claude"), claude = join(f.root, "claude"), project = join(claude, "projects/demo");
+  mkdirSync(project, { recursive: true });
+  for (const id of ["alice", "bob"]) writeFileSync(join(project, id + ".jsonl"), "");
+  process.env.TAP_CLAUDE_HOME = claude;
+  Object.assign(f.row, { harness_session_id: "alice" }); f.update(f.row);
+  const doc = f.current();
+  doc.seats.bob = { ...f.row, session: "Demo/bob", pane_id: "%8", harness_session_id: "bob",
+    transcript_path: join(project, candidate ? "alice.jsonl" : "bob.jsonl") };
+  writeFileSync(f.scope.registryPath, JSON.stringify(doc));
+  const progress: string[] = [];
+  const result = await relaunchOne(f.prepared(), { json: false, dryRun: false }, caller, { progress: line => progress.push(line) });
+  expect(result.code).toBe(0);
+  expect(progress.filter(line => line.includes("transcript ID"))).toEqual(candidate ? ["falling back to lookup by transcript ID"] : []);
 });
 
 test("an unrelated FIFO registry cannot block relaunch's identity scan", () => {
@@ -1095,7 +1115,7 @@ function presetSeat(harness: "codex" | "claude") {
     process.env.TAP_CLAUDE_HOME = join(f.root, "claude");
   }
   const seat = { passthrough_from_config: true, preset: { name: "astra-fast", source_path: join(f.root, "xdg/tap/config.toml"), config_digest: "fixture" },
-    passthrough: harness === "codex" ? ["-c", "model_context_window=500000", "-c", "model_auto_compact_token_limit=400000"] : [],
+    passthrough: harness === "codex" ? ["-c", "model_context_window=500000", "-c", "model_auto_compact_token_limit=400000"] : ["--autocompact", "500000"],
     harness_env: harness === "claude" ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "500000", CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "90", PONYTAIL_DEFAULT_MODE: "off" } : { PONYTAIL_DEFAULT_MODE: "off" } };
   Object.assign(f.row, seat); f.update(seat);
   return f;
@@ -1128,10 +1148,11 @@ test("a codex dry run shows the expansion after the resume target and changes no
   expect(readFileSync(f.scope.registryPath, "utf8")).toBe(before); expect(f.effects()).toBe("");
 });
 
-test("a claude dry run shows the expansion in the child env", async () => {
+test("a claude dry run shows the flag after the resume target and the percent in the child env", async () => {
   const f = presetSeat("claude");
   const command = await dryCommand(f, ["--context", "1.5M", "--ponytail", "full"]);
-  expect(command).toContain("CLAUDE_CODE_AUTO_COMPACT_WINDOW=1500000");
+  expect(command).toMatch(/--autocompact 500000 .*--resume conversation.* --autocompact 1500000/);
+  expect(command).not.toContain("CLAUDE_CODE_AUTO_COMPACT_WINDOW=");
   expect(command).toContain("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=95");
   expect(command).toContain("PONYTAIL_DEFAULT_MODE=full");
   expect(command).not.toContain("model_context_window");
@@ -1187,10 +1208,14 @@ test("on a preset codex seat the flag lands after passthrough and still does on 
 test("on a preset claude seat the flag beats preset and machine policy, then and on a later flag-free relaunch", async () => {
   const f = presetSeat("claude");
   await live(f, ["--context", "850k", "--ponytail", "lite"]);
-  expect(f.current().seats.alice.harness_env).toEqual({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: "850000", CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "95", PONYTAIL_DEFAULT_MODE: "lite" });
+  const row = f.current().seats.alice;
+  expect(row.harness_env).toEqual({ CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "95", PONYTAIL_DEFAULT_MODE: "lite" });
+  expect(row).toMatchObject({ passthrough: ["--autocompact", "500000"], harness_unset_env: ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], harness_tail: ["--autocompact", "850000"] });
   const later = await dryCommand(f);
-  for (const expected of ["CLAUDE_CODE_AUTO_COMPACT_WINDOW=850000", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=95", "PONYTAIL_DEFAULT_MODE=lite"]) expect(later).toContain(expected);
-  for (const beaten of ["CLAUDE_CODE_AUTO_COMPACT_WINDOW=500000", "CLAUDE_CODE_AUTO_COMPACT_WINDOW=111111", "PONYTAIL_DEFAULT_MODE=off", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=90"]) expect(later).not.toContain(beaten);
+  for (const expected of ["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=95", "PONYTAIL_DEFAULT_MODE=lite"]) expect(later).toContain(expected);
+  // Claude takes the last copy: the resized one, not the preset's.
+  expect(later.match(/--autocompact \d+/g)).toEqual(["--autocompact 500000", "--autocompact 850000"]);
+  for (const beaten of ["CLAUDE_CODE_AUTO_COMPACT_WINDOW=", "PONYTAIL_DEFAULT_MODE=off", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=90"]) expect(later).not.toContain(beaten);
 }, SLOW);
 
 test("the router walks a dry run in text and --json, and an unsupported seat leaves the row alone", () => {

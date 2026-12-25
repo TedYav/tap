@@ -5,8 +5,8 @@
 // smoke/remind-verb-closure.test.sh; this file is the unit under the doors.
 
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -50,6 +50,48 @@ describe("the verb layer", () => {
       expect(readFileSync(state, "utf8")).toBe(JSON.stringify(rows));
     } finally { rmSync(work, { recursive: true, force: true }); }
   });
+
+  test("human list says when the reminder runner is not running and how to start it", async () => {
+    const work = scratch();
+    const runner = spawn("bash", ["-c", "exec -a 'watch-run.ts run' sleep 60"], { stdio: "ignore" });
+    try {
+      const root = join(work, "X"), bus = join(root, ".tap", "bus"), index = join(work, "index");
+      mkdirSync(join(bus, "watch"), { recursive: true }); mkdirSync(index);
+      const registry = join(root, ".tap", "team-registry.json");
+      writeFileSync(registry, JSON.stringify({ schema: "0.20", team: { name: "X", worktree_root: root }, seats: {} }));
+      writeFileSync(join(index, "global-registry.json"), JSON.stringify({ schema: "0.20", teams: {
+        X: { root, registry_location: registry, state: "registered" },
+      } }));
+      const env = { ...process.env, TAP_HOME: join(work, "default-bus"), TAP_INDEX_HOME: index };
+      const list = (...args: string[]) => spawnSync(process.execPath, [join(import.meta.dir, "../main.ts"), "remind", "list", "--team", "X", ...args], { env, encoding: "utf8", cwd: work });
+      const now = Math.floor(Date.now() / 1000);
+      const rows = (status: string) => writeFileSync(join(bus, "watch", "reminders.json"), JSON.stringify({ nap: { owner: "me", to: "me", body: "wake", due_at: now + 600, every_seconds: 0, status } }));
+      const lease = (pid: number) => writeFileSync(join(bus, "watch", "arm.json"), JSON.stringify({ mode: "reminders", armed_by: "me", armed_at: String(now),
+        watcher_pid: String(pid), watcher_command: "watch-run.ts run", heartbeat_at: String(now), tick_interval_seconds: "60" }));
+      const gone = spawnSync("true").pid!;
+
+      rows("scheduled"); lease(gone);
+      const dead = list();
+      expect(dead.status, dead.stderr).toBe(0);
+      expect(dead.stdout).toContain("nap  me->me  scheduled");
+      expect(dead.stderr).toContain("the reminder runner is not running");
+      expect(dead.stderr).toContain(`TAP_HOME=${realpathSync(bus)} tap watch reminders --by <you>`);
+      // Scripts read the same bytes as before.
+      const json = list("--json");
+      expect(JSON.parse(json.stdout)).toMatchObject([{ id: "nap", status: "scheduled" }]);
+      expect(json.stderr).toBe("");
+      // Nothing is waiting on the runner, or it is alive: nothing to say.
+      rows("unresolved");
+      expect(list().stderr).toBe("");
+      rows("scheduled"); lease(runner.pid!);
+      const live = list();
+      expect(live.stdout).toContain("nap  me->me  scheduled");
+      expect(live.stderr).toBe("");
+    } finally {
+      runner.kill("SIGKILL");
+      rmSync(work, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   test("the sub-command is argv[0] whatever it spells, and identity precedes every refusal past `list`", () => {
     const work = scratch();

@@ -86,7 +86,12 @@ export async function relaunchOne(member: Member, options: Options, caller: Call
       `seat '${tag}' now resolves to a different conversation than the one enumerated`);
     if (resumed === null) return refuse("no_exact_resume_identity", `run tap in from the live seat pane; ${where}tap clear ${member.handle} starts FRESH context`,
       `seat '${tag}' (${record.harness}) has no resumable conversation id (revive tier '${reviveTier(record.harness, record.harness_session_id)}'); relaunch will not silently start a different conversation`);
-    checkRelaunchExpectation(scope, member.handle, target.entry, member.team_doc, { identity, resume: expectedResume }, process.env);
+    let reportedLookup = false;
+    const expectation = { identity, resume: expectedResume, onTranscriptLookup() {
+      if (!reportedLookup && !options.dryRun) control.progress?.("falling back to lookup by transcript ID");
+      reportedLookup = true;
+    } };
+    checkRelaunchExpectation(scope, member.handle, target.entry, member.team_doc, expectation, process.env);
     // Counted against the stored tail before the overrides replace it: generated config may land inside it.
     const typedTail = options.overrides ? composeTail(record.harness_tail ?? [], options.overrides).fresh : 0;
     if (options.overrides) record = { ...record, ...applyOverrides(record, options.overrides) };
@@ -135,7 +140,7 @@ export async function relaunchOne(member: Member, options: Options, caller: Call
     if (record.opencode_server_mode === "shared") Object.assign(record, await mintLaunchSessionId(record, nativeEnv, control.signal, notices));
     replacing = true;
     const outcome = await replaceHarnessInPane(scope, plan, { verb, handle: member.handle, team: member.team,
-      instruction: options.message ?? null, clearHistory: false, relaunch: { identity, resume: expectedResume },
+      instruction: options.message ?? null, clearHistory: false, relaunch: expectation,
       launchWorkdir: options.workdir === undefined ? undefined : record.launch_workdir, diagnostic, signal: control.signal, progress: control.progress });
     return { code: outcome.code, error_class: outcome.errorClass || undefined, reason: outcome.code ? `${outcome.detail}; next: ${outcome.action}` : undefined,
       stdout: outcome.code ? "" : `${outcome.detail}\n`, stderr: lines.join("\n"), elapsed: (performance.now() - started) / 1000 };

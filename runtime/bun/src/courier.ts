@@ -8,7 +8,7 @@ import { recoverAgySurvey, SURVEY_EFFECTS, type SurveyEffects } from "./agy-surv
 import { recoveryHold } from "./recovery/state";
 import { randomUUID } from "node:crypto";
 import { pendingReprobe, recordPhase, type SubmitPhase, type PhaseRecorder, type InterruptDetails, type InterruptFact } from "./submit-phase";
-import { inputHash, writeInputBackup } from "./pane/draft";
+import { draftHasPlaceholder, inputHash, writeInputBackup } from "./pane/draft";
 import { deliveryBand, deliveryDisposition, type DeliveryFacts, type DeliveryDisposition } from "./slices/delivery-disposition";
 import { captureCourierFailure, rememberDebugSentinel } from "./debug-capture";
 import { beginDeliveryAttempts } from "./delivery-attempt";
@@ -38,7 +38,7 @@ import { atomicWrite, jsonObj, stagingPath } from "./fsatomic";
 import { assertSentinelWire, attributeInterrupt, fitClaudeSentinel, injectSentinel, InvalidSentinelWire, renderSentinel } from "./sentinel";
 import { acquireObligationLock, acquirePaneLock } from "./panelock";
 import { nativeClaudeCommand, observeProcessHarness, readProcessTable } from "./observe";
-import { APPROVAL_PROMPT_REASON, CLAUDE_FEEDBACK_DRAFT_REASON, CLAUDE_SCROLLED_DRAFT_REASON, observeCopyMode, observeInputId, paneState, claudeFeedbackCard, claudeScrolledViewport, isPasteCollapse, type CopyModeObservation, type InputObservation, type PaneBand } from "./pane-state";
+import { APPROVAL_PROMPT_REASON, CLAUDE_FEEDBACK_DRAFT_REASON, CLAUDE_SCROLLED_DRAFT_REASON, observeCopyMode, observeInputId, paneState, claudeFeedbackCard, claudeScrolledViewport, type CopyModeObservation, type InputObservation, type PaneBand } from "./pane-state";
 import { repaintPane, type RepaintGate, type RepaintResult } from "./pane/repaint";
 import { overprintRepaintGate, overprintRetryDue, readOverprintRecord, retireOverprintRecord } from "./overprint-marker";
 import { approvalPrompt, codexHookTrust, CODEX_HOOK_TRUST_REASON } from "./agent-state";
@@ -1976,7 +1976,7 @@ function submitVerifyLockedBody(
           if (!authority?.busHome) throw new Error("sender bus unavailable");
           interruptDetails.draft_backup = writeInputBackup({
             directory: join(authority.busHome, "input-backups"), handle: authority.recipient ?? id,
-            payloadId: id, pane, paneId: target, paneCommand: command,
+            payloadId: id, pane, paneId: target, paneCommand: command, harness: bound?.harness,
             inputHash: inputHash(band.text), recoveryPolicy: "interrupt", text: band.text,
             // Claude shows only its last rows; the clobber's clear chain may later prove the whole draft.
             scrolledRowsUnproven: familyOf(command, authority?.agentFamilies ?? new Set<string>()) === "claude",
@@ -2004,7 +2004,7 @@ function submitVerifyLockedBody(
         phase("interrupt-sent", undefined, interruptDetails);
         sentinel = attributeInterrupt(sentinel);
       }
-      if (interruptDetails.draft_backup && band.state === "busy" && isPasteCollapse(command, band.text)) {
+      if (interruptDetails.draft_backup && band.state === "busy" && draftHasPlaceholder(command, band.text, bound?.harness)) {
         // Deferred like the interrupt-emptied notice below (tap-xhb1l): the
         // Enter has not fallen yet. The sender's own stderr warning cannot
         // reach the composer, so it stays here.

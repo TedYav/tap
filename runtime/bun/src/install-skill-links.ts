@@ -72,7 +72,7 @@ function blockerFor(error: unknown, fallback: string): LinkBlocked | undefined {
 }
 
 export function formatSkillLinkFailure(f: SkillLinkFailure): string {
-  if (f.code === "PLUGIN") return `install: WARNING: ${f.label} TAP plugin not registered; existing owned skill entrypoints were refreshed. Next: ${f.remedy}`;
+  if (f.code === "PLUGIN") return `install: WARNING: ${f.label} TAP plugin registration could not be confirmed (${f.remedy}). Check the plugin in ${f.path} before rerunning ./install.sh`;
   const state = f.partial ? `${f.label} skills may be partially linked` : `${f.label} skills NOT linked`;
   return `install: WARNING: skipped ${f.label} skill links — could not ${f.verb} ${f.path} (${f.code}); next: ${f.remedy} (${state}; the rest of the install continues)`;
 }

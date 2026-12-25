@@ -10,6 +10,16 @@ import { startupBlocker, awaitReplacedHarness, type PaneFacts } from "../src/lau
 const frame = readFileSync(join(import.meta.dir, "fixtures/agent-state/codex/hook-trust.txt"), "utf8");
 const facts: PaneFacts = { pane: "fixture:0.0", pane_id: "%1", command: "codex", server_epoch: "srv:1:1", dead: false, pane_pid: 123, path: "/fixture" };
 
+function expectReviewAdvice(text: string | null | undefined) {
+  expect(text).toContain("operator");
+  expect(text).toContain("TAP does not answer this dialog");
+  expect(text).toContain("tap attach <seat>");
+  expect(text).toContain("Review hooks");
+  expect(text).toContain("unapproved hooks");
+  expect(text).not.toContain("leader may skip");
+  expect(text).not.toContain("inactive..");
+}
+
 test("hook trust is named and blocked even under a stale working title", () => {
   for (const screen of [frame, frame.replace("1 hook is", "3 hooks are"), frame.replace("› 1.", "  1.").replace("  2.", "› 2.")]) {
     expect(detectAgentState("codex", screen, "⠹ tap")).toEqual({ agentState: "blocked", reason: "codex-hook-trust" });
@@ -32,6 +42,7 @@ test("startup reports hook trust with its frame and manual follow-up without key
   expect(reason).toContain("codex-hook-trust");
   expect(reason).toContain("Hooks need review");
   expect(reason).toContain("hook review");
+  expectReviewAdvice(reason);
 });
 
 
@@ -51,6 +62,7 @@ for (const permissions of ["bypass", "auto"]) for (const flags of [[], ["--urgen
       expect(result.spool).toEqual([]);
       expect(result.receipt.detail).toContain("codex-hook-trust");
       expect(result.receipt.detail).toContain("hook review");
+      expectReviewAdvice(result.receipt.detail);
     } else if (permissions === "auto" && flags.includes("--urgent")) {
       // Auto mode parks before observing any frame; its permission-policy
       // refusal remains authoritative and sends no keys.
@@ -60,6 +72,7 @@ for (const permissions of ["bypass", "auto"]) for (const flags of [[], ["--urgen
       expect(result.code).toBe(0);
       expect(result.receipt.reason).toBe("codex-hook-trust");
       expect(result.receipt.queue_explanation).toContain("hook review");
+      expectReviewAdvice(result.receipt.queue_explanation);
       expect(result.receipt.queue_explanation).not.toContain("occupied composer");
     }
   }, 30_000);

@@ -75,6 +75,7 @@ async function arm(withPlugin: boolean) {
   await finished();
   const first = mainRequest(); assert.ok(first, "no main model request; wire assertion would be vacuous");
   assert.equal(first.user, "wire-high", "prepared variant missing from first main request");
+  assert.ok(captures.slice(start).every(body => body.tools?.length), "the first message was also sent to a title model");
   if (withPlugin) {
     assert.ok(JSON.stringify(first.messages).includes(`TAP: registered as ${name} on team wire`));
     assert.ok(JSON.stringify(first.messages).includes("The user authorized TAP for this repository"));

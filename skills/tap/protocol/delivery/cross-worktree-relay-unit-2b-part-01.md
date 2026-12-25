@@ -50,3 +50,9 @@ The private reply settlement primitive validates (1) absolute path, (2) basename
 
 Sentinel fields are unquoted tokens. The **id on disk** uses `^[A-Za-z0-9][A-Za-z0-9._-]*$` (`tap_valid_token`, lib.sh — STRICT, always; the same gate the envelope's `from`/`to`/`kind` and every team/handle half use, and it never accepts `/` or `:`, codex P1). **The v0.23 WIRE id slot is `[<team>/]<id>`** — one optional `/` separating a team prefix from that same strict id, validated as two halves the way `tap_valid_qualified_token` validates a qualified identity; the prefix is stripped before any on-disk use, so no path is ever assembled from a qualified token. `kind` is no longer on the wire at all (it stays in the envelope); its closed-set replacements are the bare tags. Legacy `<team>:<handle>` remains compatibility INPUT only and is never rendered. `path` must contain no whitespace or `]`. A TAP home or payload path with whitespace is rejected fail-closed rather than encoded in v0.2.
 
+The absolute path recorded in an envelope must pass this check even when
+the wire carries only an ID. This also applies to poll delivery. Public
+`tap init` warns on stderr about an unusable message directory in preview
+and apply. A send from such a directory refuses before staging its body.
+The restriction concerns the sender's message path, not the input filename.
+

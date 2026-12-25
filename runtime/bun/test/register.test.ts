@@ -506,13 +506,13 @@ test("enroll remedies split by kind: the transient repeat vs the fix-then-repeat
 });
 
 // tap-hpp4h: a name collision is not a doctor matter. The detail already names
-// the retire-or-rename recovery; the remedy points at it instead of a generic
+// the recovery; the remedy points at it instead of a generic
 // doctor run, and the same-seat repeat follows once the stale entry is gone.
-test("a name collision points at retire-or-rename, not tap doctor (tap-hpp4h)", () => {
-  const detail = "team 'repo' is already indexed at a different path (/old, not /new) — run 'tap admin retire repo' to de-enroll the stale entry, or rename one team";
+test("a name collision points at the recovery in its detail, not tap doctor (tap-hpp4h)", () => {
+  const detail = "team 'repo' is already indexed at a different path (/old, not /new) — to give this folder its own team: tap init --team <other-name>";
   const out = captureWarning({ ok: false, kind: "name_collision", detail }, ["scout", "--delivery", "poll"]);
-  expect(out).toContain("run 'tap admin retire repo' to de-enroll the stale entry, or rename one team");
-  expect(out).toContain("next: retire or rename as described above, then re-run tap register scout --delivery poll (same seat, without --fresh or --restore; the committed seat is kept)");
+  expect(out).toContain("to give this folder its own team: tap init --team <other-name>");
+  expect(out).toContain("next: if you free the name as described above, re-run tap register scout --delivery poll (same seat, without --fresh or --restore; the committed seat is kept)");
   expect(out).not.toContain("tap doctor");
 });
 
@@ -1915,6 +1915,42 @@ test("legacy crew registration does not infer or overwrite owner links", () => {
     expect(f.seats().child).toMatchObject({ crew_owner: "wrong-parent", crew_owner_instance: "wrong-instance" });
   } finally { removeScratchTree(f.root); }
 });
+
+// A stopped crew waits for `tap crew resume`, so sharing a tmux session never supersedes it. Each
+// kept case leaves one guard as the only thing protecting the stopped row; the last still reclaims.
+test.each([
+  ["a new seat keeps a stopped crew", { registrant: "newcomer", stoppedCrew: true, released: false }],
+  ["a parent re-registering on its pane keeps a stopped crew", { registrant: "parent", stoppedCrew: true, released: false }],
+  ["a parent re-registering on its pane keeps a stopped teammate", { registrant: "parent", stoppedCrew: false, released: false }],
+  ["a new crew keeps a stopped teammate", { registrant: "crew", stoppedCrew: false, released: false }],
+  ["a new seat reclaims a stopped teammate", { registrant: "newcomer", stoppedCrew: false, released: true }],
+] as const)("same-session registration: %s", (_name, { registrant, stoppedCrew, released }) => {
+  const f = fixture();
+  try {
+    const seat = { status: "active", delivery: "pane", session: "repo/seat", server_epoch: f.epoch, server_socket: "/fake/socket", harness: "codex" };
+    const parentPane = registrant === "parent" ? { pane: f.addr, pane_id: "%2" } : { pane_id: "%1" };
+    const stopped = { ...seat, instance: "stopped|one", pane: "repo/seat:9.0", pane_id: "%9", harness_session_id: "stopped-native",
+      ...(stoppedCrew ? { crew: true, crew_owner: "parent", crew_owner_instance: "parent|one" } : {}) };
+    f.writeRegistry({ team: { name: "repo", worktree_root: f.repo }, seats: {
+      ...(registrant === "newcomer" ? {} : { parent: { ...seat, instance: "parent|one", ...parentPane } }), stopped,
+    } });
+    seedPayload(f.bus, "unread-1", "stopped", "repo");
+    const chosen = registrant === "parent" ? "parent" : "arrival";
+    const d = f.door([chosen, "--pane", f.addr, ...(registrant === "crew" ? ["--crew"] : [])], {
+      TAP_TMUX_SOCKET_PATH: "/fake/socket", ...(registrant === "crew" ? { TAP_REGISTER_CREW_OWNER_PANE: "%1" } : {}),
+    });
+    expect(d.code, d.out + d.err).toBe(0);
+    const mail = readFileSync(join(f.bus, "payloads", "unread-1.md"), "utf8");
+    if (released) {
+      expect(f.seats().stopped).toBeUndefined();
+      expect(mail).toContain(`to: ${chosen}\n`);
+    } else {
+      expect(f.seats().stopped, d.out + d.err).toEqual(stopped);
+      expect(mail).toContain("to: stopped\n");
+      expect(f.seats()[chosen]!.adopted_handles).toBeUndefined();
+    }
+  } finally { removeScratchTree(f.root); }
+}, 60000);
 
 test.each(["instance", "pane"])("post-add capture refuses a changed crew %s under registry custody", changed => {
   const f = fixture();
